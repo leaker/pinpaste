@@ -6,7 +6,8 @@ use gpui::{
 };
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationTool, ArrowStyle, MosaicEffect, MosaicShape, ShapeFillMode,
-    StrokeAlign, StrokeDash, TextBackground, TextEffect, contrasting_text_effect_color,
+    StrokeAlign, StrokeDash, TextBackground, TextEffect, color_distance,
+    contrasting_text_effect_color,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo};
@@ -820,9 +821,33 @@ pub fn render_snip_toolbar(
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.update_style_and_persist(cx, move |st| match target {
-                                    ColorTarget::Stroke => st.color = color,
+                                    ColorTarget::Stroke => {
+                                        let prev = st.color;
+                                        st.color = color;
+                                        // Prevent stroke/text fill and outer border from colliding into a solid blob.
+                                        let has_hard_outline = (st.outline_width > 0.5
+                                            || matches!(
+                                                st.text_effect,
+                                                TextEffect::Outline | TextEffect::Emboss3d
+                                            ))
+                                            && st.text_effect != TextEffect::Glow;
+                                        if has_hard_outline
+                                            && color_distance(st.color, st.outline_color) < 90
+                                        {
+                                            if color_distance(st.color, prev) >= 90 {
+                                                st.outline_color = prev;
+                                            } else {
+                                                st.outline_color = contrasting_text_effect_color(
+                                                    st.color,
+                                                    TextEffect::Outline,
+                                                    st.outline_color,
+                                                );
+                                            }
+                                        }
+                                    }
                                     ColorTarget::Fill => st.fill_color = color,
                                     ColorTarget::Outline => {
+                                        let prev = st.outline_color;
                                         st.outline_color = color;
                                         // Picking an outline color while outline is off enables a crisp outer border.
                                         if st.outline_width < 0.5
@@ -834,6 +859,20 @@ pub fn render_snip_toolbar(
                                             } else {
                                                 2.0
                                             };
+                                        }
+                                        // Keep outer border distinguishable from foreground fill (except neon Glow).
+                                        if st.text_effect != TextEffect::Glow
+                                            && color_distance(st.color, st.outline_color) < 90
+                                        {
+                                            if color_distance(st.outline_color, prev) >= 90 {
+                                                st.color = prev;
+                                            } else {
+                                                st.color = contrasting_text_effect_color(
+                                                    st.outline_color,
+                                                    TextEffect::Outline,
+                                                    st.color,
+                                                );
+                                            }
                                         }
                                     }
                                 });

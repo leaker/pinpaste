@@ -972,6 +972,257 @@ async fn capture_all(
         &out_dir.join("10d_snip_spotlight_dark.png"),
     )?;
 
+    // 2h. All-12-Tools Live GPU Preview vs Offscreen PNG Export 1:1 Parity Matrix!
+    // Renders EVERY visual tool simultaneously inside SnipOverlayView AND composites the exact
+    // same items via OffscreenCompositor so live preview & PNG export can be compared side-by-side.
+    {
+        use pinpaste_core::annotation::StrokePoint;
+
+        let mut all_items = Vec::new();
+        // 1. Rect (Hollow + Dashed + Outside + White Outline)
+        let mut r1 = AnnotationStyle::default_for_tool(AnnotationTool::Rect);
+        r1.stroke_dash = StrokeDash::Dashed;
+        r1.outline_width = 2.0;
+        r1.outline_color = Rgba8::rgb(255, 255, 255);
+        r1.corner_radius = 8.0;
+        all_items.push(AnnotationItem::new(
+            r1,
+            AnnotationGeometry::Rect {
+                min: Vec2::new(22.0, 22.0),
+                max: Vec2::new(152.0, 96.0),
+                corner_radius: 8.0,
+            },
+        ));
+        // 2. Ellipse (Stroke+Fill + Rotated 15° + Outline)
+        let mut e1 = AnnotationStyle::default_for_tool(AnnotationTool::Ellipse);
+        e1.color = Rgba8::rgb(59, 130, 246);
+        e1.fill_color = Rgba8::rgb(30, 58, 138);
+        e1.opacity = 0.85;
+        e1.outline_width = 2.0;
+        e1.outline_color = Rgba8::rgb(255, 255, 255);
+        e1.set_fill_mode(ShapeFillMode::StrokeAndFill);
+        let mut ell = AnnotationItem::new(
+            e1,
+            AnnotationGeometry::Ellipse {
+                center: Vec2::new(245.0, 62.0),
+                radii: Vec2::new(58.0, 32.0),
+            },
+        );
+        ell.rotation_rad = 15.0_f32.to_radians();
+        all_items.push(ell);
+        // 3. Arrow (Tapered + White Outline) + Double Dashed Arrow
+        let mut a1 = AnnotationStyle::default_for_tool(AnnotationTool::Arrow);
+        a1.outline_width = 2.0;
+        a1.outline_color = Rgba8::rgb(255, 255, 255);
+        all_items.push(AnnotationItem::new(
+            a1,
+            AnnotationGeometry::Arrow {
+                start: Vec2::new(335.0, 92.0),
+                end: Vec2::new(475.0, 32.0),
+                head_size: 18.0,
+            },
+        ));
+        let mut a2 = AnnotationStyle::default_for_tool(AnnotationTool::Arrow);
+        a2.color = Rgba8::rgb(34, 197, 94);
+        a2.arrow_style = ArrowStyle::Double;
+        a2.stroke_dash = StrokeDash::Dashed;
+        all_items.push(AnnotationItem::new(
+            a2,
+            AnnotationGeometry::Arrow {
+                start: Vec2::new(340.0, 114.0),
+                end: Vec2::new(490.0, 114.0),
+                head_size: 14.0,
+            },
+        ));
+        // 4. Polyline (Multi-vertex + White Outline)
+        let mut p1 = AnnotationStyle::default_for_tool(AnnotationTool::Polyline);
+        p1.outline_width = 2.0;
+        p1.outline_color = Rgba8::rgb(255, 255, 255);
+        all_items.push(AnnotationItem::new(
+            p1,
+            AnnotationGeometry::Polyline {
+                points: vec![
+                    Vec2::new(525.0, 95.0),
+                    Vec2::new(570.0, 30.0),
+                    Vec2::new(625.0, 88.0),
+                    Vec2::new(685.0, 35.0),
+                ],
+            },
+        ));
+        // 5. Brush (Freehand + White Outline)
+        let mut b1 = AnnotationStyle::default_for_tool(AnnotationTool::Brush);
+        b1.color = Rgba8::rgb(236, 72, 153);
+        b1.stroke_width = 5.0;
+        b1.outline_width = 2.0;
+        b1.outline_color = Rgba8::rgb(255, 255, 255);
+        all_items.push(AnnotationItem::new(
+            b1,
+            AnnotationGeometry::Freehand {
+                points: (0..=18)
+                    .map(|i| {
+                        let t = i as f32 / 18.0;
+                        StrokePoint {
+                            pos: Vec2::new(26.0 + t * 140.0, 155.0 + (t * 9.0).sin() * 14.0),
+                            pressure: 1.0,
+                        }
+                    })
+                    .collect(),
+                is_highlighter: false,
+            },
+        ));
+        // 6. Highlighter (Translucent Amber)
+        let hi = AnnotationStyle::default_for_tool(AnnotationTool::Highlighter);
+        all_items.push(AnnotationItem::new(
+            hi,
+            AnnotationGeometry::Freehand {
+                points: vec![
+                    StrokePoint {
+                        pos: Vec2::new(198.0, 155.0),
+                        pressure: 1.0,
+                    },
+                    StrokePoint {
+                        pos: Vec2::new(330.0, 155.0),
+                        pressure: 1.0,
+                    },
+                ],
+                is_highlighter: true,
+            },
+        ));
+        // 7. StepNumber (Normal + Rotated 25° + Translucent)
+        let st1 = AnnotationStyle::default_for_tool(AnnotationTool::StepNumber);
+        all_items.push(AnnotationItem::new(
+            st1,
+            AnnotationGeometry::StepNumber {
+                center: Vec2::new(382.0, 158.0),
+                number: 1,
+                radius: 16.0,
+            },
+        ));
+        let mut st2 = AnnotationStyle::default_for_tool(AnnotationTool::StepNumber);
+        st2.color = Rgba8::rgb(59, 130, 246);
+        let mut rot_step = AnnotationItem::new(
+            st2,
+            AnnotationGeometry::StepNumber {
+                center: Vec2::new(432.0, 158.0),
+                number: 2,
+                radius: 16.0,
+            },
+        );
+        rot_step.rotation_rad = 25.0_f32.to_radians();
+        all_items.push(rot_step);
+        let mut st3 = AnnotationStyle::default_for_tool(AnnotationTool::StepNumber);
+        st3.opacity = 0.55;
+        all_items.push(AnnotationItem::new(
+            st3,
+            AnnotationGeometry::StepNumber {
+                center: Vec2::new(482.0, 158.0),
+                number: 3,
+                radius: 16.0,
+            },
+        ));
+        // 8. Mosaic (Default 26px/6px Pixelate Brush + Blur Rect)
+        let mst = AnnotationStyle::default_for_tool(AnnotationTool::Mosaic);
+        all_items.push(AnnotationItem::new(
+            mst,
+            AnnotationGeometry::Mosaic {
+                strokes: vec![Vec2::new(540.0, 155.0), Vec2::new(670.0, 155.0)],
+                brush_radius: 13.0,
+                block_size: 6,
+            },
+        ));
+        all_items.push(AnnotationItem::new(
+            mst,
+            AnnotationGeometry::RedactRect {
+                min: Vec2::new(540.0, 195.0),
+                max: Vec2::new(685.0, 245.0),
+                effect: MosaicEffect::Blur,
+                block_size: 6,
+                sigma: 4.5,
+            },
+        ));
+        // 9. Text (Default White+Red Outline + Glow + 3D + Plain)
+        all_items.push(AnnotationItem::new(
+            AnnotationStyle::default_for_tool(AnnotationTool::Text),
+            AnnotationGeometry::Text {
+                origin: Vec2::new(26.0, 215.0),
+                content: "默认红描边 Default".into(),
+                max_width: None,
+                bold: true,
+            },
+        ));
+        let mut t_glow = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+        t_glow.text_effect = TextEffect::Glow;
+        t_glow.outline_width = 0.0;
+        t_glow.outline_color = Rgba8::rgb(6, 182, 212);
+        all_items.push(AnnotationItem::new(
+            t_glow,
+            AnnotationGeometry::Text {
+                origin: Vec2::new(26.0, 260.0),
+                content: "Glow Neon 外发光".into(),
+                max_width: None,
+                bold: true,
+            },
+        ));
+        let mut t_3d = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+        t_3d.text_effect = TextEffect::Emboss3d;
+        all_items.push(AnnotationItem::new(
+            t_3d,
+            AnnotationGeometry::Text {
+                origin: Vec2::new(265.0, 215.0),
+                content: "3D Emboss 立体".into(),
+                max_width: None,
+                bold: true,
+            },
+        ));
+        let mut t_plain = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+        t_plain.text_effect = TextEffect::None;
+        t_plain.outline_width = 0.0;
+        all_items.push(AnnotationItem::new(
+            t_plain,
+            AnnotationGeometry::Text {
+                origin: Vec2::new(265.0, 260.0),
+                content: "Plain 无边框".into(),
+                max_width: None,
+                bold: true,
+            },
+        ));
+
+        let exported_frame = cx.update(|cx| {
+            let sess = snip.read(cx).active_session().expect("session");
+            sess.update(cx, |s, cx| {
+                s.set_active_tool(None);
+                s.annotations.clear();
+                for item in all_items.clone() {
+                    s.annotations.push_item(item);
+                }
+                cx.notify();
+            });
+            let s = sess.read(cx);
+            let sel = s.selection.expect("sel");
+            let disp_refs: Vec<_> = s.displays.values().collect();
+            let (cropped, scale) =
+                OffscreenCompositor::crop_displays(&disp_refs, sel).expect("crop for parity");
+            let scaled: Vec<_> = s
+                .annotations
+                .items
+                .iter()
+                .map(|i| i.scaled(scale))
+                .collect();
+            OffscreenCompositor::composite(&cropped, &scaled).expect("composite parity")
+        });
+        sleep_ms(cx, 220).await;
+        capture_region_png(
+            platform,
+            LogicalRect::new(260.0, 240.0, 720.0, 320.0),
+            &out_dir.join("18_all_12_tools_live_matrix.png"),
+        )?;
+        let parity_png = encode_frame(&exported_frame, OutputImageFormat::Png, 95)
+            .map_err(|e| format!("encode parity: {e}"))?;
+        let parity_path = out_dir.join("18b_all_12_tools_export_parity.png");
+        std::fs::write(&parity_path, parity_png).map_err(|e| format!("write parity: {e}"))?;
+        println!("CAPTURED: {}", parity_path.display());
+    }
+
     // Switch back to Rect + Light theme while snipping and capture pro toolbar in Light mode!
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(SelectToolRect), cx);

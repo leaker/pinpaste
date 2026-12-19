@@ -382,7 +382,7 @@ impl SnipOverlayView {
             if session.drag_anchor.is_some() {
                 session.update_drag_with_modifiers(global, shift, alt);
             } else {
-                session.update_hover(global);
+                session.update_hover_with_modifiers(global, shift);
                 should_probe_ui_element = session.phase == SnipPhase::HoverDetect;
             }
             cx.notify();

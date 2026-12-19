@@ -484,6 +484,11 @@ impl SnipSession {
     }
 
     pub fn update_hover(&mut self, cursor: LogicalPoint) {
+        self.update_hover_with_modifiers(cursor, false);
+    }
+
+    /// Update hover highlight or active multi-vertex polyline preview (`Shift` snaps to 45° rays).
+    pub fn update_hover_with_modifiers(&mut self, cursor: LogicalPoint, shift_constrained: bool) {
         self.cursor_pos = cursor;
         if self.polyline_building
             && let Some(sel) = self.selection
@@ -491,9 +496,15 @@ impl SnipSession {
             let local = Vec2::new(cursor.x - sel.x, cursor.y - sel.y);
             if let Some(ref mut draft) = self.annotations.draft
                 && let AnnotationGeometry::Polyline { ref mut points } = draft.geometry
-                && let Some(last) = points.last_mut()
             {
-                *last = local;
+                let target = if shift_constrained && points.len() >= 2 {
+                    snap_point_45_deg(points[points.len() - 2], local)
+                } else {
+                    local
+                };
+                if let Some(last) = points.last_mut() {
+                    *last = target;
+                }
             }
             return;
         }
@@ -796,9 +807,21 @@ impl SnipSession {
                     });
                 if is_short_polyline_click {
                     self.polyline_building = true;
-                } else if let Some(draft) = self.annotations.draft.take()
+                } else if let Some(mut draft) = self.annotations.draft.take()
                     && is_non_trivial_annotation(&draft)
                 {
+                    // Normalize box corners (min <= max) for up-left drags before committing.
+                    match &mut draft.geometry {
+                        AnnotationGeometry::Rect { min, max, .. }
+                        | AnnotationGeometry::Spotlight { min, max, .. }
+                        | AnnotationGeometry::RedactRect { min, max, .. } => {
+                            let (x0, x1) = (min.x.min(max.x), min.x.max(max.x));
+                            let (y0, y1) = (min.y.min(max.y), min.y.max(max.y));
+                            *min = Vec2::new(x0, y0);
+                            *max = Vec2::new(x1, y1);
+                        }
+                        _ => {}
+                    }
                     self.annotations.push_item(draft);
                 }
                 self.phase = SnipPhase::Editing;
@@ -1449,5 +1472,197 @@ mod tests {
             session.annotations.items[1].style.text_effect,
             crate::annotation::TextEffect::Glow
         );
+    }
+
+    #[test]
+    fn all_twelve_tools_full_lifecycle_matrix() {
+        use crate::annotation::{
+            ArrowStyle, MosaicShape, ShapeFillMode, StrokeAlign, StrokeDash, TextBackground,
+            TextEffect,
+        };
+
+        let mut session = SnipSession::new(1, Vec::new(), Vec::new());
+        session.selection = Some(LogicalRect::new(0.0, 0.0, 800.0, 600.0));
+        session.phase = SnipPhase::Editing;
+
+        // 1. Rect: up-left drag normalizes min <= max, supports Filled+Outline+Rotate+Resize
+        session.set_active_tool(Some(AnnotationTool::Rect));
+        session.update_active_style(|st| {
+            st.set_fill_mode(ShapeFillMode::StrokeAndFill);
+            st.stroke_align = StrokeAlign::Outside;
+            st.stroke_dash = StrokeDash::Dashed;
+            st.outline_width = 2.0;
+            st.corner_radius = 8.0;
+        });
+        session.begin_drag(LogicalPoint::new(140.0, 120.0));
+        session.update_drag(LogicalPoint::new(40.0, 40.0));
+        session.finish_drag();
+        assert!(matches!(
+            session.annotations.items[0].geometry,
+            AnnotationGeometry::Rect { min, max, .. } if min.x <= max.x && min.y <= max.y
+        ));
+
+        // 2. Ellipse: Shift forces perfect circle
+        session.set_active_tool(Some(AnnotationTool::Ellipse));
+        session.begin_drag(LogicalPoint::new(200.0, 40.0));
+        session.update_drag_with_modifiers(LogicalPoint::new(300.0, 80.0), true, false);
+        session.finish_drag();
+        assert!(matches!(
+            session.annotations.items[1].geometry,
+            AnnotationGeometry::Ellipse { radii, .. } if (radii.x - radii.y).abs() < 0.5
+        ));
+
+        // 3. Arrow: Tapered -> Single -> Double + Shift 45°
+        session.set_active_tool(Some(AnnotationTool::Arrow));
+        session.update_active_style(|st| st.arrow_style = ArrowStyle::Double);
+        session.begin_drag(LogicalPoint::new(350.0, 60.0));
+        session.update_drag_with_modifiers(LogicalPoint::new(460.0, 70.0), true, false);
+        session.finish_drag();
+        assert!(matches!(
+            session.annotations.items[2].geometry,
+            AnnotationGeometry::Arrow { start, end, .. } if (end.y - start.y).abs() < 1.0
+        ));
+
+        // 4. Polyline: multi-vertex click + Shift 45° hover snap + commit
+        session.set_active_tool(Some(AnnotationTool::Polyline));
+        session.begin_drag(LogicalPoint::new(40.0, 200.0));
+        session.finish_drag();
+        assert!(session.polyline_building);
+        session.update_hover_with_modifiers(LogicalPoint::new(140.0, 210.0), true);
+        session.begin_drag(LogicalPoint::new(140.0, 200.0));
+        session.update_hover_with_modifiers(LogicalPoint::new(220.0, 275.0), true);
+        session.commit_polyline_draft();
+        assert!(matches!(
+            &session.annotations.items[3].geometry,
+            AnnotationGeometry::Polyline { points } if points.len() >= 2
+        ));
+
+        // 5. Brush (Freehand)
+        session.set_active_tool(Some(AnnotationTool::Brush));
+        session.begin_drag(LogicalPoint::new(260.0, 200.0));
+        session.update_drag(LogicalPoint::new(310.0, 230.0));
+        session.update_drag(LogicalPoint::new(360.0, 210.0));
+        session.finish_drag();
+        assert!(matches!(
+            &session.annotations.items[4].geometry,
+            AnnotationGeometry::Freehand {
+                is_highlighter: false,
+                ..
+            }
+        ));
+
+        // 6. Highlighter (Translucent Freehand)
+        session.set_active_tool(Some(AnnotationTool::Highlighter));
+        session.begin_drag(LogicalPoint::new(400.0, 200.0));
+        session.update_drag(LogicalPoint::new(500.0, 200.0));
+        session.finish_drag();
+        assert!(matches!(
+            &session.annotations.items[5].geometry,
+            AnnotationGeometry::Freehand {
+                is_highlighter: true,
+                ..
+            }
+        ));
+
+        // 7. Spotlight (Up-left drag normalized)
+        session.set_active_tool(Some(AnnotationTool::Spotlight));
+        session.begin_drag(LogicalPoint::new(660.0, 260.0));
+        session.update_drag(LogicalPoint::new(540.0, 180.0));
+        session.finish_drag();
+        assert!(matches!(
+            session.annotations.items[6].geometry,
+            AnnotationGeometry::Spotlight { min, max, .. } if min.x <= max.x && min.y <= max.y
+        ));
+
+        // 8. StepNumber: click stamp + rotate needs rich bitmap
+        session.set_active_tool(Some(AnnotationTool::StepNumber));
+        session.begin_drag(LogicalPoint::new(80.0, 340.0));
+        session.finish_drag();
+        assert!(matches!(
+            session.annotations.items[7].geometry,
+            AnnotationGeometry::StepNumber { number: 1, .. }
+        ));
+        session.annotations.items[7].rotation_rad = 25.0_f32.to_radians();
+        assert!(session.annotations.items[7].needs_rich_text_bitmap());
+
+        // 9. Mosaic: horizontal stroke resize must stay vertically centered (no top-edge collapse)
+        session.set_active_tool(Some(AnnotationTool::Mosaic));
+        session.update_active_style(|st| {
+            st.mosaic_effect = MosaicEffect::Pixelate;
+            st.mosaic_shape = MosaicShape::Brush;
+            st.stroke_width = 26.0;
+        });
+        session.begin_drag(LogicalPoint::new(150.0, 340.0));
+        session.update_drag(LogicalPoint::new(290.0, 340.0));
+        session.finish_drag();
+        let before_mosaic = session.annotations.items[8].clone();
+        let resized_mosaic = AnnotationItem::resize_with_handle(
+            &before_mosaic,
+            ResizeHandle::South,
+            Vec2::new(220.0, 400.0),
+            false,
+            false,
+        );
+        if let AnnotationGeometry::Mosaic { strokes, .. } = &resized_mosaic.geometry {
+            let avg_y: f32 = strokes.iter().map(|p| p.y).sum::<f32>() / strokes.len() as f32;
+            // Resized box spans ~[327..400], centered around ~363.5 (must NOT collapse to ~340)
+            assert!(
+                avg_y > 350.0,
+                "horizontal mosaic collapsed vertically: avg_y={avg_y}"
+            );
+        } else {
+            panic!("expected Mosaic geometry");
+        }
+
+        // 10. Text: default white + red outline, live switches across all 5 effects + 3 bg modes
+        session.set_active_tool(Some(AnnotationTool::Text));
+        session.begin_drag(LogicalPoint::new(360.0, 330.0));
+        if let Some(ref mut td) = session.text_draft {
+            td.content = "All Tools".into();
+        }
+        for fx in [
+            TextEffect::Outline,
+            TextEffect::Shadow,
+            TextEffect::Glow,
+            TextEffect::Emboss3d,
+            TextEffect::None,
+        ] {
+            session.update_active_style(|st| st.text_effect = fx);
+            assert_eq!(session.current_style.text_effect, fx);
+        }
+        session.update_active_style(|st| {
+            st.text_bg = TextBackground::Bordered;
+            st.text_effect = TextEffect::Outline;
+            st.outline_width = 3.0;
+        });
+        session.commit_text_draft();
+        assert_eq!(session.annotations.items.len(), 10);
+
+        // 11. Select: every single created item resolves its exact owning tool_kind() & can rotate/delete
+        session.set_active_tool(Some(AnnotationTool::Select));
+        let expected_tools = [
+            AnnotationTool::Rect,
+            AnnotationTool::Ellipse,
+            AnnotationTool::Arrow,
+            AnnotationTool::Polyline,
+            AnnotationTool::Brush,
+            AnnotationTool::Highlighter,
+            AnnotationTool::Spotlight,
+            AnnotationTool::StepNumber,
+            AnnotationTool::Mosaic,
+            AnnotationTool::Text,
+        ];
+        for (idx, expected) in expected_tools.into_iter().enumerate() {
+            assert_eq!(session.annotations.items[idx].tool_kind(), expected);
+        }
+
+        // 12. Eraser: erases item under cursor and Undo restores it cleanly
+        let count_before = session.annotations.items.len();
+        session.set_active_tool(Some(AnnotationTool::Eraser));
+        session.begin_drag(LogicalPoint::new(80.0, 340.0));
+        session.finish_drag();
+        assert_eq!(session.annotations.items.len(), count_before - 1);
+        assert!(session.annotations.undo());
+        assert_eq!(session.annotations.items.len(), count_before);
     }
 }

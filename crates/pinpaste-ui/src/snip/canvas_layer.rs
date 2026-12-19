@@ -455,17 +455,31 @@ fn hash_rich_text_item(item: &AnnotationItem, display_scale: f32, backing_scale:
     st.text_italic.hash(&mut h);
     std::mem::discriminant(&st.text_bg).hash(&mut h);
     std::mem::discriminant(&st.text_effect).hash(&mut h);
-    if let AnnotationGeometry::Text {
-        origin,
-        content,
-        bold,
-        ..
-    } = &item.geometry
-    {
-        origin.x.to_bits().hash(&mut h);
-        origin.y.to_bits().hash(&mut h);
-        content.hash(&mut h);
-        bold.hash(&mut h);
+    match &item.geometry {
+        AnnotationGeometry::Text {
+            origin,
+            content,
+            bold,
+            ..
+        } => {
+            1u8.hash(&mut h);
+            origin.x.to_bits().hash(&mut h);
+            origin.y.to_bits().hash(&mut h);
+            content.hash(&mut h);
+            bold.hash(&mut h);
+        }
+        AnnotationGeometry::StepNumber {
+            center,
+            number,
+            radius,
+        } => {
+            2u8.hash(&mut h);
+            center.x.to_bits().hash(&mut h);
+            center.y.to_bits().hash(&mut h);
+            number.hash(&mut h);
+            radius.to_bits().hash(&mut h);
+        }
+        _ => {}
     }
     h.finish()
 }
@@ -969,8 +983,12 @@ fn render_items_internal(
                 number,
                 radius,
             } => {
+                if item.needs_rich_text_bitmap() {
+                    continue;
+                }
                 let r = radius.max(8.0);
                 let text_size = step_badge_font_size(r, *number);
+                let num_color = rgba8_to_hsla(Rgba8::rgb(255, 255, 255), item.style.opacity);
                 elements.push(
                     div()
                         .absolute()
@@ -985,7 +1003,7 @@ fn render_items_internal(
                         .font_weight(FontWeight::BOLD)
                         .text_size(px(text_size))
                         .line_height(px(text_size))
-                        .text_color(rgb(0xFFFFFF))
+                        .text_color(num_color)
                         .child(number.to_string())
                         .into_any_element(),
                 );
@@ -1078,11 +1096,15 @@ fn render_inline_text_selection_chrome() -> gpui::Div {
                 .justify_center()
                 .child(Icon::Rotate.render(10.0, rotate_icon_fg)),
         )
-        // 4 corners
+        // 4 corners + 4 edge midpoints (matches all 8 interactive resize handles)
         .child(dot().top(px(-3.0)).left(px(-3.0)))
         .child(dot().top(px(-3.0)).right(px(-3.0)))
         .child(dot().bottom(px(-3.0)).left(px(-3.0)))
         .child(dot().bottom(px(-3.0)).right(px(-3.0)))
+        .child(dot().top(px(-3.0)).left_1_2().ml(px(-4.0)))
+        .child(dot().bottom(px(-3.0)).left_1_2().ml(px(-4.0)))
+        .child(dot().top_1_2().mt(px(-4.0)).left(px(-3.0)))
+        .child(dot().top_1_2().mt(px(-4.0)).right(px(-3.0)))
 }
 
 /// Paint the oriented selection bounding polygon & rotation connector stem on the GPU canvas.
@@ -1845,6 +1867,9 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             // Painted in unified Pass 1 (`paint_spotlights`).
         }
         AnnotationGeometry::StepNumber { center, radius, .. } => {
+            if item.needs_rich_text_bitmap() {
+                return;
+            }
             let r = radius.max(8.0);
             let pts: Vec<gpui::Point<Pixels>> = ellipse_points(*center, Vec2::new(r, r), 40)
                 .into_iter()

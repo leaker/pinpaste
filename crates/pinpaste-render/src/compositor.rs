@@ -1582,6 +1582,49 @@ fn render_text_bitmap_internal(
     show_caret: bool,
     marked_chars: usize,
 ) -> Option<(LogicalRect, BgraFrame)> {
+    let sc = scale.clamp(0.5, 4.0);
+    if let AnnotationGeometry::StepNumber {
+        center,
+        number,
+        radius,
+    } = &item.geometry
+    {
+        let r = radius.max(8.0);
+        let ow = item.style.outline_width.max(0.0);
+        let ring_w = if ow > 0.5 { ow } else { (r * 0.14).max(1.8) };
+        let pad = (r + ring_w + 4.0).ceil();
+        let min_x = (center.x - pad).floor();
+        let min_y = (center.y - pad).floor();
+        let log_w = (pad * 2.0).max(4.0);
+        let log_h = log_w;
+        let phys_w = (log_w * sc).ceil().clamp(2.0, 2048.0) as u32;
+        let phys_h = (log_h * sc).ceil().clamp(2.0, 2048.0) as u32;
+        let mut pixmap = Pixmap::new(phys_w, phys_h)?;
+        let shifted_center = Vec2::new((center.x - min_x) * sc, (center.y - min_y) * sc);
+        let alpha = ((item.style.color.a as f32 / 255.0) * item.style.opacity).clamp(0.0, 1.0);
+        render_step_number_svg(
+            &mut pixmap,
+            shifted_center,
+            *number,
+            r * sc,
+            item.style.color,
+            item.style.outline_color,
+            ow * sc,
+            alpha,
+            item.rotation_rad,
+        );
+        let bgra = pixmap_to_straight_bgra(&pixmap);
+        return Some((
+            LogicalRect::new(min_x, min_y, log_w, log_h),
+            BgraFrame {
+                width: phys_w,
+                height: phys_h,
+                stride: phys_w * 4,
+                pixels: bgra.into(),
+            },
+        ));
+    }
+
     let AnnotationGeometry::Text {
         origin,
         content,
@@ -1594,7 +1637,6 @@ fn render_text_bitmap_internal(
     if content.is_empty() {
         return None;
     }
-    let sc = scale.clamp(0.5, 4.0);
     let mut style = item.style;
     style.text_bold = style.text_bold || *bold;
     let (bmin, bmax) = text_annotation_box(*origin, content, &style);
@@ -2048,7 +2090,7 @@ fn render_step_number_svg(
         (radius * 0.14).max(1.5)
     };
     let inner = format!(
-        r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="{rad:.1}" fill="rgb({r},{g},{b})" fill-opacity="{op:.3}" stroke="rgb({or},{og},{ob})" stroke-width="{sw:.1}" />
+        r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="{rad:.1}" fill="rgb({r},{g},{b})" fill-opacity="{op:.3}" stroke="rgb({or},{og},{ob})" stroke-opacity="{op:.3}" stroke-width="{sw:.1}" />
            <text x="{cx:.1}" y="{ty:.2}" text-anchor="middle" font-family="{fam}" font-size="{fs:.2}" font-weight="700" fill="white" fill-opacity="{op:.3}">{num}</text>"#,
         cx = center.x,
         cy = center.y,
@@ -2646,6 +2688,34 @@ mod tests {
         assert_eq!(
             red_plain_px, 0,
             "plain text draft must not retain outline pixels after clearing outline"
+        );
+
+        // 5. Rotated StepNumber live preview bitmap matches rotated offscreen export
+        let mut rot_step = AnnotationItem::new(
+            AnnotationStyle::default_for_tool(
+                pinpaste_core::annotation::AnnotationTool::StepNumber,
+            ),
+            AnnotationGeometry::StepNumber {
+                center: Vec2::new(32.0, 32.0),
+                number: 7,
+                radius: 16.0,
+            },
+        );
+        rot_step.rotation_rad = 30.0_f32.to_radians();
+        assert!(rot_step.needs_rich_text_bitmap());
+        let (srect, sbmp) =
+            OffscreenCompositor::render_text_preview_bitmap(&rot_step, 2.0).expect("step bitmap");
+        assert!(srect.width >= 32.0 && sbmp.width >= 64);
+        let step_red_px = (0..sbmp.height)
+            .flat_map(|y| (0..sbmp.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                sbmp.pixel_at(x, y)
+                    .is_some_and(|c| c.a > 200 && c.r > 200 && c.g < 100)
+            })
+            .count();
+        assert!(
+            step_red_px > 500,
+            "expected solid rotated step badge bitmap"
         );
     }
 

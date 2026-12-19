@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::annotation::{AnnotationStyle, AnnotationTool};
 use crate::color::Rgba8;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -492,7 +492,22 @@ impl AppConfig {
             return Ok(Self::default());
         }
         let text = fs::read_to_string(path)?;
-        let cfg: Self = toml::from_str(&text)?;
+        let mut cfg: Self = toml::from_str(&text)?;
+        // One-time migration from v1 pre-release configs: clear stale `text` & `mosaic` tool
+        // presets so updated defaults (White + #EF4444 Red 3px outline text; Pixelate 26px/6px
+        // mosaic) take effect cleanly without losing user hotkeys, theme, locale, or other tools.
+        if cfg.schema_version < CONFIG_SCHEMA_VERSION {
+            if cfg.schema_version < 2 {
+                cfg.snip
+                    .tool_styles
+                    .remove(AnnotationTool::Text.config_key());
+                cfg.snip
+                    .tool_styles
+                    .remove(AnnotationTool::Mosaic.config_key());
+            }
+            cfg.schema_version = CONFIG_SCHEMA_VERSION;
+            let _ = cfg.save_atomic(path);
+        }
         Ok(cfg)
     }
 
@@ -560,6 +575,58 @@ mod tests {
         // Unsaved tool still returns its tailored default (e.g. translucent yellow highlighter)
         let hi = decoded.snip.style_for_tool(AnnotationTool::Highlighter);
         assert_eq!(hi.color, Rgba8::rgb(234, 179, 8));
+    }
+
+    #[test]
+    fn migrates_v1_config_clearing_stale_text_and_mosaic_while_preserving_other_settings() {
+        let dir = std::env::temp_dir().join(format!("pinpaste_mig_{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let _ = fs::create_dir_all(&dir);
+        let v1_toml = r#"
+schema_version = 1
+
+[general]
+locale = "zh-CN"
+
+[hotkeys]
+snip = "F2"
+
+[snip.tool_styles.rect]
+stroke_width = 9.0
+
+[snip.tool_styles.text]
+color = { r = 239, g = 68, b = 68, a = 255 }
+outline_color = { r = 239, g = 68, b = 68, a = 255 }
+outline_width = 3.0
+text_effect = "outline"
+
+[snip.tool_styles.mosaic]
+mosaic_effect = "blur"
+stroke_width = 16.0
+"#;
+        fs::write(&path, v1_toml).unwrap();
+        let migrated = AppConfig::load_or_default(&path).unwrap();
+        assert_eq!(migrated.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(migrated.hotkeys.snip, "F2");
+        assert_eq!(
+            migrated
+                .snip
+                .style_for_tool(AnnotationTool::Rect)
+                .stroke_width,
+            9.0
+        );
+        // Stale v1 red-on-red text & old blur mosaic cleanly reset to v2 defaults
+        let text_st = migrated.snip.style_for_tool(AnnotationTool::Text);
+        assert_eq!(text_st.color, Rgba8::rgb(255, 255, 255));
+        assert_eq!(text_st.outline_color, Rgba8::rgb(239, 68, 68));
+        assert_eq!(
+            migrated
+                .snip
+                .style_for_tool(AnnotationTool::Mosaic)
+                .mosaic_effect,
+            crate::annotation::MosaicEffect::Pixelate
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

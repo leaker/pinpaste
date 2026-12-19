@@ -9,8 +9,8 @@ use gpui::{
 };
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationStyle,
-    AnnotationTool, MosaicEffect, MosaicShape, StrokePoint, constrain_point_square,
-    snap_point_45_deg,
+    AnnotationTool, MosaicEffect, MosaicShape, StrokePoint, TextEffect, color_distance,
+    constrain_point_square, contrasting_text_effect_color, snap_point_45_deg,
 };
 use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{
@@ -216,7 +216,14 @@ impl PinWindowView {
         cx.notify();
     }
 
-    fn begin_pin_annotation(&mut self, local: Vec2, cx: &mut Context<Self>) {
+    fn hit_tolerance(&self, window: &Window, cx: &Context<Self>) -> f32 {
+        let vp_w = f32::from(window.viewport_size().width).max(1.0);
+        let (base_w, _) = Self::effective_base_size(self.pin.read(cx));
+        let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
+        (10.0 / display_scale).clamp(4.0, 24.0)
+    }
+
+    fn begin_pin_annotation(&mut self, local: Vec2, tol: f32, cx: &mut Context<Self>) {
         let style = self.annotate_style;
         let tool = self.active_tool;
 
@@ -232,10 +239,11 @@ impl PinWindowView {
                         .iter()
                         .find(|i| i.id == sid)?
                         .clone();
-                    let h = item.hit_test_handle(local, 10.0)?;
+                    let h = item.hit_test_handle(local, tol)?;
                     Some((item, h))
                 });
                 if let Some((item, handle)) = selected_handle {
+                    self.annotate_style = item.style;
                     self.moving_before = Some(item);
                     self.transform_handle = Some(handle);
                     self.annotate_drag_start = Some(local);
@@ -249,13 +257,14 @@ impl PinWindowView {
                         .items
                         .iter()
                         .rev()
-                        .find(|i| i.hit_test(local, 10.0))
+                        .find(|i| i.hit_test(local, tol))
                         .cloned();
                     p.annotations.selected_id = found.as_ref().map(|i| i.id);
                     cx.notify();
                     found
                 });
                 if let Some(item) = hit {
+                    self.annotate_style = item.style;
                     self.moving_before = Some(item);
                     self.annotate_drag_start = Some(local);
                 } else {
@@ -266,7 +275,7 @@ impl PinWindowView {
             AnnotationTool::StepNumber => {
                 self.pin.update(cx, |p, cx| {
                     let num = p.annotations.next_step_number();
-                    let radius = (style.font_size * 0.72).clamp(11.0, 22.0);
+                    let radius = (style.font_size * 0.78).clamp(11.0, 42.0);
                     p.annotations.push_item(AnnotationItem {
                         id: AnnotationId(0),
                         style,
@@ -286,7 +295,7 @@ impl PinWindowView {
             }
             AnnotationTool::Eraser => {
                 self.annotate_drag_start = Some(local);
-                self.erase_pin_annotation_at(local, cx);
+                self.erase_pin_annotation_at(local, tol, cx);
             }
             _ => {
                 let geom = match tool {
@@ -307,7 +316,7 @@ impl PinWindowView {
                     AnnotationTool::Arrow => AnnotationGeometry::Arrow {
                         start: local,
                         end: local,
-                        head_size: (style.stroke_width * 4.0).max(12.0),
+                        head_size: (style.stroke_width * 4.2).max(14.0),
                     },
                     AnnotationTool::Polyline => AnnotationGeometry::Polyline {
                         points: vec![local, local],
@@ -377,6 +386,7 @@ impl PinWindowView {
     fn update_pin_annotation(
         &mut self,
         local: Vec2,
+        tol: f32,
         shift: bool,
         alt: bool,
         cx: &mut Context<Self>,
@@ -418,7 +428,7 @@ impl PinWindowView {
                 }
             }
             AnnotationTool::Eraser => {
-                self.erase_pin_annotation_at(local, cx);
+                self.erase_pin_annotation_at(local, tol, cx);
             }
             _ => {
                 self.pin.update(cx, |p, cx| {
@@ -522,14 +532,14 @@ impl PinWindowView {
         }
     }
 
-    fn erase_pin_annotation_at(&mut self, local: Vec2, cx: &mut Context<Self>) {
+    fn erase_pin_annotation_at(&mut self, local: Vec2, tol: f32, cx: &mut Context<Self>) {
         let erased = self.pin.update(cx, |p, cx| {
             let hit_id = p
                 .annotations
                 .items
                 .iter()
                 .rev()
-                .find(|item| item.hit_test(local, 10.0))
+                .find(|item| item.hit_test(local, tol))
                 .map(|i| i.id);
             if let Some(id) = hit_id {
                 let removed = p.annotations.remove_by_id(id);
@@ -577,7 +587,8 @@ impl PinWindowView {
         self.hover_local = Some((f32::from(event.position.x), f32::from(event.position.y)));
         if self.annotating && self.annotate_drag_start.is_some() {
             let local = self.viewport_to_base(event.position, window, cx);
-            self.update_pin_annotation(local, event.modifiers.shift, event.modifiers.alt, cx);
+            let tol = self.hit_tolerance(window, cx);
+            self.update_pin_annotation(local, tol, event.modifiers.shift, event.modifiers.alt, cx);
             return;
         }
         if self.pin.read(cx).color_picker_active {
@@ -624,7 +635,8 @@ impl PinWindowView {
         if self.annotating && event.button == MouseButton::Left {
             window.focus(&self.focus_handle, cx);
             let local = self.viewport_to_base(event.position, window, cx);
-            self.begin_pin_annotation(local, cx);
+            let tol = self.hit_tolerance(window, cx);
+            self.begin_pin_annotation(local, tol, cx);
             return;
         }
 
@@ -1395,17 +1407,47 @@ impl PinWindowView {
                             cx.stop_propagation();
                             this.annotate_style.color = color;
                             if this.active_tool == AnnotationTool::Select {
-                                this.pin.update(cx, |p, cx| {
+                                let changed = this.pin.update(cx, |p, cx| {
                                     if let Some(id) = p.annotations.selected_id
                                         && let Some(before) =
                                             p.annotations.items.iter().find(|i| i.id == id).cloned()
                                     {
                                         let mut after = before.clone();
-                                        after.style.color = color;
+                                        let mut next_st = after.style;
+                                        let prev_c = next_st.color;
+                                        next_st.color = color;
+                                        let has_hard_outline = (next_st.outline_width > 0.5
+                                            || matches!(
+                                                next_st.text_effect,
+                                                TextEffect::Outline | TextEffect::Emboss3d
+                                            ))
+                                            && next_st.text_effect != TextEffect::Glow;
+                                        if has_hard_outline
+                                            && color_distance(next_st.color, next_st.outline_color)
+                                                < 90
+                                        {
+                                            if color_distance(next_st.color, prev_c) >= 90 {
+                                                next_st.outline_color = prev_c;
+                                            } else {
+                                                next_st.outline_color =
+                                                    contrasting_text_effect_color(
+                                                        next_st.color,
+                                                        TextEffect::Outline,
+                                                        next_st.outline_color,
+                                                    );
+                                            }
+                                        }
+                                        after.apply_style_sync(next_st);
                                         p.annotations.commit_modify(id, before, after);
                                         cx.notify();
+                                        true
+                                    } else {
+                                        false
                                     }
                                 });
+                                if changed && let Some(mgr) = this.manager.upgrade() {
+                                    PinManager::schedule_backup(mgr, cx);
+                                }
                             }
                             cx.notify();
                         }),

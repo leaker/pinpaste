@@ -991,18 +991,21 @@ pub fn point_in_rounded_rect(
     dx * dx + dy * dy <= r * r
 }
 
+/// RGB Manhattan distance between two opaque colors (0..=765).
+#[inline]
+pub fn color_distance(a: Rgba8, b: Rgba8) -> i32 {
+    (a.r as i32 - b.r as i32).abs()
+        + (a.g as i32 - b.g as i32).abs()
+        + (a.b as i32 - b.b as i32).abs()
+}
+
 /// Ensure an artistic text effect color (`Outline`, `Glow`, `Emboss3d`) remains clearly visible
 /// against both the glyph color and dark/light surfaces without overriding an already-good choice.
 pub fn contrasting_text_effect_color(fg: Rgba8, effect: TextEffect, current: Rgba8) -> Rgba8 {
     let luma = |c: Rgba8| 0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32;
-    let dist = |a: Rgba8, b: Rgba8| {
-        (a.r as i32 - b.r as i32).abs()
-            + (a.g as i32 - b.g as i32).abs()
-            + (a.b as i32 - b.b as i32).abs()
-    };
     match effect {
         TextEffect::Outline | TextEffect::Emboss3d => {
-            if dist(fg, current) < 110 {
+            if color_distance(fg, current) < 110 {
                 if luma(fg) > 155.0 {
                     Rgba8::rgb(239, 68, 68)
                 } else {
@@ -1149,12 +1152,18 @@ impl AnnotationItem {
         )
     }
 
-    /// Whether this annotation needs the bitmap SVG renderer in live preview (effects, outline, or rotation).
+    /// Whether this annotation needs the bitmap SVG renderer in live preview (text effects,
+    /// text outline, rotated text, or rotated step-number badges).
     pub fn needs_rich_text_bitmap(&self) -> bool {
-        matches!(self.geometry, AnnotationGeometry::Text { .. })
-            && (self.style.text_effect != TextEffect::None
-                || self.style.outline_width > 0.5
-                || self.rotation_rad.abs() > 1e-4)
+        match self.geometry {
+            AnnotationGeometry::Text { .. } => {
+                self.style.text_effect != TextEffect::None
+                    || self.style.outline_width > 0.5
+                    || self.rotation_rad.abs() > 1e-4
+            }
+            AnnotationGeometry::StepNumber { .. } => self.rotation_rad.abs() > 1e-4,
+            _ => false,
+        }
     }
 
     /// Rotation angle normalized into `[0, 360)` degrees.
@@ -1536,15 +1545,23 @@ impl AnnotationItem {
                 ..
             } => {
                 let pad = *brush_radius;
-                let inner_old_w = (old_w - pad * 2.0).max(1.0);
-                let inner_old_h = (old_h - pad * 2.0).max(1.0);
+                let raw_inner_w = old_w - pad * 2.0;
+                let raw_inner_h = old_h - pad * 2.0;
                 let scale = ((new_w / old_w) + (new_h / old_h)) * 0.5;
                 let new_pad = (pad * scale).clamp(3.0, 64.0);
-                let inner_new_w = (new_w - new_pad * 2.0).max(1.0);
-                let inner_new_h = (new_h - new_pad * 2.0).max(1.0);
+                let inner_new_w = (new_w - new_pad * 2.0).max(0.0);
+                let inner_new_h = (new_h - new_pad * 2.0).max(0.0);
                 for p in strokes {
-                    let tx = ((p.x - (bmin.x + pad)) / inner_old_w).clamp(0.0, 1.0);
-                    let ty = ((p.y - (bmin.y + pad)) / inner_old_h).clamp(0.0, 1.0);
+                    let tx = if raw_inner_w > 1.0 {
+                        ((p.x - (bmin.x + pad)) / raw_inner_w).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    let ty = if raw_inner_h > 1.0 {
+                        ((p.y - (bmin.y + pad)) / raw_inner_h).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
                     *p = Vec2::new(
                         rx0 + new_pad + tx * inner_new_w,
                         ry0 + new_pad + ty * inner_new_h,
