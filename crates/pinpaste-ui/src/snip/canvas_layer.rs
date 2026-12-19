@@ -5,9 +5,10 @@ use gpui::{
     canvas, div, fill, point, px, rgb, rgba, size,
 };
 use pinpaste_core::annotation::{
-    AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationStyle, ArrowStyle, StrokeDash,
-    TextBackground, adjusted_ellipse_for_align, adjusted_rect_for_align, compute_arrow_head,
-    compute_tapered_arrow_polygon, dash_polyline, ellipse_points, rounded_rect_points,
+    AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationStyle, ArrowStyle,
+    STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, adjusted_ellipse_for_align,
+    adjusted_rect_for_align, compute_arrow_head, compute_tapered_arrow_polygon, dash_polyline,
+    ellipse_points, rounded_rect_points, step_badge_font_size,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo, Vec2};
@@ -303,7 +304,7 @@ fn render_items_internal(
                 radius,
             } => {
                 let r = radius.max(8.0);
-                let text_size = (r * 1.15).max(10.0);
+                let text_size = step_badge_font_size(r, *number);
                 elements.push(
                     div()
                         .absolute()
@@ -314,8 +315,10 @@ fn render_items_internal(
                         .flex()
                         .items_center()
                         .justify_center()
+                        .font_family(STEP_BADGE_FONT_FAMILY)
                         .font_weight(FontWeight::BOLD)
                         .text_size(px(text_size))
+                        .line_height(px(text_size))
                         .text_color(rgb(0xFFFFFF))
                         .child(number.to_string())
                         .into_any_element(),
@@ -813,7 +816,7 @@ fn paint_single_annotation(
                 oy,
                 strokes,
                 *brush_radius,
-                (*block_size).max(4) as f32,
+                (*block_size).max(3) as f32,
             );
         }
         AnnotationGeometry::GaussianBlur {
@@ -850,9 +853,32 @@ fn paint_mosaic_preview(
     brush_radius: f32,
     block: f32,
 ) {
-    let r = brush_radius.max(6.0);
+    if strokes.is_empty() || source_frame.width == 0 || source_frame.height == 0 {
+        return;
+    }
+    let r = brush_radius.max(2.0);
+    let r_sq = r * r;
+
+    // Interpolate along stroke segments so fast brush movement stays continuous like offscreen export.
+    let mut centers: Vec<Vec2> = Vec::with_capacity(strokes.len() * 2);
+    centers.push(strokes[0]);
+    for seg in strokes.windows(2) {
+        let dx = seg[1].x - seg[0].x;
+        let dy = seg[1].y - seg[0].y;
+        let dist = dx.hypot(dy);
+        let step = (r * 0.4).max(2.0);
+        let steps = (dist / step).ceil().max(1.0) as usize;
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            centers.push(Vec2::new(seg[0].x + dx * t, seg[0].y + dy * t));
+        }
+    }
+
+    let max_px_x = source_frame.width.saturating_sub(1);
+    let max_px_y = source_frame.height.saturating_sub(1);
     let mut painted = std::collections::HashSet::<(i32, i32)>::new();
-    for pt in strokes {
+
+    for pt in centers {
         let cx = ox + pt.x;
         let cy = oy + pt.y;
         let gx0 = ((cx - r) / block).floor() as i32;
@@ -861,22 +887,60 @@ fn paint_mosaic_preview(
         let gy1 = ((cy + r) / block).ceil() as i32;
         for gy in gy0..=gy1 {
             for gx in gx0..=gx1 {
+                let bx = gx as f32 * block;
+                let by = gy as f32 * block;
+                let b_cx = bx + block * 0.5;
+                let b_cy = by + block * 0.5;
+                let d_x = b_cx - cx;
+                let d_y = b_cy - cy;
+                // Strict circular brush boundary matching OffscreenCompositor 1:1.
+                if d_x * d_x + d_y * d_y > r_sq {
+                    continue;
+                }
                 if !painted.insert((gx, gy)) {
                     continue;
                 }
-                let bx = gx as f32 * block;
-                let by = gy as f32 * block;
                 if bx + block < 0.0 || by + block < 0.0 || bx > mon_w || by > mon_h {
                     continue;
                 }
-                let sample_x = (((bx + block * 0.5) * scale).round() as u32)
-                    .min(source_frame.width.saturating_sub(1));
-                let sample_y = (((by + block * 0.5) * scale).round() as u32)
-                    .min(source_frame.height.saturating_sub(1));
-                if let Some(c) = source_frame.pixel_at(sample_x, sample_y) {
+                // True area average inside the block so text silhouettes stay crisp & smooth.
+                let px0 = ((bx * scale).floor().max(0.0) as u32).min(max_px_x);
+                let py0 = ((by * scale).floor().max(0.0) as u32).min(max_px_y);
+                let px1 = (((bx + block) * scale).ceil().max(0.0) as u32)
+                    .min(source_frame.width)
+                    .max(px0 + 1);
+                let py1 = (((by + block) * scale).ceil().max(0.0) as u32)
+                    .min(source_frame.height)
+                    .max(py0 + 1);
+                let step_x = ((px1 - px0) / 4).max(1);
+                let step_y = ((py1 - py0) / 4).max(1);
+                let mut sr = 0u32;
+                let mut sg = 0u32;
+                let mut sb = 0u32;
+                let mut cnt = 0u32;
+                let mut sy = py0;
+                while sy < py1 {
+                    let mut sx = px0;
+                    while sx < px1 {
+                        if let Some(c) = source_frame.pixel_at(sx, sy) {
+                            sr += u32::from(c.r);
+                            sg += u32::from(c.g);
+                            sb += u32::from(c.b);
+                            cnt += 1;
+                        }
+                        sx += step_x;
+                    }
+                    sy += step_y;
+                }
+                if let (Some(ar), Some(ag), Some(ab)) = (
+                    sr.checked_div(cnt),
+                    sg.checked_div(cnt),
+                    sb.checked_div(cnt),
+                ) {
+                    let avg = Rgba8::rgb(ar as u8, ag as u8, ab as u8);
                     window.paint_quad(fill(
                         Bounds::new(point(px(bx), px(by)), size(px(block), px(block))),
-                        rgba8_to_hsla(c, 1.0),
+                        rgba8_to_hsla(avg, 1.0),
                     ));
                 }
             }

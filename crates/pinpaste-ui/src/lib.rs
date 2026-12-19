@@ -10,9 +10,11 @@ pub mod state;
 pub mod theme;
 pub mod toast;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use gpui::{App, AppContext, AsyncApp};
+use pinpaste_core::annotation::STEP_BADGE_FONT_BYTES;
 use pinpaste_core::config::{AppConfig, AppPaths};
 use pinpaste_core::history::SnipHistoryStore;
 use pinpaste_core::i18n::Strings;
@@ -25,11 +27,23 @@ use crate::actions::register_default_keybindings;
 use crate::state::{AppServices, AppStore, ConfigStore, PinManager, SnipCoordinator};
 use crate::toast::ToastManager;
 
+/// Register bundled embedded fonts (such as the digits-only symmetric monospace badge font)
+/// into GPUI's cross-platform text system.
+pub fn register_embedded_fonts(cx: &mut App) {
+    if let Err(err) = cx
+        .text_system()
+        .add_fonts(vec![Cow::Borrowed(STEP_BADGE_FONT_BYTES)])
+    {
+        tracing::warn!(%err, "failed to register embedded PinPasteDigits font");
+    }
+}
+
 /// Bootstrap and run the PinPaste GPUI background application.
 pub fn run_app() {
     gpui_compat::run_application(|cx: &mut App| {
         // Switch macOS process to Accessory policy so no Dock icon appears.
         pinpaste_platform::configure_background_agent_policy();
+        register_embedded_fonts(cx);
         register_default_keybindings(cx);
 
         let paths = AppPaths::resolve().expect("failed to resolve platform application paths");

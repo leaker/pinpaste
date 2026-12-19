@@ -3,6 +3,24 @@ use serde::{Deserialize, Serialize};
 use crate::color::Rgba8;
 use crate::geometry::Vec2;
 
+/// Family name of the embedded digits-only (`0`-`9`) symmetric monospace font used for step badges.
+pub const STEP_BADGE_FONT_FAMILY: &str = "PinPasteDigits";
+
+/// Subsetted SIL OFL 1.1 digits-only (`U+0030-U+0039`, < 3 KB) bold monospace TTF with
+/// mathematically centered horizontal & vertical digit metrics across all platforms.
+pub const STEP_BADGE_FONT_BYTES: &[u8] =
+    include_bytes!("../../../assets/fonts/PinPasteDigits-Bold.ttf");
+
+/// Compute balanced badge font size for single-digit (`1..9`) vs multi-digit (`10..99`) step numbers.
+pub fn step_badge_font_size(radius: f32, number: u32) -> f32 {
+    let r = radius.max(8.0);
+    if number >= 10 {
+        (r * 0.96).max(9.0)
+    } else {
+        (r * 1.18).max(10.0)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AnnotationId(pub u64);
 
@@ -124,7 +142,7 @@ fn default_font_size() -> f32 {
 }
 
 fn default_mosaic_block_size() -> u32 {
-    12
+    5
 }
 
 fn default_blur_sigma() -> f32 {
@@ -256,8 +274,9 @@ impl AnnotationStyle {
                 ..Self::default()
             },
             AnnotationTool::Mosaic => Self {
-                stroke_width: 6.0,
-                mosaic_block_size: 12,
+                // `stroke_width` directly represents mosaic brush diameter (~1 text line height).
+                stroke_width: 16.0,
+                mosaic_block_size: 5,
                 ..Self::default()
             },
             AnnotationTool::GaussianBlur => Self {

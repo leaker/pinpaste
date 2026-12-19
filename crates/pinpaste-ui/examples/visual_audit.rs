@@ -21,8 +21,8 @@ use pinpaste_platform::PlatformBundle;
 use pinpaste_render::codec::encode_frame;
 use pinpaste_render::compositor::OffscreenCompositor;
 use pinpaste_ui::actions::{
-    CancelSnip, SelectToolArrow, SelectToolRect, SelectToolSpotlight, SelectToolText,
-    TogglePinAnnotate, register_default_keybindings,
+    CancelSnip, SelectToolArrow, SelectToolMosaic, SelectToolRect, SelectToolSpotlight,
+    SelectToolText, TogglePinAnnotate, register_default_keybindings,
 };
 use pinpaste_ui::gpui_compat;
 use pinpaste_ui::settings::settings_window::SettingsTab;
@@ -80,6 +80,7 @@ fn main() {
 
     gpui_compat::run_application(|cx: &mut App| {
         pinpaste_platform::configure_background_agent_policy();
+        pinpaste_ui::register_embedded_fonts(cx);
         register_default_keybindings(cx);
 
         let out_dir = PathBuf::from("/tmp/pinpaste_visual_audit");
@@ -528,7 +529,129 @@ async fn capture_all(
         });
     });
 
-    // 2f. Spotlight tool + live spotlight cutout dimming everything outside the highlight rect!
+    // 2f. Dedicated visual check: StepNumber badges 1..11 (embedded PinPasteDigits) + refined 1-line Mosaic!
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            let mosaic_style = AnnotationStyle::default_for_tool(AnnotationTool::Mosaic);
+            // Drag default 16px-tall, 5px-block mosaic stroke across live screen text
+            s.annotations.push_item(AnnotationItem {
+                id: AnnotationId(0),
+                style: mosaic_style,
+                geometry: AnnotationGeometry::Mosaic {
+                    strokes: vec![Vec2::new(40.0, 56.0), Vec2::new(360.0, 56.0)],
+                    brush_radius: mosaic_style.stroke_width * 0.5,
+                    block_size: mosaic_style.mosaic_block_size,
+                },
+                z_index: 0,
+            });
+            // Place badges 1..=11 across two rows to inspect exact horizontal & vertical centering
+            for n in 1..=11u32 {
+                let col = (n - 1) % 6;
+                let row = (n - 1) / 6;
+                s.annotations.push_item(AnnotationItem {
+                    id: AnnotationId(0),
+                    style: AnnotationStyle {
+                        color: Rgba8::rgb(239, 68, 68),
+                        ..Default::default()
+                    },
+                    geometry: AnnotationGeometry::StepNumber {
+                        center: Vec2::new(64.0 + col as f32 * 56.0, 140.0 + row as f32 * 56.0),
+                        number: n,
+                        radius: 15.0,
+                    },
+                    z_index: n,
+                });
+            }
+            cx.notify();
+        });
+    });
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolMosaic), cx);
+    });
+    sleep_ms(cx, 200).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(260.0, 240.0, 760.0, 480.0),
+        &out_dir.join("10h_snip_badges_and_mosaic.png"),
+    )?;
+
+    // Also render badges 1..=11 through OffscreenCompositor (resvg + PinPasteDigits) to verify 1:1 export!
+    {
+        let bg = BgraFrame::from_rgba(400, 140, &[24, 24, 27, 255].repeat(400 * 140));
+        let mut badge_items = Vec::new();
+        for n in 1..=11u32 {
+            let col = (n - 1) % 6;
+            let row = (n - 1) / 6;
+            badge_items.push(AnnotationItem {
+                id: AnnotationId(u64::from(n)),
+                style: AnnotationStyle {
+                    color: Rgba8::rgb(239, 68, 68),
+                    ..Default::default()
+                },
+                geometry: AnnotationGeometry::StepNumber {
+                    center: Vec2::new(42.0 + col as f32 * 60.0, 40.0 + row as f32 * 58.0),
+                    number: n,
+                    radius: 15.0,
+                },
+                z_index: n,
+            });
+        }
+        let exported = OffscreenCompositor::composite(&bg, &badge_items)
+            .map_err(|e| format!("badge export composite: {e}"))?;
+        let png = encode_frame(&exported, OutputImageFormat::Png, 95)
+            .map_err(|e| format!("badge export encode: {e}"))?;
+        let path = out_dir.join("17_offscreen_badges_export.png");
+        std::fs::write(&path, png).map_err(|e| format!("write badge export: {e}"))?;
+        println!("CAPTURED: {}", path.display());
+
+        // Also render 3 lines of 15px UI text and redact ONLY the middle line with default Mosaic (16px brush, 5px blocks)
+        let text_bg = BgraFrame::from_rgba(360, 110, &[28, 28, 30, 255].repeat(360 * 110));
+        let lines_rendered = OffscreenCompositor::composite(
+            &text_bg,
+            &[AnnotationItem {
+                id: AnnotationId(1),
+                style: AnnotationStyle {
+                    color: Rgba8::rgb(235, 235, 240),
+                    font_size: 15.0,
+                    text_bold: false,
+                    ..Default::default()
+                },
+                geometry: AnnotationGeometry::Text {
+                    origin: Vec2::new(20.0, 16.0),
+                    content: "Public header line stays untouched\nSecret API Key: sk-live-9876543210\nFooter line stays crisp and clear"
+                        .into(),
+                    max_width: None,
+                    bold: false,
+                },
+                z_index: 0,
+            }],
+        )
+        .map_err(|e| format!("mosaic demo base: {e}"))?;
+        let mosaic_style = AnnotationStyle::default_for_tool(AnnotationTool::Mosaic);
+        let redacted = OffscreenCompositor::composite(
+            &lines_rendered,
+            &[AnnotationItem {
+                id: AnnotationId(2),
+                style: mosaic_style,
+                geometry: AnnotationGeometry::Mosaic {
+                    strokes: vec![Vec2::new(20.0, 48.0), Vec2::new(300.0, 48.0)],
+                    brush_radius: mosaic_style.stroke_width * 0.5,
+                    block_size: mosaic_style.mosaic_block_size,
+                },
+                z_index: 1,
+            }],
+        )
+        .map_err(|e| format!("mosaic demo redact: {e}"))?;
+        let mosaic_png = encode_frame(&redacted, OutputImageFormat::Png, 95)
+            .map_err(|e| format!("mosaic demo encode: {e}"))?;
+        let mosaic_path = out_dir.join("17b_offscreen_mosaic_demo.png");
+        std::fs::write(&mosaic_path, mosaic_png).map_err(|e| format!("write mosaic demo: {e}"))?;
+        println!("CAPTURED: {}", mosaic_path.display());
+    }
+
+    // 2g. Spotlight tool + live spotlight cutout dimming everything outside the highlight rect!
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(SelectToolSpotlight), cx);
     });

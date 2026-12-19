@@ -1,10 +1,10 @@
 use std::sync::{Arc, OnceLock};
 
 use pinpaste_core::annotation::{
-    AnnotationGeometry, AnnotationItem, ArrowStyle, StrokeDash, TextBackground,
-    adjusted_ellipse_for_align, adjusted_rect_for_align, compute_arrow_head,
-    compute_tapered_arrow_polygon, estimate_text_line_width, point_in_rounded_rect,
-    rounded_rect_points,
+    AnnotationGeometry, AnnotationItem, ArrowStyle, STEP_BADGE_FONT_BYTES, STEP_BADGE_FONT_FAMILY,
+    StrokeDash, TextBackground, adjusted_ellipse_for_align, adjusted_rect_for_align,
+    compute_arrow_head, compute_tapered_arrow_polygon, estimate_text_line_width,
+    point_in_rounded_rect, rounded_rect_points, step_badge_font_size,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, PhysicalRect, Vec2};
@@ -22,6 +22,7 @@ fn system_fontdb() -> &'static Arc<fontdb::Database> {
     FONT_DB.get_or_init(|| {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        db.load_font_data(STEP_BADGE_FONT_BYTES.to_vec());
         Arc::new(db)
     })
 }
@@ -604,7 +605,7 @@ fn render_annotation(
             brush_radius,
             block_size,
         } => {
-            let bs = (*block_size).max(4);
+            let bs = (*block_size).max(2);
             let need_regen = mosaic_cache.as_ref().is_none_or(|(b, _)| *b != bs);
             if need_regen {
                 *mosaic_cache = Some((bs, generate_mosaic(base, bs)));
@@ -676,7 +677,7 @@ fn stamp_filtered_strokes(
     if strokes.is_empty() {
         return;
     }
-    let r = brush_radius.max(4.0);
+    let r = brush_radius.max(2.0);
     let r_sq = r * r;
     let pw = pixmap.width();
     let w = pw as i32;
@@ -839,11 +840,12 @@ fn render_step_number_svg(
     b: u8,
     opacity: f32,
 ) {
-    let font_size = (radius * 1.15).max(10.0);
+    let font_size = step_badge_font_size(radius, number);
+    // `PinPasteDigits` has exact digit geometric vertical center at +0.365 em above baseline.
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">
             <circle cx="{cx:.1}" cy="{cy:.1}" r="{rad:.1}" fill="rgb({r},{g},{b})" fill-opacity="{op:.3}" stroke="white" stroke-width="{sw:.1}" />
-            <text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" font-family="PingFang SC, Helvetica Neue, Arial, sans-serif" font-size="{fs:.1}" font-weight="700" fill="white" fill-opacity="{op:.3}">{num}</text>
+            <text x="{cx:.1}" y="{ty:.2}" text-anchor="middle" font-family="{fam}" font-size="{fs:.2}" font-weight="700" fill="white" fill-opacity="{op:.3}">{num}</text>
         </svg>"#,
         w = pixmap.width(),
         h = pixmap.height(),
@@ -855,7 +857,8 @@ fn render_step_number_svg(
         b = b,
         op = opacity,
         sw = (radius * 0.14).max(1.5),
-        ty = center.y + font_size * 0.36,
+        ty = center.y + font_size * 0.365,
+        fam = STEP_BADGE_FONT_FAMILY,
         fs = font_size,
         num = number,
     );

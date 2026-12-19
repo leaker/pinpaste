@@ -100,6 +100,7 @@ fn main() {
 
     gpui_compat::run_application(|cx: &mut App| {
         pinpaste_platform::configure_background_agent_policy();
+        pinpaste_ui::register_embedded_fonts(cx);
         register_default_keybindings(cx);
 
         let temp_root = std::env::temp_dir().join(format!("pinpaste_e2e_{}", std::process::id()));

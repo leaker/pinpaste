@@ -1,0 +1,6 @@
+PinPasteDigits-Bold.ttf is a digits-only (U+0030-U+0039) metric-centered subset derived
+from Maple Mono Bold (Copyright 2022 The Maple Mono Project Authors,
+https://github.com/subframe7536/maple-font), licensed under the SIL Open Font License 1.1.
+
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+Full license text: https://openfontlicense.org/open-font-license-official-text/
