@@ -14,6 +14,7 @@ use crate::theme::ThemePalette;
 /// permission is missing on startup or capture trigger.
 pub struct PermissionDialogView {
     status: PermissionState,
+    ime_suppressed: bool,
 }
 
 impl PermissionDialogView {
@@ -25,7 +26,10 @@ impl PermissionDialogView {
             .platform
             .permissions
             .check(PermissionKind::ScreenRecording);
-        Self { status }
+        Self {
+            status,
+            ime_suppressed: false,
+        }
     }
 
     fn close_self(window: &mut Window, cx: &mut gpui::App) {
@@ -37,7 +41,15 @@ impl PermissionDialogView {
 }
 
 impl Render for PermissionDialogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.ime_suppressed {
+            self.ime_suppressed = true;
+            let handle = window.window_handle();
+            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+            gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
+                let _ = ext.set_ime_enabled(raw, false);
+            });
+        }
         let (dlg, granted_str, denied_str, palette) = {
             let store = cx.global::<AppStore>().config.read(cx);
             let s = &store.strings;

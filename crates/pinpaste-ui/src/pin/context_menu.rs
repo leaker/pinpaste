@@ -9,7 +9,7 @@ use crate::actions::{
     RotatePinCcw, RotatePinCw, SavePin, SavePinAs, TogglePinAnnotate, TogglePinColorPicker,
     TogglePinThumbnail,
 };
-use crate::state::{AppStore, PinManager};
+use crate::state::{AppServices, AppStore, PinManager};
 use crate::theme::ThemePalette;
 
 pub const PIN_MENU_WIDTH: f32 = 236.0;
@@ -47,6 +47,11 @@ impl PinContextMenuView {
             }
         })
         .detach();
+        let handle = window.window_handle();
+        let ext = std::sync::Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        crate::gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
+            let _ = ext.set_ime_enabled(raw, false);
+        });
         Self {
             pin_id,
             pin,
@@ -72,6 +77,9 @@ impl PinContextMenuView {
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key.as_str() == "escape" {
             self.close_self(cx);
+        }
+        if !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
+            cx.stop_propagation();
         }
     }
 }

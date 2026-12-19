@@ -599,7 +599,7 @@ async fn run_all_passes(
                 s.text_bold = true;
                 s.begin_drag(LogicalPoint::new(bx + 24.0, by + 185.0));
                 if let Some(ref mut td) = s.text_draft {
-                    td.content = "PinPaste 标注测试\n第二行 ".to_string();
+                    td.set_content("PinPaste 标注测试\n第二行 ".to_string());
                     td.marked_text = Some("123".to_string());
                 }
                 cx.notify();

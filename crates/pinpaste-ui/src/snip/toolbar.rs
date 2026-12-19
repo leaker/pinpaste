@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Rgba, StatefulInteractiveElement, Styled, div, px, rgb, rgba,
+    ObjectFit, ParentElement, Rgba, StatefulInteractiveElement, Styled, StyledImage, Window, div,
+    img, px, rgb, rgba,
 };
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationTool, ArrowStyle, MosaicEffect, MosaicShape, ShapeFillMode,
@@ -13,13 +14,14 @@ use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo};
 use pinpaste_core::snip::SnipSession;
 
+use crate::color_picker::ColorPickerState;
 use crate::icons::{Icon, build_tooltip};
 use crate::scrubber::{ScrubberSpec, ScrubberState, scrubber_pill};
 use crate::snip::SnipOverlayView;
 use crate::state::{AppStore, SnipCommitMode, SnipCoordinator};
 use crate::theme::ThemePalette;
 
-/// Curated 10-color pro studio palette including Charcoal Black and Pure White.
+/// Curated 10-color pro studio palette including Charcoal Black and Pure White (`#FFFFFF`).
 pub const ANNOTATION_PALETTE: [Rgba8; 10] = [
     Rgba8::rgb(239, 68, 68),   // Red
     Rgba8::rgb(249, 115, 22),  // Orange
@@ -30,7 +32,7 @@ pub const ANNOTATION_PALETTE: [Rgba8; 10] = [
     Rgba8::rgb(168, 85, 247),  // Purple
     Rgba8::rgb(236, 72, 153),  // Pink
     Rgba8::rgb(24, 24, 27),    // Studio Charcoal Black
-    Rgba8::rgb(248, 250, 252), // Pure White
+    Rgba8::rgb(255, 255, 255), // Pure White
 ];
 
 const TOOLTIP_DELAY: Duration = Duration::from_millis(200);
@@ -89,8 +91,10 @@ pub fn render_snip_toolbar(
     full_selection: LogicalRect,
     session_entity: &Entity<SnipSession>,
     scrubber: &ScrubberState<SnipScrubberId>,
+    color_picker: &mut ColorPickerState,
     color_target: ColorTarget,
     palette: ThemePalette,
+    window: &mut Window,
     cx: &mut Context<SnipOverlayView>,
 ) -> Option<AnyElement> {
     // Only render on the monitor containing the bottom-right corner of the selection (no duplicates).
@@ -118,11 +122,16 @@ pub fn render_snip_toolbar(
                 .find(|i| i.id == id)
                 .cloned()
         });
-        (
-            session.active_tool,
+        let live_style = if session.is_editing_text() {
+            session.current_style
+        } else {
             sel.as_ref()
                 .map(|i| i.style)
-                .unwrap_or(session.current_style),
+                .unwrap_or(session.current_style)
+        };
+        (
+            session.active_tool,
+            live_style,
             session.step_counter,
             session.annotations.can_undo(),
             session.annotations.can_redo(),
@@ -140,8 +149,8 @@ pub fn render_snip_toolbar(
 
     const PRIMARY_W: f32 = 638.0;
     let est_w = match inspector_tool {
-        Some(AnnotationTool::Rect | AnnotationTool::Ellipse | AnnotationTool::Text) => 720.0,
-        Some(AnnotationTool::Arrow) => 690.0,
+        Some(AnnotationTool::Rect | AnnotationTool::Ellipse | AnnotationTool::Text) => 768.0,
+        Some(AnnotationTool::Arrow) => 730.0,
         _ => PRIMARY_W,
     };
     const TOOLBAR_H: f32 = 38.0;
@@ -498,6 +507,7 @@ pub fn render_snip_toolbar(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
                 this.finish_scrubber_if_active(cx);
+                this.finish_color_picker_drag_if_active(cx);
                 cx.stop_propagation();
             }),
         )
@@ -506,7 +516,7 @@ pub fn render_snip_toolbar(
     // Context-aware secondary pro style bar (mirrors full tool inspector even in Select mode!)
     if let Some(tool) = inspector_tool {
         let mut style_row = div()
-            .max_w(px(720.0))
+            .max_w(px(768.0))
             .flex()
             .flex_wrap()
             .items_center()
@@ -787,32 +797,48 @@ pub fn render_snip_toolbar(
             style_row = style_row.child(target_box);
         }
 
-        // 2. Expanded 10-Swatch Studio Color Palette (tight grouped cluster)
+        // 2. Expanded 10-Swatch Studio Color Palette + Interactive Color Wheel Picker Trigger
+        let mut picker_popover: Option<AnyElement> = None;
         if uses_color {
             let active_color = match active_target {
                 ColorTarget::Stroke => current_style.color,
                 ColorTarget::Fill => current_style.fill_color,
                 ColorTarget::Outline => current_style.outline_color,
             };
+            color_picker.sync_external_color(active_color);
+
+            let mut matched_preset = false;
             let mut swatch_group = div().flex().items_center().gap_0p5();
             for (c_idx, color) in ANNOTATION_PALETTE.into_iter().enumerate() {
-                let is_active = active_color == color;
+                let is_active = color_distance(active_color, color) <= 12;
+                if is_active {
+                    matched_preset = true;
+                }
                 let hex = color_to_u32(color);
                 let hex_label = format!("#{hex:06X}");
                 let target = active_target;
+                // Double-ring active indicator (outer accent ring + dark/light toolbar gap + inner dot)
+                // so Pure White on dark theme and Pure Black on light theme are 100% unmistakable!
                 swatch_group = swatch_group.child(
                     div()
                         .id(("snip-color", c_idx))
-                        .w(px(16.0))
-                        .h(px(16.0))
+                        .w(px(20.0))
+                        .h(px(20.0))
                         .rounded_full()
                         .cursor_pointer()
-                        .bg(rgb(hex))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .border_2()
                         .border_color(if is_active {
                             palette.accent
                         } else {
-                            palette.panel_border
+                            rgba(0x00000000)
+                        })
+                        .bg(if is_active {
+                            palette.toolbar_bg
+                        } else {
+                            rgba(0x00000000)
                         })
                         .tooltip_show_delay(TOOLTIP_DELAY)
                         .tooltip(build_tooltip(hex_label, None, palette))
@@ -820,67 +846,95 @@ pub fn render_snip_toolbar(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.update_style_and_persist(cx, move |st| match target {
-                                    ColorTarget::Stroke => {
-                                        let prev = st.color;
-                                        st.color = color;
-                                        // Prevent stroke/text fill and outer border from colliding into a solid blob.
-                                        let has_hard_outline = (st.outline_width > 0.5
-                                            || matches!(
-                                                st.text_effect,
-                                                TextEffect::Outline | TextEffect::Emboss3d
-                                            ))
-                                            && st.text_effect != TextEffect::Glow;
-                                        if has_hard_outline
-                                            && color_distance(st.color, st.outline_color) < 90
-                                        {
-                                            if color_distance(st.color, prev) >= 90 {
-                                                st.outline_color = prev;
-                                            } else {
-                                                st.outline_color = contrasting_text_effect_color(
-                                                    st.color,
-                                                    TextEffect::Outline,
-                                                    st.outline_color,
-                                                );
-                                            }
-                                        }
-                                    }
-                                    ColorTarget::Fill => st.fill_color = color,
-                                    ColorTarget::Outline => {
-                                        let prev = st.outline_color;
-                                        st.outline_color = color;
-                                        // Picking an outline color while outline is off enables a crisp outer border.
-                                        if st.outline_width < 0.5
-                                            && st.text_effect == TextEffect::None
-                                        {
-                                            st.outline_width = if tool == AnnotationTool::Text {
-                                                st.text_effect = TextEffect::Outline;
-                                                3.0
-                                            } else {
-                                                2.0
-                                            };
-                                        }
-                                        // Keep outer border distinguishable from foreground fill (except neon Glow).
-                                        if st.text_effect != TextEffect::Glow
-                                            && color_distance(st.color, st.outline_color) < 90
-                                        {
-                                            if color_distance(st.outline_color, prev) >= 90 {
-                                                st.color = prev;
-                                            } else {
-                                                st.color = contrasting_text_effect_color(
-                                                    st.outline_color,
-                                                    TextEffect::Outline,
-                                                    st.color,
-                                                );
-                                            }
-                                        }
-                                    }
-                                });
+                                this.apply_color_for_target(tool, target, color, true, cx);
                             }),
+                        )
+                        .child(
+                            div()
+                                .w(px(if is_active { 12.0 } else { 15.0 }))
+                                .h(px(if is_active { 12.0 } else { 15.0 }))
+                                .rounded_full()
+                                .bg(rgb(hex))
+                                .border_1()
+                                .border_color(if is_active {
+                                    rgba(0x00000038)
+                                } else {
+                                    palette.panel_border
+                                }),
                         ),
                 );
             }
+
+            // Rainbow Color Wheel trigger button (highlights with double-ring when custom color or picker is active)
+            let is_custom_active = !matched_preset || color_picker.open;
+            let active_hex = color_to_u32(active_color);
+            let wheel_img = color_picker.ensure_wheel_icon();
+            let mut wheel_btn = div()
+                .id("snip-color-wheel")
+                .relative()
+                .w(px(22.0))
+                .h(px(22.0))
+                .ml_0p5()
+                .rounded_full()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_2()
+                .border_color(if is_custom_active {
+                    palette.accent
+                } else {
+                    rgba(0x00000000)
+                })
+                .bg(if is_custom_active {
+                    palette.toolbar_bg
+                } else {
+                    rgba(0x00000000)
+                })
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tb.color_picker.clone(), None, palette))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_color_picker(active_color, cx);
+                    }),
+                );
+            if let Some(wheel) = wheel_img {
+                wheel_btn = wheel_btn.child(
+                    img(wheel)
+                        .object_fit(ObjectFit::Fill)
+                        .w(px(16.0))
+                        .h(px(16.0)),
+                );
+            }
+            if !matched_preset {
+                wheel_btn = wheel_btn.child(
+                    div()
+                        .absolute()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded_full()
+                        .bg(rgb(active_hex))
+                        .border_1()
+                        .border_color(rgba(0x00000055)),
+                );
+            }
+            swatch_group = swatch_group.child(wheel_btn);
             style_row = style_row.child(swatch_group);
+
+            if color_picker.open {
+                let saved_colors = session_entity.read(cx).custom_colors_for_tool(tool);
+                picker_popover = Some(color_picker.render_popover(
+                    tb.color_picker.clone(),
+                    tb.recent_colors.clone(),
+                    &saved_colors,
+                    active_color,
+                    palette,
+                    window,
+                    cx,
+                ));
+            }
         }
 
         // 3. Curated Quick Size Presets + Photoshop Scrubbable Numeric Pill
@@ -1797,6 +1851,21 @@ pub fn render_snip_toolbar(
         }
 
         wrapper = wrapper.child(style_row);
+        if let Some(popover) = picker_popover {
+            let space_below = mon.height - (top + total_h + 12.0);
+            if space_below >= 268.0 {
+                wrapper = wrapper.child(popover);
+            } else {
+                wrapper = wrapper.child(
+                    div()
+                        .absolute()
+                        .bottom_full()
+                        .mb_1p5()
+                        .left(px(0.0))
+                        .child(popover),
+                );
+            }
+        }
     }
 
     Some(wrapper.into_any_element())

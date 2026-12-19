@@ -44,6 +44,10 @@ pub trait WindowExtender: Send + Sync {
         handle: RawWindowHandle,
         excluded: bool,
     ) -> PlatformResult<()>;
+
+    /// Enable or suppress the OS Input Method Editor (IME) for this window.
+    /// Kept disabled everywhere except while actively editing inline `Text` annotations.
+    fn set_ime_enabled(&self, handle: RawWindowHandle, enabled: bool) -> PlatformResult<()>;
 }
 
 pub struct DefaultWindowExtender;
@@ -270,6 +274,23 @@ impl WindowExtender for DefaultWindowExtender {
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             let _ = (handle, excluded);
+            Ok(())
+        }
+    }
+
+    fn set_ime_enabled(&self, handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+        #[cfg(target_os = "macos")]
+        return crate::macos::set_ime_enabled(handle, enabled);
+
+        #[cfg(target_os = "windows")]
+        return crate::windows::set_ime_enabled(handle, enabled);
+
+        #[cfg(target_os = "linux")]
+        return crate::linux::set_ime_enabled(handle, enabled);
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            let _ = (handle, enabled);
             Ok(())
         }
     }

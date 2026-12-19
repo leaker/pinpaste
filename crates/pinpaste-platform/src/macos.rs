@@ -5,8 +5,9 @@ use objc2::msg_send;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen, NSView, NSWindow,
-    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
+    NSAllRomanInputSourcesLocaleIdentifier, NSApplication, NSApplicationActivationPolicy, NSEvent,
+    NSScreen, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSWindowSharingType, NSWindowStyleMask,
 };
 use objc2_core_foundation::{
     CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect, CGSize,
@@ -231,6 +232,10 @@ pub fn configure_snip_overlay(
     window.setAcceptsMouseMovedEvents(true);
     window.setFrame_display(target_frame, true);
 
+    // Suppress IME on non-text snip overlays before focusing so shortcut keys (WASD/C/V/1-8)
+    // never pop up Chinese/Japanese IME outside active inline Text editing.
+    let _ = set_ime_enabled(handle, false);
+
     // Changing styleMask resigns first responder; explicitly restore GPUI's view so
     // keyboard shortcuts (Esc/Enter/Cmd+C/Cmd+T/WASD) work immediately.
     let _ = window.makeFirstResponder(Some(view));
@@ -257,8 +262,33 @@ pub fn configure_pin_window(handle: RawWindowHandle, bounds: LogicalRect) -> Pla
     window.setHidesOnDeactivate(false);
     window.setAcceptsMouseMovedEvents(true);
     window.setFrame_display(frame, true);
+    let _ = set_ime_enabled(handle, false);
     let _ = window.makeFirstResponder(Some(view));
     window.orderFront(None);
+    Ok(())
+}
+
+/// Restrict this window's `NSTextInputContext` to Roman/ASCII input sources when `enabled == false`
+/// (preventing macOS from invoking CJK IME outside inline text input without altering the user's
+/// system-wide input source in other apps), or allow all input sources when `enabled == true`.
+pub fn set_ime_enabled(handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+    let (view, window) = ns_view_and_window(handle)?;
+    if let Some(ctx) = view.inputContext() {
+        if enabled {
+            ctx.setAllowedInputSourceLocales(None);
+        } else {
+            ctx.discardMarkedText();
+            // SAFETY: AppKit global constant valid for process lifetime.
+            let roman = unsafe { NSAllRomanInputSourcesLocaleIdentifier };
+            let locales = NSArray::from_slice(&[roman]);
+            ctx.setAllowedInputSourceLocales(Some(&locales));
+        }
+        // Re-apply TSM input source restriction immediately when this window is already key.
+        if window.isKeyWindow() {
+            ctx.deactivate();
+            ctx.activate();
+        }
+    }
     Ok(())
 }
 

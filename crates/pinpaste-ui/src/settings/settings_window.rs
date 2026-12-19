@@ -144,6 +144,7 @@ pub struct SettingsWindowView {
     ax_perm: PermissionState,
     last_title: String,
     locale_menu_open: bool,
+    ime_suppressed: bool,
     scrubber: ScrubberState<SettingsScrubberId>,
 }
 
@@ -163,6 +164,7 @@ impl SettingsWindowView {
             ax_perm,
             last_title: String::new(),
             locale_menu_open: false,
+            ime_suppressed: false,
             scrubber: ScrubberState::default(),
         }
     }
@@ -383,22 +385,29 @@ impl SettingsWindowView {
                 ScrubKeyOutcome::Editing => cx.notify(),
                 ScrubKeyOutcome::Ignored => {}
             }
+            cx.stop_propagation();
             return;
         }
         if self.locale_menu_open && event.keystroke.key.as_str() == "escape" {
             self.locale_menu_open = false;
             cx.notify();
+            cx.stop_propagation();
             return;
         }
         let Some(target) = self.recording_hotkey else {
+            if !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
+                cx.stop_propagation();
+            }
             return;
         };
         if event.keystroke.key.as_str() == "escape" {
             self.recording_hotkey = None;
             cx.notify();
+            cx.stop_propagation();
             return;
         }
         let Some(binding) = format_keystroke_for_hotkey(&event.keystroke) else {
+            cx.stop_propagation();
             return;
         };
         self.recording_hotkey = None;
@@ -409,6 +418,7 @@ impl SettingsWindowView {
             HotkeyTarget::ToggleClickThrough => s.config.hotkeys.toggle_click_through = binding,
         });
         self.apply_hotkeys(cx);
+        cx.stop_propagation();
     }
 
     fn pick_quick_save_dir(&mut self, cx: &mut Context<Self>) {
@@ -1793,6 +1803,14 @@ impl Render for SettingsWindowView {
         if self.last_title != title {
             self.last_title = title.clone();
             window.set_window_title(&title);
+        }
+        if !self.ime_suppressed {
+            self.ime_suppressed = true;
+            let handle = window.window_handle();
+            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+            gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
+                let _ = ext.set_ime_enabled(raw, false);
+            });
         }
         let tabs: [(SettingsTab, Icon, String); 5] = [
             (SettingsTab::General, Icon::Sliders, st.tab_general.clone()),

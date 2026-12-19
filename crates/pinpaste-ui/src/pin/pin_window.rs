@@ -45,7 +45,7 @@ const PIN_MINI_COLORS: [Rgba8; 6] = [
     Rgba8::rgb(34, 197, 94),   // Green
     Rgba8::rgb(6, 182, 212),   // Cyan
     Rgba8::rgb(168, 85, 247),  // Purple
-    Rgba8::rgb(248, 250, 252), // White
+    Rgba8::rgb(255, 255, 255), // Pure White
 ];
 
 /// Frameless always-on-top floating window displaying a pinned image, text, HTML, or color swatch.
@@ -1381,23 +1381,29 @@ impl PinWindowView {
         bar = bar.child(div().w(px(1.0)).h(px(14.0)).mx_1().bg(palette.divider));
 
         for (c_idx, color) in PIN_MINI_COLORS.into_iter().enumerate() {
-            let selected = active_color == color;
+            let selected = color_distance(active_color, color) <= 12;
             let hex = ((color.r as u32) << 16) | ((color.g as u32) << 8) | (color.b as u32);
             let hex_label = format!("#{hex:06X}");
             bar = bar.child(
                 div()
                     .id(("pin-color", c_idx))
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .mx_0p5()
+                    .w(px(18.0))
+                    .h(px(18.0))
                     .rounded_full()
                     .cursor_pointer()
-                    .bg(rgb(hex))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .border_2()
                     .border_color(if selected {
                         palette.accent
                     } else {
-                        palette.panel_border
+                        rgba(0x00000000)
+                    })
+                    .bg(if selected {
+                        palette.toolbar_bg
+                    } else {
+                        rgba(0x00000000)
                     })
                     .tooltip_show_delay(delay)
                     .tooltip(build_tooltip(hex_label, None, palette))
@@ -1451,6 +1457,19 @@ impl PinWindowView {
                             }
                             cx.notify();
                         }),
+                    )
+                    .child(
+                        div()
+                            .w(px(if selected { 10.0 } else { 13.0 }))
+                            .h(px(if selected { 10.0 } else { 13.0 }))
+                            .rounded_full()
+                            .bg(rgb(hex))
+                            .border_1()
+                            .border_color(if selected {
+                                rgba(0x00000038)
+                            } else {
+                                palette.panel_border
+                            }),
                     ),
             );
         }
@@ -1767,6 +1786,12 @@ impl Render for PinWindowView {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_key_down(|event, _, cx| {
+                // Pin windows never accept IME text input; consume unbound keys so OS IME stays dormant.
+                if !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
+                    cx.stop_propagation();
+                }
+            })
             .on_action(cx.listener(|this, _: &HidePin, window, cx| {
                 this.hide_self(window, cx);
             }))

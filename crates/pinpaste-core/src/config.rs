@@ -352,6 +352,9 @@ pub struct SnipConfig {
     /// Per-tool remembered annotation styles keyed by `AnnotationTool::config_key()`.
     #[serde(default)]
     pub tool_styles: BTreeMap<String, AnnotationStyle>,
+    /// Per-tool remembered custom color-picker swatches (MRU, up to 8 per tool).
+    #[serde(default)]
+    pub tool_custom_colors: BTreeMap<String, Vec<Rgba8>>,
 }
 
 impl Default for SnipConfig {
@@ -366,6 +369,7 @@ impl Default for SnipConfig {
             max_history_items: 20,
             remember_last_tool: true,
             tool_styles: BTreeMap::new(),
+            tool_custom_colors: BTreeMap::new(),
         }
     }
 }
@@ -384,6 +388,28 @@ impl SnipConfig {
         if tool.has_persistent_style() {
             self.tool_styles.insert(tool.config_key().into(), style);
         }
+    }
+
+    /// Return the MRU custom picker swatches remembered for `tool`.
+    pub fn custom_colors_for_tool(&self, tool: AnnotationTool) -> Vec<Rgba8> {
+        self.tool_custom_colors
+            .get(tool.config_key())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Record a custom color picked via the color wheel for `tool` (deduplicated, MRU, max 8).
+    pub fn record_custom_color(&mut self, tool: AnnotationTool, color: Rgba8) {
+        if !tool.has_persistent_style() {
+            return;
+        }
+        let list = self
+            .tool_custom_colors
+            .entry(tool.config_key().into())
+            .or_default();
+        list.retain(|&c| c != color);
+        list.insert(0, color);
+        list.truncate(8);
     }
 }
 
@@ -657,5 +683,45 @@ stroke_width = 16.0
             None,
         );
         assert_eq!(shifted, "PinPaste_20261219_230509.png");
+    }
+
+    #[test]
+    fn persists_per_tool_custom_color_palettes_in_mru_order() {
+        let mut cfg = AppConfig::default();
+        for i in 0..10u8 {
+            cfg.snip
+                .record_custom_color(AnnotationTool::Text, Rgba8::rgb(10 + i * 20, 80, 200));
+        }
+        // Re-picking an older color promotes it to index 0 without duplicating
+        let promoted = Rgba8::rgb(10 + 4 * 20, 80, 200);
+        cfg.snip.record_custom_color(AnnotationTool::Text, promoted);
+        // Separate tool keeps its own independent custom palette
+        let rect_color = Rgba8::rgb(42, 199, 123);
+        cfg.snip
+            .record_custom_color(AnnotationTool::Rect, rect_color);
+
+        let text_colors = cfg.snip.custom_colors_for_tool(AnnotationTool::Text);
+        assert_eq!(text_colors.len(), 8);
+        assert_eq!(text_colors[0], promoted);
+        assert_eq!(
+            text_colors.iter().filter(|&&c| c == promoted).count(),
+            1,
+            "custom colors must deduplicate"
+        );
+        assert_eq!(
+            cfg.snip.custom_colors_for_tool(AnnotationTool::Rect),
+            vec![rect_color]
+        );
+
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(
+            decoded.snip.custom_colors_for_tool(AnnotationTool::Text),
+            text_colors
+        );
+        assert_eq!(
+            decoded.snip.custom_colors_for_tool(AnnotationTool::Rect),
+            vec![rect_color]
+        );
     }
 }

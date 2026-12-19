@@ -162,12 +162,545 @@ pub struct TextDraft {
     /// Origin relative to the active selection top-left in logical pixels.
     pub origin: Vec2,
     pub content: String,
-    /// Active IME preedit/composition text (e.g., Chinese Pinyin before confirmation).
+    /// Current caret UTF-8 byte offset inside `content` (always on a valid char boundary).
+    pub cursor: usize,
+    /// Optional selection anchor UTF-8 byte offset (`Some(a)` with `a != cursor` selects `min..max`).
+    pub selection_anchor: Option<usize>,
+    /// Preferred visual character column preserved across consecutive Up/Down moves (VSCode-style).
+    pub preferred_col: Option<usize>,
+    /// Active IME preedit/composition text inserted visually at `cursor` before confirmation.
     pub marked_text: Option<String>,
     pub bold: bool,
     pub italic: bool,
     /// When re-editing an existing `Text` annotation in place, tracks its `AnnotationId` and snapshot.
     pub editing_item: Option<AnnotationItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Whitespace,
+    Word,
+    Cjk,
+    Punctuation,
+}
+
+fn classify_char(ch: char) -> CharClass {
+    if ch.is_whitespace() {
+        CharClass::Whitespace
+    } else if ch.is_ascii_alphanumeric() || ch == '_' {
+        CharClass::Word
+    } else if !ch.is_ascii() && ch.is_alphanumeric() {
+        CharClass::Cjk
+    } else {
+        CharClass::Punctuation
+    }
+}
+
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut pos = idx.min(s.len());
+    while pos > 0 && !s.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    pos
+}
+
+fn prev_char_boundary(s: &str, idx: usize) -> usize {
+    let pos = clamp_char_boundary(s, idx);
+    s[..pos].char_indices().next_back().map_or(0, |(i, _)| i)
+}
+
+fn next_char_boundary(s: &str, idx: usize) -> usize {
+    let pos = clamp_char_boundary(s, idx);
+    s[pos..]
+        .chars()
+        .next()
+        .map_or(s.len(), |ch| pos + ch.len_utf8())
+}
+
+fn line_bounds_at(s: &str, idx: usize) -> (usize, usize) {
+    let pos = clamp_char_boundary(s, idx);
+    let start = s[..pos].rfind('\n').map_or(0, |i| i + 1);
+    let end = s[pos..].find('\n').map_or(s.len(), |rel| pos + rel);
+    (start, end)
+}
+
+impl TextDraft {
+    pub fn new(
+        origin: Vec2,
+        content: String,
+        bold: bool,
+        italic: bool,
+        editing_item: Option<AnnotationItem>,
+    ) -> Self {
+        let cursor = content.len();
+        Self {
+            origin,
+            content,
+            cursor,
+            selection_anchor: None,
+            preferred_col: None,
+            marked_text: None,
+            bold,
+            italic,
+            editing_item,
+        }
+    }
+
+    pub fn normalized_cursor(&self) -> usize {
+        clamp_char_boundary(&self.content, self.cursor)
+    }
+
+    /// Sorted non-empty UTF-8 byte range `(start, end)` when text is selected.
+    pub fn selection_range(&self) -> Option<(usize, usize)> {
+        let anchor = clamp_char_boundary(&self.content, self.selection_anchor?);
+        let cur = self.normalized_cursor();
+        if anchor == cur {
+            None
+        } else {
+            Some((anchor.min(cur), anchor.max(cur)))
+        }
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        let (s, e) = self.selection_range()?;
+        self.content.get(s..e)
+    }
+
+    /// Build the live display string with any active IME `marked_text` spliced right at `cursor`.
+    /// Returns `(full_text, caret_byte_in_full, marked_byte_range, selection_byte_range)`.
+    #[allow(clippy::type_complexity)]
+    pub fn display_snapshot(
+        &self,
+    ) -> (
+        String,
+        usize,
+        Option<(usize, usize)>,
+        Option<(usize, usize)>,
+    ) {
+        let cur = self.normalized_cursor();
+        if let Some(ref m) = self.marked_text
+            && !m.is_empty()
+        {
+            let mut full = String::with_capacity(self.content.len() + m.len());
+            full.push_str(&self.content[..cur]);
+            full.push_str(m);
+            full.push_str(&self.content[cur..]);
+            let end = cur + m.len();
+            return (full, end, Some((cur, end)), None);
+        }
+        (self.content.clone(), cur, None, self.selection_range())
+    }
+
+    /// Compute `(line_index, byte_offset_in_line)` for any byte offset in `text`.
+    pub fn line_col_in_text(text: &str, byte_offset: usize) -> (usize, usize) {
+        let pos = clamp_char_boundary(text, byte_offset);
+        let before = &text[..pos];
+        let line_idx = before.bytes().filter(|&b| b == b'\n').count();
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        (line_idx, pos - line_start)
+    }
+
+    pub fn utf8_to_utf16(text: &str, utf8_idx: usize) -> usize {
+        let pos = clamp_char_boundary(text, utf8_idx);
+        text[..pos].encode_utf16().count()
+    }
+
+    pub fn utf16_to_utf8(text: &str, utf16_idx: usize) -> usize {
+        let mut acc = 0usize;
+        for (byte_i, ch) in text.char_indices() {
+            if acc >= utf16_idx {
+                return byte_i;
+            }
+            acc += ch.len_utf16();
+        }
+        text.len()
+    }
+
+    pub fn set_content(&mut self, text: String) {
+        self.cursor = text.len();
+        self.content = text;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+        self.marked_text = None;
+    }
+
+    pub fn delete_selection(&mut self) -> bool {
+        let Some((s, e)) = self.selection_range() else {
+            self.selection_anchor = None;
+            return false;
+        };
+        self.content.replace_range(s..e, "");
+        self.cursor = s;
+        self.selection_anchor = None;
+        self.preferred_col = None;
+        true
+    }
+
+    pub fn insert_str(&mut self, raw: &str) {
+        self.marked_text = None;
+        self.delete_selection();
+        let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        let cur = self.normalized_cursor();
+        self.content.insert_str(cur, &normalized);
+        self.cursor = cur + normalized.len();
+        self.selection_anchor = None;
+        self.preferred_col = None;
+    }
+
+    /// Commit any active IME `marked_text` right at `cursor`.
+    pub fn commit_marked(&mut self) {
+        if let Some(m) = self.marked_text.take()
+            && !m.is_empty()
+        {
+            self.insert_str(&m);
+        }
+    }
+
+    /// Replace a UTF-16 range (or current selection/cursor when `None`) with committed text.
+    pub fn replace_utf16_range(&mut self, utf16_range: Option<(usize, usize)>, raw: &str) {
+        let had_marked = self.marked_text.take();
+        if let Some((u_start, u_end)) = utf16_range {
+            let cur = self.normalized_cursor();
+            let marked_len_u16 = had_marked
+                .as_deref()
+                .map_or(0, |m| m.encode_utf16().count());
+            let cur_u16 = Self::utf8_to_utf16(&self.content, cur);
+            // If OS requests replacing the marked range itself, simply insert at `cursor`.
+            if marked_len_u16 > 0 && u_start == cur_u16 && u_end == cur_u16 + marked_len_u16 {
+                self.insert_str(raw);
+                return;
+            }
+            // Adjust offsets past the transient marked slice back into `content` UTF-16 space.
+            let adj = |u: usize| {
+                if marked_len_u16 > 0 && u > cur_u16 {
+                    u.saturating_sub(marked_len_u16).max(cur_u16)
+                } else {
+                    u
+                }
+            };
+            let s = Self::utf16_to_utf8(&self.content, adj(u_start));
+            let e = Self::utf16_to_utf8(&self.content, adj(u_end));
+            let (lo, hi) = (s.min(e), s.max(e));
+            let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+            self.content.replace_range(lo..hi, &normalized);
+            self.cursor = lo + normalized.len();
+            self.selection_anchor = None;
+            self.preferred_col = None;
+        } else {
+            self.insert_str(raw);
+        }
+    }
+
+    /// Update active IME preedit `marked_text` at `cursor` (or replacing an explicit UTF-16 range).
+    pub fn replace_and_mark_utf16_range(
+        &mut self,
+        utf16_range: Option<(usize, usize)>,
+        new_marked: &str,
+    ) {
+        if let Some((u_start, u_end)) = utf16_range {
+            let had_marked = self.marked_text.take();
+            let cur = self.normalized_cursor();
+            let marked_len_u16 = had_marked
+                .as_deref()
+                .map_or(0, |m| m.encode_utf16().count());
+            let cur_u16 = Self::utf8_to_utf16(&self.content, cur);
+            if !(marked_len_u16 > 0 && u_start == cur_u16 && u_end == cur_u16 + marked_len_u16) {
+                let adj = |u: usize| {
+                    if marked_len_u16 > 0 && u > cur_u16 {
+                        u.saturating_sub(marked_len_u16).max(cur_u16)
+                    } else {
+                        u
+                    }
+                };
+                let s = Self::utf16_to_utf8(&self.content, adj(u_start));
+                let e = Self::utf16_to_utf8(&self.content, adj(u_end));
+                let (lo, hi) = (s.min(e), s.max(e));
+                if lo < hi {
+                    self.content.replace_range(lo..hi, "");
+                }
+                self.cursor = lo;
+                self.selection_anchor = None;
+            }
+        } else if !new_marked.is_empty() {
+            self.delete_selection();
+        }
+        self.marked_text = if new_marked.is_empty() {
+            None
+        } else {
+            Some(new_marked.to_string())
+        };
+        self.preferred_col = None;
+    }
+
+    fn apply_move(&mut self, target: usize, extend: bool, clear_preferred_col: bool) {
+        let cur = self.normalized_cursor();
+        let next = clamp_char_boundary(&self.content, target);
+        if extend {
+            if self.selection_anchor.is_none() {
+                self.selection_anchor = Some(cur);
+            }
+            self.cursor = next;
+            if self.selection_anchor == Some(self.cursor) {
+                self.selection_anchor = None;
+            }
+        } else {
+            self.cursor = next;
+            self.selection_anchor = None;
+        }
+        if clear_preferred_col {
+            self.preferred_col = None;
+        }
+    }
+
+    pub fn move_left(&mut self, extend: bool) {
+        if !extend && let Some((s, _)) = self.selection_range() {
+            self.apply_move(s, false, true);
+            return;
+        }
+        let target = prev_char_boundary(&self.content, self.normalized_cursor());
+        self.apply_move(target, extend, true);
+    }
+
+    pub fn move_right(&mut self, extend: bool) {
+        if !extend && let Some((_, e)) = self.selection_range() {
+            self.apply_move(e, false, true);
+            return;
+        }
+        let target = next_char_boundary(&self.content, self.normalized_cursor());
+        self.apply_move(target, extend, true);
+    }
+
+    fn word_boundary_left(&self, from: usize) -> usize {
+        let mut pos = clamp_char_boundary(&self.content, from);
+        if pos == 0 {
+            return 0;
+        }
+        // Step across a single newline if sitting right after one (VSCode word-left rule).
+        if self.content[..pos].ends_with('\n') {
+            return pos - 1;
+        }
+        // Skip horizontal whitespace on the current line.
+        while pos > 0 {
+            let p = prev_char_boundary(&self.content, pos);
+            let ch = self.content[p..pos].chars().next().unwrap();
+            if ch == '\n' || !ch.is_whitespace() {
+                break;
+            }
+            pos = p;
+        }
+        if pos == 0 || self.content[..pos].ends_with('\n') {
+            return pos;
+        }
+        let p = prev_char_boundary(&self.content, pos);
+        let target_class = classify_char(self.content[p..pos].chars().next().unwrap());
+        pos = p;
+        while pos > 0 {
+            let p2 = prev_char_boundary(&self.content, pos);
+            let ch = self.content[p2..pos].chars().next().unwrap();
+            if ch == '\n' || classify_char(ch) != target_class {
+                break;
+            }
+            pos = p2;
+        }
+        pos
+    }
+
+    fn word_boundary_right(&self, from: usize) -> usize {
+        let mut pos = clamp_char_boundary(&self.content, from);
+        let len = self.content.len();
+        if pos >= len {
+            return len;
+        }
+        if self.content[pos..].starts_with('\n') {
+            return pos + 1;
+        }
+        // Skip horizontal whitespace on the current line.
+        while pos < len {
+            let ch = self.content[pos..].chars().next().unwrap();
+            if ch == '\n' || !ch.is_whitespace() {
+                break;
+            }
+            pos += ch.len_utf8();
+        }
+        if pos >= len || self.content[pos..].starts_with('\n') {
+            return pos;
+        }
+        let first = self.content[pos..].chars().next().unwrap();
+        let target_class = classify_char(first);
+        pos += first.len_utf8();
+        while pos < len {
+            let ch = self.content[pos..].chars().next().unwrap();
+            if ch == '\n' || classify_char(ch) != target_class {
+                break;
+            }
+            pos += ch.len_utf8();
+        }
+        pos
+    }
+
+    pub fn move_word_left(&mut self, extend: bool) {
+        let target = self.word_boundary_left(self.normalized_cursor());
+        self.apply_move(target, extend, true);
+    }
+
+    pub fn move_word_right(&mut self, extend: bool) {
+        let target = self.word_boundary_right(self.normalized_cursor());
+        self.apply_move(target, extend, true);
+    }
+
+    pub fn move_line_start(&mut self, extend: bool) {
+        let (start, _) = line_bounds_at(&self.content, self.normalized_cursor());
+        self.apply_move(start, extend, true);
+    }
+
+    pub fn move_line_end(&mut self, extend: bool) {
+        let (_, end) = line_bounds_at(&self.content, self.normalized_cursor());
+        self.apply_move(end, extend, true);
+    }
+
+    pub fn move_doc_start(&mut self, extend: bool) {
+        self.apply_move(0, extend, true);
+    }
+
+    pub fn move_doc_end(&mut self, extend: bool) {
+        self.apply_move(self.content.len(), extend, true);
+    }
+
+    pub fn move_up(&mut self, extend: bool) {
+        let cur = if !extend && let Some((s, _)) = self.selection_range() {
+            s
+        } else {
+            self.normalized_cursor()
+        };
+        let (line_start, _) = line_bounds_at(&self.content, cur);
+        let col_chars = self.content[line_start..cur].chars().count();
+        let target_col = self.preferred_col.unwrap_or(col_chars);
+        if line_start == 0 {
+            self.apply_move(0, extend, true);
+            return;
+        }
+        let prev_line_end = line_start - 1;
+        let (prev_line_start, _) = line_bounds_at(&self.content, prev_line_end);
+        let prev_line = &self.content[prev_line_start..prev_line_end];
+        let byte_in_line = prev_line
+            .char_indices()
+            .nth(target_col)
+            .map_or(prev_line.len(), |(i, _)| i);
+        self.preferred_col = Some(target_col);
+        self.apply_move(prev_line_start + byte_in_line, extend, false);
+    }
+
+    pub fn move_down(&mut self, extend: bool) {
+        let cur = if !extend && let Some((_, e)) = self.selection_range() {
+            e
+        } else {
+            self.normalized_cursor()
+        };
+        let (line_start, line_end) = line_bounds_at(&self.content, cur);
+        let col_chars = self.content[line_start..cur].chars().count();
+        let target_col = self.preferred_col.unwrap_or(col_chars);
+        if line_end >= self.content.len() {
+            self.apply_move(self.content.len(), extend, true);
+            return;
+        }
+        let next_line_start = line_end + 1;
+        let (_, next_line_end) = line_bounds_at(&self.content, next_line_start);
+        let next_line = &self.content[next_line_start..next_line_end];
+        let byte_in_line = next_line
+            .char_indices()
+            .nth(target_col)
+            .map_or(next_line.len(), |(i, _)| i);
+        self.preferred_col = Some(target_col);
+        self.apply_move(next_line_start + byte_in_line, extend, false);
+    }
+
+    pub fn select_all(&mut self) {
+        if self.content.is_empty() {
+            self.cursor = 0;
+            self.selection_anchor = None;
+        } else {
+            self.selection_anchor = Some(0);
+            self.cursor = self.content.len();
+        }
+        self.preferred_col = None;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        let cur = self.normalized_cursor();
+        if cur == 0 {
+            return;
+        }
+        let prev = prev_char_boundary(&self.content, cur);
+        self.content.replace_range(prev..cur, "");
+        self.cursor = prev;
+        self.preferred_col = None;
+    }
+
+    pub fn delete_forward(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        let cur = self.normalized_cursor();
+        if cur >= self.content.len() {
+            return;
+        }
+        let next = next_char_boundary(&self.content, cur);
+        self.content.replace_range(cur..next, "");
+        self.preferred_col = None;
+    }
+
+    pub fn delete_word_backward(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        let cur = self.normalized_cursor();
+        let start = self.word_boundary_left(cur);
+        if start < cur {
+            self.content.replace_range(start..cur, "");
+            self.cursor = start;
+            self.preferred_col = None;
+        }
+    }
+
+    pub fn delete_word_forward(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        let cur = self.normalized_cursor();
+        let end = self.word_boundary_right(cur);
+        if cur < end {
+            self.content.replace_range(cur..end, "");
+            self.preferred_col = None;
+        }
+    }
+
+    pub fn delete_to_line_start(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        let cur = self.normalized_cursor();
+        let (start, _) = line_bounds_at(&self.content, cur);
+        if start < cur {
+            self.content.replace_range(start..cur, "");
+            self.cursor = start;
+            self.preferred_col = None;
+        }
+    }
+
+    pub fn delete_to_line_end(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        let cur = self.normalized_cursor();
+        let (_, end) = line_bounds_at(&self.content, cur);
+        if cur < end {
+            self.content.replace_range(cur..end, "");
+            self.preferred_col = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +720,8 @@ pub struct SnipSession {
     pub current_style: AnnotationStyle,
     /// Independent per-tool annotation styles remembered across tool switches & restarts.
     pub tool_styles: BTreeMap<String, AnnotationStyle>,
+    /// Independent per-tool remembered custom color-wheel palettes (MRU, up to 8 each).
+    pub tool_custom_colors: BTreeMap<String, Vec<Rgba8>>,
     /// Next badge number dropped by `AnnotationTool::StepNumber` (`1..=99`).
     pub step_counter: u32,
     pub text_bold: bool,
@@ -235,6 +770,7 @@ impl SnipSession {
             active_tool: None,
             current_style: initial_style,
             tool_styles,
+            tool_custom_colors: BTreeMap::new(),
             step_counter: 1,
             text_bold,
             text_draft: None,
@@ -242,6 +778,34 @@ impl SnipSession {
             moving_annotation_before: None,
             annotations: AnnotationLayer::default(),
         }
+    }
+
+    pub fn with_tool_custom_colors(
+        mut self,
+        tool_custom_colors: BTreeMap<String, Vec<Rgba8>>,
+    ) -> Self {
+        self.tool_custom_colors = tool_custom_colors;
+        self
+    }
+
+    pub fn custom_colors_for_tool(&self, tool: AnnotationTool) -> Vec<Rgba8> {
+        self.tool_custom_colors
+            .get(tool.config_key())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn record_custom_color(&mut self, tool: AnnotationTool, color: Rgba8) {
+        if !tool.has_persistent_style() {
+            return;
+        }
+        let list = self
+            .tool_custom_colors
+            .entry(tool.config_key().into())
+            .or_default();
+        list.retain(|&c| c != color);
+        list.insert(0, color);
+        list.truncate(8);
     }
 
     pub fn style_for_tool(&self, tool: AnnotationTool) -> AnnotationStyle {
@@ -422,14 +986,13 @@ impl SnipSession {
             self.annotations.selected_id = Some(existing.id);
             self.current_style = existing.style;
             self.text_bold = existing.style.text_bold || bold;
-            self.text_draft = Some(TextDraft {
+            self.text_draft = Some(TextDraft::new(
                 origin,
-                content: content.clone(),
-                marked_text: None,
-                bold: existing.style.text_bold || bold,
-                italic: existing.style.text_italic,
-                editing_item: Some(existing),
-            });
+                content.clone(),
+                existing.style.text_bold || bold,
+                existing.style.text_italic,
+                Some(existing),
+            ));
             return true;
         }
         false
@@ -437,9 +1000,7 @@ impl SnipSession {
 
     pub fn commit_text_draft(&mut self) {
         if let Some(mut draft) = self.text_draft.take() {
-            if let Some(marked) = draft.marked_text.take() {
-                draft.content.push_str(&marked);
-            }
+            draft.commit_marked();
             let trimmed = draft.content.trim_end();
             if let Some(before) = draft.editing_item {
                 if trimmed.is_empty() {
@@ -601,14 +1162,13 @@ impl SnipSession {
                             return;
                         }
                         AnnotationTool::Text => {
-                            self.text_draft = Some(TextDraft {
-                                origin: local,
-                                content: String::new(),
-                                marked_text: None,
-                                bold: self.current_style.text_bold,
-                                italic: self.current_style.text_italic,
-                                editing_item: None,
-                            });
+                            self.text_draft = Some(TextDraft::new(
+                                local,
+                                String::new(),
+                                self.current_style.text_bold,
+                                self.current_style.text_italic,
+                                None,
+                            ));
                             return;
                         }
                         AnnotationTool::Eraser => {
@@ -1428,7 +1988,7 @@ mod tests {
         // Add text annotation, adjust style while typing (whole paragraph), then re-edit in Select mode
         session.begin_drag(LogicalPoint::new(50.0, 220.0));
         if let Some(ref mut td) = session.text_draft {
-            td.content = "Before".into();
+            td.set_content("Before".into());
         }
         session.update_active_style(|st| {
             st.text_effect = crate::annotation::TextEffect::Glow;
@@ -1445,7 +2005,7 @@ mod tests {
         session.set_active_tool(Some(AnnotationTool::Select));
         assert!(session.begin_edit_text_at(LogicalPoint::new(70.0, 232.0)));
         if let Some(ref mut td) = session.text_draft {
-            td.content = "After Edited".into();
+            td.set_content("After Edited".into());
         }
         // Restyling while re-editing in Select mode syncs the active draft and commits in one undo step
         session.update_active_style(|st| {
@@ -1618,7 +2178,7 @@ mod tests {
         session.set_active_tool(Some(AnnotationTool::Text));
         session.begin_drag(LogicalPoint::new(360.0, 330.0));
         if let Some(ref mut td) = session.text_draft {
-            td.content = "All Tools".into();
+            td.set_content("All Tools".into());
         }
         for fx in [
             TextEffect::Outline,
@@ -1664,5 +2224,73 @@ mod tests {
         assert_eq!(session.annotations.items.len(), count_before - 1);
         assert!(session.annotations.undo());
         assert_eq!(session.annotations.items.len(), count_before);
+    }
+
+    #[test]
+    fn text_draft_vscode_cursor_navigation_selection_and_ime_splicing() {
+        let mut td = TextDraft::new(Vec2::new(10.0, 20.0), String::new(), true, false, None);
+        td.insert_str("hello world\nab\n123456 你好世界");
+        assert_eq!(td.cursor, td.content.len());
+        assert!(td.selection_range().is_none());
+
+        // Move to start of line 3, then move up twice preserving preferred_col across short line "ab"
+        td.move_line_start(false);
+        assert_eq!(&td.content[td.cursor..], "123456 你好世界");
+        for _ in 0..5 {
+            td.move_right(false);
+        }
+        assert_eq!(TextDraft::line_col_in_text(&td.content, td.cursor), (2, 5));
+        td.move_up(false);
+        // Line 2 is "ab" (len 2), clamped to col 2 while preferred_col remains 5
+        assert_eq!(TextDraft::line_col_in_text(&td.content, td.cursor), (1, 2));
+        td.move_up(false);
+        // Line 1 is "hello world", returns to col 5 ("hello| world")
+        assert_eq!(TextDraft::line_col_in_text(&td.content, td.cursor), (0, 5));
+
+        // Word navigation & Shift-selection on line 1
+        td.move_word_right(true);
+        assert_eq!(td.selected_text(), Some(" world"));
+        // Replacing selected range inserts cleanly at mid-text
+        td.insert_str(" PinPaste");
+        assert!(td.content.starts_with("hello PinPaste\n"));
+
+        // Word deletion backward removes "PinPaste"
+        td.delete_word_backward();
+        assert!(td.content.starts_with("hello \n"));
+
+        // Move to end of doc and test CJK word jump + Shift selection
+        td.move_doc_end(false);
+        td.move_word_left(true);
+        assert_eq!(td.selected_text(), Some("你好世界"));
+        // Collapse selection left
+        td.move_left(false);
+        assert!(td.selection_range().is_none());
+        assert_eq!(&td.content[td.cursor..], "你好世界");
+
+        // Mid-text IME composition splicing via UTF-16 range
+        let caret_u16 = TextDraft::utf8_to_utf16(&td.content, td.cursor);
+        td.replace_and_mark_utf16_range(Some((caret_u16, caret_u16)), "pin");
+        let (display, disp_caret, mk_range, sel_range) = td.display_snapshot();
+        assert!(display.ends_with("123456 pin你好世界"));
+        assert!(sel_range.is_none());
+        assert_eq!(mk_range.map(|(s, e)| &display[s..e]), Some("pin"));
+        assert_eq!(disp_caret, mk_range.unwrap().1);
+        // Commit IME preedit splices in-place before "你好世界"
+        td.commit_marked();
+        assert!(td.content.ends_with("123456 pin你好世界"));
+        assert_eq!(&td.content[td.cursor..], "你好世界");
+
+        // Delete to line start / end
+        td.delete_to_line_end();
+        assert!(td.content.ends_with("123456 pin"));
+        td.delete_to_line_start();
+        assert!(td.content.ends_with("\nab\n"));
+
+        // Select all & backspace clears cleanly
+        td.select_all();
+        assert_eq!(td.selected_text(), Some(td.content.as_str()));
+        td.backspace();
+        assert!(td.content.is_empty());
+        assert_eq!(td.cursor, 0);
     }
 }

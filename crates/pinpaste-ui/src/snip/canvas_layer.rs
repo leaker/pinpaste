@@ -18,7 +18,7 @@ use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo, PhysicalRect, Vec2};
 use pinpaste_core::snip::{BgraFrame, TextDraft};
 use pinpaste_render::compositor::{
-    IncrementalRedactionCanvas, OffscreenCompositor, RedactionFilterCache,
+    CaretLayout, IncrementalRedactionCanvas, OffscreenCompositor, RedactionFilterCache,
 };
 
 use crate::gpui_compat;
@@ -304,19 +304,19 @@ impl LiveRedactionPreview {
 #[derive(Default)]
 pub struct LiveTextEffectsCache {
     entries: HashMap<AnnotationId, (u64, LogicalRect, Arc<RenderImage>)>,
-    draft_entry: Option<(u64, LogicalRect, Arc<RenderImage>)>,
+    draft_entry: Option<(u64, LogicalRect, Arc<RenderImage>, CaretLayout)>,
 }
 
 impl LiveTextEffectsCache {
     /// Drop any cached live draft GPU texture when no rich `TextDraft` is active.
     pub fn clear_draft(&mut self, window: &mut Window) {
-        if let Some((_, _, old)) = self.draft_entry.take() {
+        if let Some((_, _, old, _)) = self.draft_entry.take() {
             let _ = window.drop_image(old);
         }
     }
 
     /// Render an actively typed `TextDraft` with full WYSIWYG artistic effects, outer border,
-    /// rotation, and exact shaped text caret (cached across frames until text or style changes).
+    /// rotation, selection highlight, IME underline, and a 0ms-blink dual-contrast caret overlay.
     #[allow(clippy::too_many_arguments)]
     pub fn render_draft(
         &mut self,
@@ -324,40 +324,113 @@ impl LiveTextEffectsCache {
         offset_y: f32,
         backing_scale: f32,
         draft_item: &AnnotationItem,
-        marked_chars: usize,
+        caret_byte: usize,
+        marked_range: Option<(usize, usize)>,
+        selection_range: Option<(usize, usize)>,
+        caret_visible: bool,
         window: &mut Window,
-    ) -> Option<AnyElement> {
+    ) -> Vec<AnyElement> {
         let mut h = DefaultHasher::new();
         hash_rich_text_item(draft_item, 1.0, backing_scale).hash(&mut h);
-        marked_chars.hash(&mut h);
+        caret_byte.hash(&mut h);
+        marked_range.hash(&mut h);
+        selection_range.hash(&mut h);
         let sig = h.finish();
 
         let needs_rebuild = self
             .draft_entry
             .as_ref()
-            .is_none_or(|(cached_sig, _, _)| *cached_sig != sig);
+            .is_none_or(|(cached_sig, _, _, _)| *cached_sig != sig);
         if needs_rebuild
-            && let Some((rect, frame)) = OffscreenCompositor::render_text_draft_bitmap(
+            && let Some((rect, frame, caret)) = OffscreenCompositor::render_text_draft_bitmap(
                 draft_item,
                 backing_scale,
-                marked_chars,
+                caret_byte,
+                marked_range,
+                selection_range,
             )
             && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&frame)
-            && let Some((_, _, old)) = self.draft_entry.replace((sig, rect, new_img))
+            && let Some((_, _, old, _)) = self.draft_entry.replace((sig, rect, new_img, caret))
         {
             let _ = window.drop_image(old);
         }
 
-        self.draft_entry.as_ref().map(|(_, rect, image)| {
-            img(Arc::clone(image))
-                .object_fit(ObjectFit::Fill)
-                .absolute()
-                .left(px(offset_x + rect.x))
-                .top(px(offset_y + rect.y))
-                .w(px(rect.width))
-                .h(px(rect.height))
-                .into_any_element()
-        })
+        let mut out = Vec::with_capacity(2);
+        if let Some((_, rect, image, caret)) = self.draft_entry.as_ref() {
+            out.push(
+                img(Arc::clone(image))
+                    .object_fit(ObjectFit::Fill)
+                    .absolute()
+                    .left(px(offset_x + rect.x))
+                    .top(px(offset_y + rect.y))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .into_any_element(),
+            );
+            if caret_visible {
+                if caret.rotation_rad.abs() > 1e-4 {
+                    let c = *caret;
+                    out.push(
+                        canvas(
+                            |bounds, _, _| bounds,
+                            move |_, _, window, _| {
+                                let top_pt = rotate_vec2(
+                                    Vec2::new(c.x + 1.0, c.top),
+                                    c.pivot,
+                                    c.rotation_rad,
+                                );
+                                let bot_pt = rotate_vec2(
+                                    Vec2::new(c.x + 1.0, c.top + c.height),
+                                    c.pivot,
+                                    c.rotation_rad,
+                                );
+                                stroke_polyline(
+                                    window,
+                                    &[top_pt, bot_pt],
+                                    false,
+                                    offset_x,
+                                    offset_y,
+                                    4.0,
+                                    StrokeDash::Solid,
+                                    rgba(0x0C0C0EB8).into(),
+                                );
+                                stroke_polyline(
+                                    window,
+                                    &[top_pt, bot_pt],
+                                    false,
+                                    offset_x,
+                                    offset_y,
+                                    2.0,
+                                    StrokeDash::Solid,
+                                    rgb(0xFFFFFF).into(),
+                                );
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .into_any_element(),
+                    );
+                } else {
+                    out.push(
+                        div()
+                            .absolute()
+                            .left(px(offset_x + caret.x - 1.0))
+                            .top(px(offset_y + caret.top - 1.0))
+                            .w(px(4.0))
+                            .h(px(caret.height + 2.0))
+                            .rounded(px(1.0))
+                            .bg(rgba(0x0C0C0EB8))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().w(px(2.0)).h(px(caret.height)).bg(rgb(0xFFFFFF)))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -590,6 +663,7 @@ pub fn render_annotation_layers(
     text_draft: Option<&TextDraft>,
     draft_style: AnnotationStyle,
     is_rotating: bool,
+    caret_visible: bool,
     text_fx_cache: &mut LiveTextEffectsCache,
     window: &mut Window,
 ) -> Vec<AnyElement> {
@@ -617,26 +691,21 @@ pub fn render_annotation_layers(
     );
 
     // WYSIWYG inline text editing: renders identically to committed text & exported PNG
-    // (zero opaque gray box or unwanted outer border when TextBackground::None).
+    // with blinking dual-contrast caret at any mid-text cursor offset and selection highlights.
     if let Some(td) = text_draft {
         let mut style = draft_style;
         style.text_bold = td.bold || draft_style.text_bold;
         style.text_italic = td.italic || draft_style.text_italic;
         let rotation_rad = td.editing_item.as_ref().map_or(0.0, |it| it.rotation_rad);
-        let marked = td.marked_text.as_deref().unwrap_or("");
-        let is_empty = td.content.is_empty() && marked.is_empty();
+        let (full_text, caret_byte, marked_range, selection_range) = td.display_snapshot();
+        let is_empty = full_text.is_empty();
 
-        let full_text = if marked.is_empty() {
-            td.content.clone()
-        } else {
-            format!("{}{}", td.content, marked)
-        };
         let synthetic_draft = AnnotationItem {
             id: AnnotationId(u64::MAX),
             style,
             geometry: AnnotationGeometry::Text {
                 origin: td.origin,
-                content: full_text,
+                content: full_text.clone(),
                 max_width: None,
                 bold: style.text_bold,
             },
@@ -645,16 +714,17 @@ pub fn render_annotation_layers(
         };
 
         if !is_empty && synthetic_draft.needs_rich_text_bitmap() {
-            if let Some(rich_el) = text_fx_cache.render_draft(
+            elements.extend(text_fx_cache.render_draft(
                 offset_x,
                 offset_y,
                 backing_scale,
                 &synthetic_draft,
-                marked.chars().count(),
+                caret_byte,
+                marked_range,
+                selection_range,
+                caret_visible,
                 window,
-            ) {
-                elements.push(rich_el);
-            }
+            ));
         } else {
             text_fx_cache.clear_draft(window);
             let color = rgba8_to_hsla(style.color, style.opacity);
@@ -663,23 +733,34 @@ pub fn render_annotation_layers(
             let pad_x = (fs * 0.45).max(7.0);
             let pad_y = (fs * 0.22).max(4.0);
             let rad = (fs * 0.32).clamp(4.0, 12.0);
+            let caret_h = (fs * 1.12).max(14.0);
 
-            let caret_el = || {
-                div()
-                    .w(px(4.0))
-                    .h(px((fs * 1.12).max(14.0)))
-                    .ml(px(1.0))
-                    .rounded(px(1.0))
-                    .bg(rgba(0x0C0C0EB8))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
+            // Zero-width inline caret anchor so moving/blinking the caret NEVER shifts glyphs!
+            let zero_width_caret = |visible: bool| {
+                let mut anchor = div().relative().w(px(0.0)).h(px(line_h));
+                if visible {
+                    let top_off = ((line_h - caret_h) * 0.5).max(0.0);
+                    anchor = anchor.child(
                         div()
-                            .w(px(2.0))
-                            .h(px((fs * 1.04).max(12.0)))
-                            .bg(rgb(0xFFFFFF)),
-                    )
+                            .absolute()
+                            .left(px(-1.5))
+                            .top(px(top_off))
+                            .w(px(4.0))
+                            .h(px(caret_h))
+                            .rounded(px(1.0))
+                            .bg(rgba(0x0C0C0EB8))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w(px(2.0))
+                                    .h(px((caret_h - 2.0).max(10.0)))
+                                    .bg(rgb(0xFFFFFF)),
+                            ),
+                    );
+                }
+                anchor
             };
 
             let mut box_el = div()
@@ -718,37 +799,99 @@ pub fn render_annotation_layers(
             }
 
             if is_empty {
-                // Keep the empty edit anchor compact (just the crisp caret beam, no long placeholder box).
-                box_el = box_el.child(div().h(px(line_h)).flex().items_center().child(caret_el()));
+                // Compact empty edit anchor: just the blinking vertical caret beam (zero box/border!).
+                box_el = box_el.child(
+                    div()
+                        .w(px(4.0))
+                        .h(px(line_h))
+                        .flex()
+                        .items_center()
+                        .child(zero_width_caret(caret_visible)),
+                );
             } else {
-                let lines: Vec<&str> = td.content.split('\n').collect();
-                let last_idx = lines.len().saturating_sub(1);
-                for (idx, line) in lines.into_iter().enumerate() {
-                    if idx < last_idx {
-                        box_el = box_el.child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(color)
-                                .child(if line.is_empty() { " " } else { line }.to_string()),
-                        );
+                let mut line_start = 0usize;
+                for line in full_text.split('\n') {
+                    let line_end = line_start + line.len();
+                    let has_caret = caret_byte >= line_start && caret_byte <= line_end;
+                    let rel_caret = if has_caret {
+                        Some((caret_byte - line_start).min(line.len()))
                     } else {
-                        let mut last_row = div().flex().items_center().whitespace_nowrap();
-                        if !line.is_empty() {
-                            last_row =
-                                last_row.child(div().text_color(color).child(line.to_string()));
+                        None
+                    };
+                    let rel_sel = selection_range.and_then(|(s, e)| {
+                        if e > line_start && s < line_end {
+                            Some((
+                                s.saturating_sub(line_start).min(line.len()),
+                                e.saturating_sub(line_start).min(line.len()),
+                            ))
+                        } else {
+                            None
                         }
-                        if !marked.is_empty() {
-                            last_row = last_row.child(
-                                div()
-                                    .text_color(color)
-                                    .border_b_1()
-                                    .border_color(rgb(0xF4F4F5))
-                                    .child(marked.to_string()),
-                            );
+                    });
+                    let rel_mk = marked_range.and_then(|(s, e)| {
+                        if e > line_start && s < line_end {
+                            Some((
+                                s.saturating_sub(line_start).min(line.len()),
+                                e.saturating_sub(line_start).min(line.len()),
+                            ))
+                        } else {
+                            None
                         }
-                        last_row = last_row.child(caret_el());
-                        box_el = box_el.child(last_row);
+                    });
+
+                    // Collect sorted byte boundaries inside this line so we emit exact non-overlapping runs.
+                    let mut cuts = vec![0usize, line.len()];
+                    if let Some(c) = rel_caret {
+                        cuts.push(c);
                     }
+                    if let Some((s, e)) = rel_sel {
+                        cuts.push(s);
+                        cuts.push(e);
+                    }
+                    if let Some((s, e)) = rel_mk {
+                        cuts.push(s);
+                        cuts.push(e);
+                    }
+                    cuts.sort_unstable();
+                    cuts.dedup();
+
+                    let mut row = div()
+                        .h(px(line_h))
+                        .flex()
+                        .items_center()
+                        .whitespace_nowrap();
+                    if line.is_empty() {
+                        if has_caret {
+                            row = row.child(zero_width_caret(caret_visible));
+                        }
+                        row = row.child(div().text_color(color).child(" "));
+                    } else {
+                        if rel_caret == Some(0) {
+                            row = row.child(zero_width_caret(caret_visible));
+                        }
+                        for pair in cuts.windows(2) {
+                            let (a, b) = (pair[0], pair[1]);
+                            if b > a
+                                && let Some(seg) = line.get(a..b)
+                            {
+                                let is_sel = rel_sel.is_some_and(|(s, e)| a >= s && b <= e);
+                                let is_mk = rel_mk.is_some_and(|(s, e)| a >= s && b <= e);
+                                let mut span = div().text_color(color).child(seg.to_string());
+                                if is_sel {
+                                    span = span.bg(rgba(0x3B82F666)).rounded(px(2.0));
+                                }
+                                if is_mk {
+                                    span = span.border_b_1().border_color(rgb(0xF4F4F5));
+                                }
+                                row = row.child(span);
+                            }
+                            if rel_caret == Some(b) && b > 0 {
+                                row = row.child(zero_width_caret(caret_visible));
+                            }
+                        }
+                    }
+                    box_el = box_el.child(row);
+                    line_start = line_end + 1;
                 }
             }
             elements.push(box_el.into_any_element());

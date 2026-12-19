@@ -485,6 +485,25 @@ fn system_fontdb() -> &'static Arc<fontdb::Database> {
     })
 }
 
+/// Exact shaped logical coordinates of the live text caret returned by
+/// `OffscreenCompositor::render_text_draft_bitmap` so the UI can blink the caret at 0ms cost
+/// without re-rasterizing the SVG bitmap on every blink tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CaretLayout {
+    pub x: f32,
+    pub top: f32,
+    pub height: f32,
+    pub pivot: Vec2,
+    pub rotation_rad: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TextDraftRenderOpts {
+    caret_byte: usize,
+    marked_range: Option<(usize, usize)>,
+    selection_range: Option<(usize, usize)>,
+}
+
 /// Offscreen 1:1 physical-pixel compositor used for clipboard copy, file export, and pin generation.
 pub struct OffscreenCompositor;
 
@@ -717,17 +736,30 @@ impl OffscreenCompositor {
         item: &AnnotationItem,
         scale: f32,
     ) -> Option<(LogicalRect, BgraFrame)> {
-        render_text_bitmap_internal(item, scale, false, 0)
+        let (rect, frame, _) = render_text_bitmap_internal(item, scale, None)?;
+        Some((rect, frame))
     }
 
     /// Render an actively typed `TextDraft` (WYSIWYG with live artistic effects, outer stroke
-    /// border, rotation, shaped text caret, and optional IME composition underline).
+    /// border, rotation, selection highlight, and IME composition underline) plus the exact
+    /// shaped `CaretLayout` so the UI can blink the caret without re-rasterizing the SVG.
     pub fn render_text_draft_bitmap(
         item: &AnnotationItem,
         scale: f32,
-        marked_chars: usize,
-    ) -> Option<(LogicalRect, BgraFrame)> {
-        render_text_bitmap_internal(item, scale, true, marked_chars)
+        caret_byte: usize,
+        marked_range: Option<(usize, usize)>,
+        selection_range: Option<(usize, usize)>,
+    ) -> Option<(LogicalRect, BgraFrame, CaretLayout)> {
+        let (rect, frame, caret) = render_text_bitmap_internal(
+            item,
+            scale,
+            Some(TextDraftRenderOpts {
+                caret_byte,
+                marked_range,
+                selection_range,
+            }),
+        )?;
+        Some((rect, frame, caret?))
     }
 
     pub fn composite(
@@ -1298,8 +1330,7 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 style.text_bg,
                 style.text_effect,
                 item.rotation_rad,
-                false,
-                0,
+                None,
             );
         }
         AnnotationGeometry::StepNumber {
@@ -1579,9 +1610,8 @@ fn blend_rect_into_region(
 fn render_text_bitmap_internal(
     item: &AnnotationItem,
     scale: f32,
-    show_caret: bool,
-    marked_chars: usize,
-) -> Option<(LogicalRect, BgraFrame)> {
+    draft_opts: Option<TextDraftRenderOpts>,
+) -> Option<(LogicalRect, BgraFrame, Option<CaretLayout>)> {
     let sc = scale.clamp(0.5, 4.0);
     if let AnnotationGeometry::StepNumber {
         center,
@@ -1622,6 +1652,7 @@ fn render_text_bitmap_internal(
                 stride: phys_w * 4,
                 pixels: bgra.into(),
             },
+            None,
         ));
     }
 
@@ -1653,8 +1684,8 @@ fn render_text_bitmap_internal(
             TextEffect::Emboss3d => 16.0,
         })
     .ceil();
-    let extra_right =
-        (style.font_size.max(10.0) * 0.55).max(14.0) + if show_caret { 12.0 } else { 0.0 };
+    let extra_right = (style.font_size.max(10.0) * 0.55).max(14.0)
+        + if draft_opts.is_some() { 12.0 } else { 0.0 };
 
     let corners = [
         Vec2::new(bmin.x - fx_pad, bmin.y - fx_pad),
@@ -1694,7 +1725,7 @@ fn render_text_bitmap_internal(
     let shifted_origin = Vec2::new((origin.x - min_x) * sc, (origin.y - min_y) * sc);
     let shifted_pivot = Vec2::new((pivot.x - min_x) * sc, (pivot.y - min_y) * sc);
     let alpha = ((style.color.a as f32 / 255.0) * style.opacity).clamp(0.0, 1.0);
-    render_text_svg(
+    let caret_phys = render_text_svg(
         &mut pixmap,
         shifted_origin,
         shifted_pivot,
@@ -1711,9 +1742,15 @@ fn render_text_bitmap_internal(
         style.text_bg,
         style.text_effect,
         item.rotation_rad,
-        show_caret,
-        marked_chars,
+        draft_opts,
     );
+    let caret_logical = caret_phys.map(|(cx, ctop, ch)| CaretLayout {
+        x: min_x + cx / sc,
+        top: min_y + ctop / sc,
+        height: ch / sc,
+        pivot,
+        rotation_rad: item.rotation_rad,
+    });
 
     let bgra = pixmap_to_straight_bgra(&pixmap);
     Some((
@@ -1724,7 +1761,37 @@ fn render_text_bitmap_internal(
             stride: phys_w * 4,
             pixels: bgra.into(),
         },
+        caret_logical,
     ))
+}
+
+/// Measure horizontal advance at `byte_in_line` within `line` using an invisible `usvg` probe node
+/// when available, accounting accurately for trailing spaces.
+fn measure_line_offset_x(
+    tree: &usvg::Tree,
+    probe_id: &str,
+    line_x: f32,
+    prefix: &str,
+    font_size: f32,
+    bold: bool,
+    sc: f32,
+) -> f32 {
+    if prefix.is_empty() {
+        return line_x;
+    }
+    let trailing_spaces = prefix
+        .chars()
+        .rev()
+        .take_while(|c| c.is_whitespace())
+        .count();
+    if prefix.trim().is_empty() {
+        return line_x + trailing_spaces as f32 * font_size * 0.34;
+    }
+    if let Some(node) = tree.node_by_id(probe_id) {
+        node.bounding_box().right() + trailing_spaces as f32 * font_size * 0.34 + 1.5 * sc
+    } else {
+        line_x + estimate_text_line_width(prefix, font_size, bold) + 1.5 * sc
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1745,88 +1812,13 @@ fn render_text_svg(
     text_bg: TextBackground,
     text_effect: TextEffect,
     rotation_rad: f32,
-    show_caret: bool,
-    marked_chars: usize,
-) {
+    draft_opts: Option<TextDraftRenderOpts>,
+) -> Option<(f32, f32, f32)> {
     let sc = ui_scale.clamp(0.5, 4.0);
     let line_height = font_size * 1.35;
     let weight = if bold { "700" } else { "500" };
     let font_style = if italic { "italic" } else { "normal" };
     let font_family = "PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Helvetica Neue, Arial, sans-serif";
-    let pad_x = if text_bg != TextBackground::None {
-        (font_size * 0.45).max(7.0 * sc)
-    } else {
-        0.0
-    };
-    let pad_y = if text_bg != TextBackground::None {
-        (font_size * 0.22).max(4.0 * sc)
-    } else {
-        0.0
-    };
-    let border = if text_bg == TextBackground::Bordered {
-        2.0 * sc
-    } else {
-        0.0
-    };
-
-    let mut defs = String::new();
-    let mut body = String::new();
-    let lines: Vec<&str> = content.split('\n').collect();
-    let last_line_idx = lines.len().saturating_sub(1);
-    let last_line_str = lines.last().copied().unwrap_or("");
-
-    if text_bg != TextBackground::None && !lines.is_empty() {
-        let max_line_w = lines
-            .iter()
-            .map(|l| estimate_text_line_width(l, font_size, bold))
-            .fold(font_size * 1.0, f32::max);
-        let box_w = max_line_w + (pad_x + border) * 2.0;
-        let box_h = lines.len() as f32 * line_height + (pad_y + border) * 2.0;
-        let rx = (font_size * 0.32).clamp(4.0 * sc, 12.0 * sc);
-        match text_bg {
-            TextBackground::Filled => {
-                body.push_str(&format!(
-                    r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="{:.1}" ry="{:.1}" fill="rgb({},{},{})" fill-opacity="{:.3}" />"#,
-                    origin.x, origin.y, box_w, box_h, rx, rx, bg_color.r, bg_color.g, bg_color.b, opacity
-                ));
-            }
-            TextBackground::Bordered => {
-                let half_b = border * 0.5;
-                body.push_str(&format!(
-                    r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="{:.1}" ry="{:.1}" fill="rgb({},{},{})" fill-opacity="{:.3}" stroke="rgb({},{},{})" stroke-opacity="{:.3}" stroke-width="{:.1}" />"#,
-                    origin.x + half_b,
-                    origin.y + half_b,
-                    (box_w - border).max(1.0),
-                    (box_h - border).max(1.0),
-                    rx,
-                    rx,
-                    bg_color.r,
-                    bg_color.g,
-                    bg_color.b,
-                    (opacity * 0.88).clamp(0.0, 1.0),
-                    color.r,
-                    color.g,
-                    color.b,
-                    opacity,
-                    border,
-                ));
-            }
-            TextBackground::None => {}
-        }
-    }
-
-    let glow_outer_std = (font_size * 0.22).clamp(2.8, 10.0);
-    let glow_inner_std = (font_size * 0.08).clamp(1.2, 4.0);
-    let shadow_std = (font_size * 0.11).clamp(1.5, 5.0);
-    if text_effect == TextEffect::Shadow {
-        defs.push_str(&format!(
-            r#"<filter id="pp_shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{shadow_std:.2}" /></filter>"#
-        ));
-    } else if text_effect == TextEffect::Glow {
-        defs.push_str(&format!(
-            r#"<filter id="pp_glow_outer" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="{glow_outer_std:.2}" /></filter><filter id="pp_glow_inner" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="{glow_inner_std:.2}" /></filter>"#
-        ));
-    }
 
     let glyph_stroke_w = match text_effect {
         TextEffect::Outline => {
@@ -1852,6 +1844,55 @@ fn render_text_svg(
         }
     };
 
+    let outline_pad = if text_bg != TextBackground::None && glyph_stroke_w > 0.5 {
+        glyph_stroke_w * 0.35
+    } else {
+        0.0
+    };
+    let pad_x = if text_bg != TextBackground::None {
+        (font_size * 0.45).max(7.0 * sc) + outline_pad
+    } else {
+        0.0
+    };
+    let pad_y = if text_bg != TextBackground::None {
+        (font_size * 0.22).max(4.0 * sc) + outline_pad * 0.7
+    } else {
+        0.0
+    };
+    let border = if text_bg == TextBackground::Bordered {
+        2.0 * sc
+    } else {
+        0.0
+    };
+
+    let mut defs = String::new();
+    let mut body = String::new();
+    let lines: Vec<&str> = content.split('\n').collect();
+    let mut line_starts = Vec::with_capacity(lines.len());
+    let mut acc_byte = 0usize;
+    for l in &lines {
+        line_starts.push(acc_byte);
+        acc_byte += l.len() + 1;
+    }
+
+    let glow_outer_std = (font_size * 0.22).clamp(2.8, 10.0);
+    let glow_inner_std = (font_size * 0.08).clamp(1.2, 4.0);
+    let shadow_std = (font_size * 0.11).clamp(1.5, 5.0);
+    if text_effect == TextEffect::Shadow {
+        defs.push_str(&format!(
+            r#"<filter id="pp_shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{shadow_std:.2}" /></filter>"#
+        ));
+    } else if text_effect == TextEffect::Glow {
+        defs.push_str(&format!(
+            r#"<filter id="pp_glow_outer" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="{glow_outer_std:.2}" /></filter><filter id="pp_glow_inner" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="{glow_inner_std:.2}" /></filter>"#
+        ));
+    }
+
+    // Track exact caret line/prefix & optional selection/marked line probes for zero-drift layout.
+    let mut caret_line_info: Option<(usize, String)> = None;
+    let mut sel_line_probes: Vec<(usize, String, String)> = Vec::new();
+    let mut marked_line_probes: Vec<(usize, String, String)> = Vec::new();
+
     for (idx, line) in lines.iter().copied().enumerate() {
         let escaped = xml_escape(line);
         let x = origin.x + pad_x + border;
@@ -1873,7 +1914,6 @@ fn render_text_svg(
             TextEffect::Glow => {
                 let outer_w = (font_size * 0.24).clamp(3.2 * sc, 10.0 * sc) + outline_width;
                 let inner_w = (font_size * 0.12).clamp(1.8 * sc, 5.0 * sc) + outline_width * 0.5;
-                // Wide luminous outer aura + tight bright inner bloom so Glow pops on dark & light screens.
                 body.push_str(&format!(
                     r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}" filter="url(#pp_glow_outer)">{escaped}</text>"#,
                     x,
@@ -1911,21 +1951,18 @@ fn render_text_svg(
                     + 0.587 * outline_color.g as f32
                     + 0.114 * outline_color.b as f32;
                 let (dr, dg, db) = if out_luma > 130.0 {
-                    // Bright outline -> crisp cool-shaded 3D block visible on black and white surfaces.
                     (
                         (outline_color.r as f32 * 0.68).round() as u8,
                         (outline_color.g as f32 * 0.68).round() as u8,
                         (outline_color.b as f32 * 0.68).round() as u8,
                     )
                 } else if out_luma > 45.0 {
-                    // Saturated color outline (e.g. #EF4444 red) -> deep rich crimson 3D block.
                     (
                         (outline_color.r as f32 * 0.62).round() as u8,
                         (outline_color.g as f32 * 0.62).round() as u8,
                         (outline_color.b as f32 * 0.62).round() as u8,
                     )
                 } else {
-                    // Dark charcoal outline -> lifted slate block so extrusion stays readable on black screens.
                     (
                         outline_color.r.max(46),
                         outline_color.g.max(46),
@@ -1948,7 +1985,7 @@ fn render_text_svg(
             TextEffect::None | TextEffect::Outline => {}
         }
 
-        // 2. Crisp vector glyph outer stroke contour pass (works identically across all usvg versions)
+        // 2. Crisp vector glyph outer stroke contour pass
         if glyph_stroke_w > 0.5 {
             body.push_str(&format!(
                 r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="none" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" stroke-linecap="round" stroke-opacity="{:.3}">{escaped}</text>"#,
@@ -1963,28 +2000,78 @@ fn render_text_svg(
             ));
         }
 
-        // 3. Crisp foreground glyph fill (tag last line so live draft caret aligns to shaped right edge)
-        let id_attr = if show_caret && idx == last_line_idx {
-            r#" id="pp_last_line""#
-        } else {
-            ""
-        };
+        // 3. Crisp foreground glyph fill (tagged with `pp_line_{idx}` so background pills hug exact shaped text width)
         body.push_str(&format!(
-            r#"<text{id_attr} x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" fill-opacity="{:.3}">{escaped}</text>"#,
+            r#"<text id="pp_line_{idx}" x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" fill-opacity="{:.3}">{escaped}</text>"#,
             x, y, font_size, color.r, color.g, color.b, opacity,
         ));
-    }
 
-    let wrapped = if rotation_rad.abs() > 1e-5 {
-        format!(
-            r#"<g transform="rotate({:.3} {:.2} {:.2})">{body}</g>"#,
-            rotation_rad.to_degrees(),
-            pivot.x,
-            pivot.y,
-        )
-    } else {
-        body
-    };
+        // 4. Invisible shaped measurement probes for mid-text caret, selection, and IME underline
+        if let Some(opts) = draft_opts {
+            let ls = line_starts[idx];
+            let le = ls + line.len();
+            if opts.caret_byte >= ls && opts.caret_byte <= le {
+                let rel = (opts.caret_byte - ls).min(line.len());
+                let prefix = line.get(..rel).unwrap_or(line);
+                if !prefix.trim().is_empty() {
+                    let esc_p = xml_escape(prefix);
+                    body.push_str(&format!(
+                        r#"<text id="pp_caret_prefix" x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(255,255,255)" fill-opacity="0">{esc_p}</text>"#,
+                        x, y, font_size
+                    ));
+                }
+                caret_line_info = Some((idx, prefix.to_string()));
+            }
+            if let Some((ss, se)) = opts.selection_range
+                && se > ls
+                && ss < le
+            {
+                let rel_s = ss.saturating_sub(ls).min(line.len());
+                let rel_e = se.saturating_sub(ls).min(line.len());
+                let ps = line.get(..rel_s).unwrap_or("");
+                let pe = line.get(..rel_e).unwrap_or(line);
+                if !ps.trim().is_empty() {
+                    let esc_ps = xml_escape(ps);
+                    body.push_str(&format!(
+                        r#"<text id="pp_sel_s_{idx}" x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(255,255,255)" fill-opacity="0">{esc_ps}</text>"#,
+                        x, y, font_size
+                    ));
+                }
+                if !pe.trim().is_empty() {
+                    let esc_pe = xml_escape(pe);
+                    body.push_str(&format!(
+                        r#"<text id="pp_sel_e_{idx}" x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(255,255,255)" fill-opacity="0">{esc_pe}</text>"#,
+                        x, y, font_size
+                    ));
+                }
+                sel_line_probes.push((idx, ps.to_string(), pe.to_string()));
+            }
+            if let Some((ms, me)) = opts.marked_range
+                && me > ls
+                && ms < le
+            {
+                let rel_s = ms.saturating_sub(ls).min(line.len());
+                let rel_e = me.saturating_sub(ls).min(line.len());
+                let ps = line.get(..rel_s).unwrap_or("");
+                let pe = line.get(..rel_e).unwrap_or(line);
+                if !ps.trim().is_empty() {
+                    let esc_ps = xml_escape(ps);
+                    body.push_str(&format!(
+                        r#"<text id="pp_mk_s_{idx}" x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(255,255,255)" fill-opacity="0">{esc_ps}</text>"#,
+                        x, y, font_size
+                    ));
+                }
+                if !pe.trim().is_empty() {
+                    let esc_pe = xml_escape(pe);
+                    body.push_str(&format!(
+                        r#"<text id="pp_mk_e_{idx}" x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(255,255,255)" fill-opacity="0">{esc_pe}</text>"#,
+                        x, y, font_size
+                    ));
+                }
+                marked_line_probes.push((idx, ps.to_string(), pe.to_string()));
+            }
+        }
+    }
 
     let defs_block = if defs.is_empty() {
         String::new()
@@ -1992,8 +2079,10 @@ fn render_text_svg(
         format!("<defs>{defs}</defs>")
     };
 
+    // Keep SVG unrotated and apply `xform` at render time so every `usvg` measurement probe
+    // (`pp_line_*`, `pp_caret_prefix`, `pp_sel_*`, `pp_mk_*`) stays in exact local coordinates.
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{defs_block}{wrapped}</svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{defs_block}{body}</svg>"#,
         pixmap.width(),
         pixmap.height(),
     );
@@ -2002,73 +2091,201 @@ fn render_text_svg(
         fontdb: Arc::clone(system_fontdb()),
         ..usvg::Options::default()
     };
-    if let Ok(tree) = usvg::Tree::from_str(&svg, &options) {
-        let mut pixmap_mut = pixmap.as_mut();
-        resvg::render(&tree, Transform::identity(), &mut pixmap_mut);
+    let tree = usvg::Tree::from_str(&svg, &options).ok()?;
+    let mut pixmap_mut = pixmap.as_mut();
+    let line_x = origin.x + pad_x + border;
+    let xform = if rotation_rad.abs() > 1e-5 {
+        Transform::from_rotate_at(rotation_rad.to_degrees(), pivot.x, pivot.y)
+    } else {
+        Transform::identity()
+    };
 
-        // Draw crisp dual-contrast live text caret (and IME underline if composing) at the exact
-        // shaped right edge of the last line, rotating cleanly with `rotation_rad`.
-        if show_caret {
-            let line_x = origin.x + pad_x + border;
-            let trailing_spaces = last_line_str
-                .chars()
-                .rev()
-                .take_while(|c| c.is_whitespace())
-                .count();
-            let caret_x = if last_line_str.trim().is_empty() {
-                line_x + trailing_spaces as f32 * font_size * 0.34
-            } else if let Some(node) = tree.node_by_id("pp_last_line") {
-                node.bounding_box().right() + trailing_spaces as f32 * font_size * 0.34 + (2.0 * sc)
+    // Pass A: Exact tight background pill (hug actual `usvg`-shaped glyph widths, zero right-side slack!)
+    if text_bg != TextBackground::None && !lines.is_empty() {
+        let mut max_line_w = font_size * 0.8;
+        for (idx, line) in lines.iter().copied().enumerate() {
+            let w = if line.is_empty() {
+                0.0
             } else {
-                line_x + estimate_text_line_width(last_line_str, font_size, bold) + (2.0 * sc)
+                let right = measure_line_offset_x(
+                    &tree,
+                    &format!("pp_line_{idx}"),
+                    line_x,
+                    line,
+                    font_size,
+                    bold,
+                    sc,
+                );
+                (right - line_x).max(0.0)
             };
-            let caret_top =
-                origin.y + pad_y + border + last_line_idx as f32 * line_height + font_size * 0.12;
-            let caret_h = (font_size * 1.12).max(12.0 * sc);
-            let xform = if rotation_rad.abs() > 1e-5 {
-                Transform::from_rotate_at(rotation_rad.to_degrees(), pivot.x, pivot.y)
-            } else {
-                Transform::identity()
-            };
-
-            // Optional IME composition underline right beneath trailing marked characters.
-            if marked_chars > 0 {
-                let marked_tail: String = last_line_str
-                    .chars()
-                    .rev()
-                    .take(marked_chars)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                let u_w = estimate_text_line_width(&marked_tail, font_size, bold)
-                    .min((caret_x - line_x).max(0.0));
-                let u_x = (caret_x - u_w - 2.0 * sc).max(line_x);
-                let u_y = caret_top + caret_h - 1.5 * sc;
-                if let Some(u_rect) = Rect::from_xywh(u_x, u_y, u_w.max(2.0 * sc), 1.5 * sc) {
-                    let mut p = Paint::default();
-                    p.set_color(Color::from_rgba8(244, 244, 245, 235));
-                    pixmap_mut.fill_rect(u_rect, &p, xform, None);
+            max_line_w = max_line_w.max(w);
+        }
+        let box_w = max_line_w + (pad_x + border) * 2.0;
+        let box_h = lines.len() as f32 * line_height + (pad_y + border) * 2.0;
+        let rx = (font_size * 0.32).clamp(4.0 * sc, 12.0 * sc);
+        match text_bg {
+            TextBackground::Filled => {
+                if let Some(path) = build_rounded_rect_path(
+                    origin.x,
+                    origin.y,
+                    origin.x + box_w,
+                    origin.y + box_h,
+                    rx,
+                ) {
+                    let mut p = Paint {
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
+                    p.set_color(Color::from_rgba8(
+                        bg_color.r,
+                        bg_color.g,
+                        bg_color.b,
+                        (opacity * 255.0).round().clamp(0.0, 255.0) as u8,
+                    ));
+                    pixmap_mut.fill_path(&path, &p, FillRule::Winding, xform, None);
                 }
             }
+            TextBackground::Bordered => {
+                let half_b = border * 0.5;
+                if let Some(path) = build_rounded_rect_path(
+                    origin.x + half_b,
+                    origin.y + half_b,
+                    origin.x + box_w - half_b,
+                    origin.y + box_h - half_b,
+                    rx,
+                ) {
+                    let mut fill_p = Paint {
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
+                    fill_p.set_color(Color::from_rgba8(
+                        bg_color.r,
+                        bg_color.g,
+                        bg_color.b,
+                        (opacity * 0.88 * 255.0).round().clamp(0.0, 255.0) as u8,
+                    ));
+                    pixmap_mut.fill_path(&path, &fill_p, FillRule::Winding, xform, None);
 
-            // Dual-contrast caret bar: outer dark halo + inner bright white vertical beam.
-            let halo_w = (4.0 * sc).max(3.0);
-            let beam_w = (2.0 * sc).max(1.5);
-            if let Some(halo_rect) =
-                Rect::from_xywh(caret_x - sc, caret_top - sc, halo_w, caret_h + 2.0 * sc)
-            {
-                let mut halo_paint = Paint::default();
-                halo_paint.set_color(Color::from_rgba8(12, 12, 14, 185));
-                pixmap_mut.fill_rect(halo_rect, &halo_paint, xform, None);
+                    let mut stroke_p = Paint {
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
+                    stroke_p.set_color(Color::from_rgba8(
+                        color.r,
+                        color.g,
+                        color.b,
+                        (opacity * 255.0).round().clamp(0.0, 255.0) as u8,
+                    ));
+                    let stroke = Stroke {
+                        width: border,
+                        ..Stroke::default()
+                    };
+                    pixmap_mut.stroke_path(&path, &stroke_p, &stroke, xform, None);
+                }
             }
-            if let Some(beam_rect) = Rect::from_xywh(caret_x, caret_top, beam_w, caret_h) {
-                let mut beam_paint = Paint::default();
-                beam_paint.set_color(Color::from_rgba8(255, 255, 255, 250));
-                pixmap_mut.fill_rect(beam_rect, &beam_paint, xform, None);
+            TextBackground::None => {}
+        }
+    }
+
+    // Pass B: Selection highlights rendered BEHIND foreground glyphs with automatic contrast
+    // against blue pills so selected text stays 100% razor-sharp!
+    if draft_opts.is_some() {
+        let sel_color = if text_bg != TextBackground::None
+            && bg_color.b > 140
+            && bg_color.b > bg_color.r.saturating_add(40)
+        {
+            Color::from_rgba8(255, 255, 255, 105)
+        } else {
+            Color::from_rgba8(59, 130, 246, 128)
+        };
+        for (idx, ps, pe) in sel_line_probes {
+            let sx = measure_line_offset_x(
+                &tree,
+                &format!("pp_sel_s_{idx}"),
+                line_x,
+                &ps,
+                font_size,
+                bold,
+                sc,
+            );
+            let ex = measure_line_offset_x(
+                &tree,
+                &format!("pp_sel_e_{idx}"),
+                line_x,
+                &pe,
+                font_size,
+                bold,
+                sc,
+            );
+            let top = origin.y + pad_y + border + idx as f32 * line_height + font_size * 0.06;
+            let h = (font_size * 1.22).max(12.0 * sc);
+            if ex > sx + 0.5
+                && let Some(path) = build_rounded_rect_path(sx, top, ex, top + h, 3.0 * sc)
+            {
+                let mut p = Paint {
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                p.set_color(sel_color);
+                pixmap_mut.fill_path(&path, &p, FillRule::Winding, xform, None);
             }
         }
     }
+
+    // Pass C: Crisp vector glyphs + outlines + artistic effects ON TOP of pill & selection
+    resvg::render(&tree, xform, &mut pixmap_mut);
+
+    let _opts = draft_opts?;
+
+    // Pass D: Crisp underline beneath active IME composition text.
+    for (idx, ps, pe) in marked_line_probes {
+        let sx = measure_line_offset_x(
+            &tree,
+            &format!("pp_mk_s_{idx}"),
+            line_x,
+            &ps,
+            font_size,
+            bold,
+            sc,
+        );
+        let ex = measure_line_offset_x(
+            &tree,
+            &format!("pp_mk_e_{idx}"),
+            line_x,
+            &pe,
+            font_size,
+            bold,
+            sc,
+        );
+        let top = origin.y + pad_y + border + idx as f32 * line_height + font_size * 0.12;
+        let h = (font_size * 1.12).max(12.0 * sc);
+        let u_y = top + h - 1.5 * sc;
+        if let Some(u_rect) = Rect::from_xywh(sx, u_y, (ex - sx).max(2.0 * sc), 1.8 * sc) {
+            let mut p = Paint::default();
+            p.set_color(Color::from_rgba8(244, 244, 245, 240));
+            pixmap_mut.fill_rect(u_rect, &p, xform, None);
+        }
+    }
+
+    // Compute exact caret layout (returned so GPUI blinks it at 0ms without re-rendering SVG).
+    let (caret_idx, caret_prefix) = caret_line_info.unwrap_or_else(|| {
+        (
+            lines.len().saturating_sub(1),
+            lines.last().copied().unwrap_or("").to_string(),
+        )
+    });
+    let caret_x = measure_line_offset_x(
+        &tree,
+        "pp_caret_prefix",
+        line_x,
+        &caret_prefix,
+        font_size,
+        bold,
+        sc,
+    );
+    let caret_top = origin.y + pad_y + border + caret_idx as f32 * line_height + font_size * 0.10;
+    let caret_h = (font_size * 1.14).max(12.0 * sc);
+    Some((caret_x, caret_top, caret_h))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2647,9 +2864,18 @@ mod tests {
                 bold: true,
             },
         );
-        let (_, bmp_outline) =
-            OffscreenCompositor::render_text_draft_bitmap(&draft_outline, 2.0, 0)
+        let (_, bmp_outline, caret_end) =
+            OffscreenCompositor::render_text_draft_bitmap(&draft_outline, 2.0, 4, None, None)
                 .expect("outline draft bitmap");
+        let (_, _, caret_mid) =
+            OffscreenCompositor::render_text_draft_bitmap(&draft_outline, 2.0, 2, None, None)
+                .expect("mid caret");
+        assert!(
+            caret_mid.x < caret_end.x - 4.0,
+            "mid-text caret must sit strictly left of end caret: mid={} end={}",
+            caret_mid.x,
+            caret_end.x
+        );
         let red_outline_px = (0..bmp_outline.height)
             .flat_map(|y| (0..bmp_outline.width).map(move |x| (x, y)))
             .filter(|&(x, y)| {
@@ -2675,8 +2901,9 @@ mod tests {
                 bold: true,
             },
         );
-        let (_, bmp_plain) = OffscreenCompositor::render_text_draft_bitmap(&draft_plain, 2.0, 0)
-            .expect("plain draft bitmap");
+        let (_, bmp_plain, _) =
+            OffscreenCompositor::render_text_draft_bitmap(&draft_plain, 2.0, 4, None, None)
+                .expect("plain draft bitmap");
         let red_plain_px = (0..bmp_plain.height)
             .flat_map(|y| (0..bmp_plain.width).map(move |x| (x, y)))
             .filter(|&(x, y)| {

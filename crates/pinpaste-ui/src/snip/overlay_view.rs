@@ -9,11 +9,14 @@ use gpui::{
     Styled, StyledImage, UTF16Selection, Window, canvas, div, img, point, px, rgb, rgba, size,
 };
 use pinpaste_core::annotation::{
-    AnnotationStyle, AnnotationTool, MosaicEffect, ShapeFillMode, TextEffect,
-    contrasting_text_effect_color,
+    AnnotationStyle, AnnotationTool, MosaicEffect, ShapeFillMode, TextBackground, TextEffect,
+    color_distance, contrasting_text_effect_color, estimate_text_line_width,
 };
+use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalPoint, MonitorInfo};
-use pinpaste_core::snip::{BgraFrame, ResizeHandle, SnipDragMode, SnipPhase, SnipSession};
+use pinpaste_core::snip::{
+    BgraFrame, ResizeHandle, SnipDragMode, SnipPhase, SnipSession, TextDraft,
+};
 
 use crate::actions::{
     CTX_SNIP_OVERLAY, CTX_SNIP_TEXT_INPUT, CancelSnip, CommitCopy, CommitOcr, CommitPin,
@@ -24,6 +27,7 @@ use crate::actions::{
     SelectToolMosaic, SelectToolRect, SelectToolSelect, SelectToolSpotlight, SelectToolStepNumber,
     SelectToolText, ToggleColorFormat, UndoAnnotation,
 };
+use crate::color_picker::{ColorPickerState, HexKeyOutcome};
 use crate::gpui_compat;
 use crate::scrubber::{
     ScrubKeyOutcome, ScrubPointerEnd, ScrubberSpec, ScrubberState, scroll_delta_y,
@@ -47,7 +51,12 @@ pub struct SnipOverlayView {
     session: Entity<SnipSession>,
     focus_handle: FocusHandle,
     scrubber: ScrubberState<SnipScrubberId>,
+    color_picker: ColorPickerState,
     color_target: ColorTarget,
+    last_ime_enabled: bool,
+    was_editing_text: bool,
+    caret_visible: bool,
+    caret_blink_gen: u64,
     ui_hit_test_gen: u64,
     last_ui_hit_test: Instant,
 }
@@ -77,14 +86,275 @@ impl SnipOverlayView {
             session,
             focus_handle,
             scrubber: ScrubberState::default(),
+            color_picker: ColorPickerState::default(),
             color_target: ColorTarget::Stroke,
+            last_ime_enabled: false,
+            was_editing_text: false,
+            caret_visible: true,
+            caret_blink_gen: 0,
             ui_hit_test_gen: 0,
             last_ui_hit_test: Instant::now() - Duration::from_secs(1),
         }
     }
 
+    fn sync_ime_state(&mut self, desired: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_ime_enabled == desired {
+            return;
+        }
+        self.last_ime_enabled = desired;
+        let handle = window.window_handle();
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
+            let _ = ext.set_ime_enabled(raw, desired);
+        });
+    }
+
+    fn reset_caret_blink(&mut self, cx: &mut Context<Self>) {
+        self.caret_visible = true;
+        self.caret_blink_gen = self.caret_blink_gen.wrapping_add(1);
+        let gen_id = self.caret_blink_gen;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(530))
+                    .await;
+                let keep_going = weak
+                    .update(cx, |this, cx| {
+                        if this.caret_blink_gen != gen_id
+                            || !this.session.read(cx).is_editing_text()
+                        {
+                            return false;
+                        }
+                        this.caret_visible = !this.caret_visible;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn stop_caret_blink(&mut self) {
+        self.caret_blink_gen = self.caret_blink_gen.wrapping_add(1);
+        self.caret_visible = true;
+    }
+
+    fn active_inspector_tool(&self, cx: &Context<Self>) -> Option<AnnotationTool> {
+        let s = self.session.read(cx);
+        if s.is_editing_text() {
+            return Some(AnnotationTool::Text);
+        }
+        match s.active_tool {
+            Some(AnnotationTool::Select) => s
+                .annotations
+                .selected_id
+                .and_then(|sid| s.annotations.items.iter().find(|i| i.id == sid))
+                .map(|it| it.tool_kind()),
+            Some(AnnotationTool::Eraser) => None,
+            other => other,
+        }
+    }
+
     pub(crate) fn set_color_target(&mut self, target: ColorTarget, cx: &mut Context<Self>) {
         self.color_target = target;
+        if self.color_picker.open {
+            let s = self.session.read(cx);
+            let st = if s.active_tool == Some(AnnotationTool::Select) && !s.is_editing_text() {
+                s.annotations
+                    .selected_id
+                    .and_then(|sid| s.annotations.items.iter().find(|i| i.id == sid))
+                    .map(|it| it.style)
+                    .unwrap_or(s.current_style)
+            } else {
+                s.current_style
+            };
+            let c = match target {
+                ColorTarget::Stroke => st.color,
+                ColorTarget::Fill => st.fill_color,
+                ColorTarget::Outline => st.outline_color,
+            };
+            self.color_picker.sync_external_color(c);
+        }
+        cx.notify();
+    }
+
+    /// Apply a chosen color to `Stroke`, `Fill`, or `Outline` (used by both preset swatches and the
+    /// interactive HSV Color Picker): auto-enables `TextBackground::Filled` / `ShapeFillMode::StrokeAndFill`
+    /// when editing Fill on a hollow item, and prevents hard-outline same-color blobs.
+    pub(crate) fn apply_color_for_target(
+        &mut self,
+        tool: AnnotationTool,
+        target: ColorTarget,
+        color: Rgba8,
+        persist: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.session.update(cx, |s, cx| {
+            s.update_active_style(move |st| match target {
+                ColorTarget::Stroke => {
+                    let prev = st.color;
+                    st.color = color;
+                    let has_hard_outline = (st.outline_width > 0.5
+                        || matches!(st.text_effect, TextEffect::Outline | TextEffect::Emboss3d))
+                        && st.text_effect != TextEffect::Glow;
+                    if has_hard_outline && color_distance(st.color, st.outline_color) < 90 {
+                        if color_distance(st.color, prev) >= 90 {
+                            st.outline_color = prev;
+                        } else {
+                            st.outline_color = contrasting_text_effect_color(
+                                st.color,
+                                TextEffect::Outline,
+                                st.outline_color,
+                            );
+                        }
+                    }
+                }
+                ColorTarget::Fill => {
+                    st.fill_color = color;
+                    if tool == AnnotationTool::Text && st.text_bg == TextBackground::None {
+                        st.text_bg = TextBackground::Filled;
+                    } else if matches!(tool, AnnotationTool::Rect | AnnotationTool::Ellipse)
+                        && !st.has_fill()
+                    {
+                        st.set_fill_mode(ShapeFillMode::StrokeAndFill);
+                    }
+                }
+                ColorTarget::Outline => {
+                    let prev = st.outline_color;
+                    st.outline_color = color;
+                    if st.outline_width < 0.5 && st.text_effect == TextEffect::None {
+                        st.outline_width = if tool == AnnotationTool::Text {
+                            st.text_effect = TextEffect::Outline;
+                            3.0
+                        } else {
+                            2.0
+                        };
+                    }
+                    if st.text_effect != TextEffect::Glow
+                        && color_distance(st.color, st.outline_color) < 90
+                    {
+                        if color_distance(st.outline_color, prev) >= 90 {
+                            st.color = prev;
+                        } else {
+                            st.color = contrasting_text_effect_color(
+                                st.outline_color,
+                                TextEffect::Outline,
+                                st.color,
+                            );
+                        }
+                    }
+                }
+            });
+            cx.notify();
+        });
+        if self.color_picker.open {
+            self.color_picker.sync_external_color(color);
+        }
+        if self.session.read(cx).is_editing_text() {
+            self.reset_caret_blink(cx);
+        }
+        if persist {
+            SnipCoordinator::persist_tool_styles(&self.session, cx);
+        }
+    }
+
+    /// Programmatically toggle the HSV color picker popover (used by toolbar & visual audit).
+    pub fn open_color_picker_for_target(&mut self, target: ColorTarget, cx: &mut Context<Self>) {
+        self.color_target = target;
+        let st = self.session.read(cx).current_style;
+        let active_color = match target {
+            ColorTarget::Stroke => st.color,
+            ColorTarget::Fill => st.fill_color,
+            ColorTarget::Outline => st.outline_color,
+        };
+        self.color_picker.open_with(active_color);
+        cx.notify();
+    }
+
+    /// Apply a color programmatically through the exact same path as clicking a toolbar swatch.
+    pub fn apply_toolbar_color(
+        &mut self,
+        tool: AnnotationTool,
+        target: ColorTarget,
+        color: Rgba8,
+        cx: &mut Context<Self>,
+    ) {
+        self.color_target = target;
+        self.apply_color_for_target(tool, target, color, true, cx);
+    }
+
+    pub(crate) fn toggle_color_picker(&mut self, active_color: Rgba8, cx: &mut Context<Self>) {
+        self.color_picker.toggle(active_color);
+        cx.notify();
+    }
+
+    pub(crate) fn close_color_picker(&mut self, cx: &mut Context<Self>) {
+        self.color_picker.close();
+        cx.notify();
+    }
+
+    pub(crate) fn begin_color_picker_sv(
+        &mut self,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_focused(window, cx);
+        if let Some(color) = self.color_picker.begin_sv_drag(pos)
+            && let Some(tool) = self.active_inspector_tool(cx)
+        {
+            self.apply_color_for_target(tool, self.color_target, color, false, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn begin_color_picker_hue(
+        &mut self,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_focused(window, cx);
+        if let Some(color) = self.color_picker.begin_hue_drag(pos)
+            && let Some(tool) = self.active_inspector_tool(cx)
+        {
+            self.apply_color_for_target(tool, self.color_target, color, false, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn finish_color_picker_drag_if_active(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(color) = self.color_picker.finish_drag() else {
+            return false;
+        };
+        if let Some(tool) = self.active_inspector_tool(cx) {
+            self.session.update(cx, |s, _| {
+                s.record_custom_color(tool, color);
+            });
+            self.apply_color_for_target(tool, self.color_target, color, true, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn begin_color_picker_hex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_focused(window, cx);
+        self.color_picker.begin_hex_typing();
+        cx.notify();
+    }
+
+    pub(crate) fn pick_saved_custom_color(&mut self, color: Rgba8, cx: &mut Context<Self>) {
+        self.color_picker.sync_external_color(color);
+        if let Some(tool) = self.active_inspector_tool(cx) {
+            self.session.update(cx, |s, _| {
+                s.record_custom_color(tool, color);
+            });
+            self.apply_color_for_target(tool, self.color_target, color, true, cx);
+        }
         cx.notify();
     }
 
@@ -260,6 +530,19 @@ impl SnipOverlayView {
         if let Some((id, val)) = self.scrubber.commit_typing() {
             self.apply_scrubber_value(id, val, true, cx);
         }
+        if let Some(hex_col) = self.color_picker.commit_hex_typing()
+            && let Some(tool) = self.active_inspector_tool(cx)
+        {
+            self.session.update(cx, |s, _| {
+                s.record_custom_color(tool, hex_col);
+            });
+            self.apply_color_for_target(tool, self.color_target, hex_col, true, cx);
+        }
+        if self.color_picker.open {
+            self.color_picker.close();
+            cx.notify();
+            return;
+        }
         if event.button == MouseButton::Right {
             let (is_text, is_poly, has_tool, has_selection) = {
                 let s = self.session.read(cx);
@@ -358,6 +641,15 @@ impl SnipOverlayView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.color_picker.is_dragging() {
+            if let Some(color) = self.color_picker.update_drag(event.position)
+                && let Some(tool) = self.active_inspector_tool(cx)
+            {
+                self.apply_color_for_target(tool, self.color_target, color, false, cx);
+            }
+            cx.notify();
+            return;
+        }
         if self.scrubber.is_dragging() {
             if let Some((id, val)) = self.scrubber.update_pointer(
                 f32::from(event.position.x),
@@ -438,6 +730,9 @@ impl SnipOverlayView {
     }
 
     fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.finish_color_picker_drag_if_active(cx) {
+            return;
+        }
         if self.finish_scrubber_if_active(cx) {
             return;
         }
@@ -448,6 +743,37 @@ impl SnipOverlayView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.color_picker.is_hex_typing() {
+            let outcome = self.color_picker.handle_hex_key(
+                event.keystroke.key.as_str(),
+                event.keystroke.key_char.as_deref(),
+            );
+            match outcome {
+                HexKeyOutcome::LiveUpdate(c) => {
+                    if let Some(tool) = self.active_inspector_tool(cx) {
+                        self.apply_color_for_target(tool, self.color_target, c, false, cx);
+                    }
+                }
+                HexKeyOutcome::Committed(c) => {
+                    if let Some(tool) = self.active_inspector_tool(cx) {
+                        self.session.update(cx, |s, _| {
+                            s.record_custom_color(tool, c);
+                        });
+                        self.apply_color_for_target(tool, self.color_target, c, true, cx);
+                    }
+                }
+                HexKeyOutcome::Cancelled(orig) => {
+                    if let Some(tool) = self.active_inspector_tool(cx) {
+                        self.apply_color_for_target(tool, self.color_target, orig, false, cx);
+                    }
+                }
+                HexKeyOutcome::Editing => cx.notify(),
+                HexKeyOutcome::Ignored => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+
         if self.scrubber.is_typing() {
             let outcome = self.scrubber.handle_key_down(
                 event.keystroke.key.as_str(),
@@ -467,6 +793,7 @@ impl SnipOverlayView {
                 ScrubKeyOutcome::Editing => cx.notify(),
                 ScrubKeyOutcome::Ignored => {}
             }
+            cx.stop_propagation();
             return;
         }
 
@@ -481,21 +808,46 @@ impl SnipOverlayView {
             )
         };
         if !is_editing {
+            // Block unbound keys from falling through into OS IME (`NSTextInputContext::handleEvent:`).
+            if !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
+                cx.stop_propagation();
+            }
             return;
         }
+
         let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        let is_macos = cfg!(target_os = "macos");
+        let cmd_mod = if is_macos {
+            mods.platform
+        } else {
+            mods.control
+        };
+        let word_mod = if is_macos { mods.alt } else { mods.control };
+
+        if key == "escape" {
+            self.session.update(cx, |s, cx| {
+                s.cancel_text_draft();
+                cx.notify();
+            });
+            self.stop_caret_blink();
+            cx.stop_propagation();
+            return;
+        }
+
+        if has_marked {
+            return;
+        }
+
+        // VSCode-standard inline text editing: cursor navigation, Shift-selection, word/line jumps,
+        // word/line deletions, and Cmd/Ctrl+A/C/X/V clipboard actions.
+        let mut handled = true;
         match key {
-            "escape" => {
-                self.session.update(cx, |s, cx| {
-                    s.cancel_text_draft();
-                    cx.notify();
-                });
-            }
-            "enter" if !has_marked => {
-                if event.keystroke.modifiers.shift {
+            "enter" => {
+                if mods.shift {
                     self.session.update(cx, |s, cx| {
                         if let Some(ref mut td) = s.text_draft {
-                            td.content.push('\n');
+                            td.insert_str("\n");
                             cx.notify();
                         }
                     });
@@ -504,17 +856,205 @@ impl SnipOverlayView {
                         s.commit_text_draft();
                         cx.notify();
                     });
+                    self.stop_caret_blink();
+                    cx.stop_propagation();
+                    return;
                 }
             }
-            "backspace" if !has_marked => {
+            "left" => {
                 self.session.update(cx, |s, cx| {
                     if let Some(ref mut td) = s.text_draft {
-                        td.content.pop();
+                        if is_macos && mods.platform {
+                            td.move_line_start(mods.shift);
+                        } else if word_mod {
+                            td.move_word_left(mods.shift);
+                        } else {
+                            td.move_left(mods.shift);
+                        }
                         cx.notify();
                     }
                 });
             }
-            _ => {}
+            "right" => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        if is_macos && mods.platform {
+                            td.move_line_end(mods.shift);
+                        } else if word_mod {
+                            td.move_word_right(mods.shift);
+                        } else {
+                            td.move_right(mods.shift);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+            "up" => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        if is_macos && mods.platform {
+                            td.move_doc_start(mods.shift);
+                        } else {
+                            td.move_up(mods.shift);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+            "down" => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        if is_macos && mods.platform {
+                            td.move_doc_end(mods.shift);
+                        } else {
+                            td.move_down(mods.shift);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+            "home" => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        if cmd_mod {
+                            td.move_doc_start(mods.shift);
+                        } else {
+                            td.move_line_start(mods.shift);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+            "end" => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        if cmd_mod {
+                            td.move_doc_end(mods.shift);
+                        } else {
+                            td.move_line_end(mods.shift);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+            "backspace" => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        if is_macos && mods.platform {
+                            td.delete_to_line_start();
+                        } else if word_mod {
+                            td.delete_word_backward();
+                        } else {
+                            td.backspace();
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+            "delete" => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        if is_macos && mods.platform {
+                            td.delete_to_line_end();
+                        } else if word_mod {
+                            td.delete_word_forward();
+                        } else {
+                            td.delete_forward();
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+            "a" if cmd_mod => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        td.select_all();
+                        cx.notify();
+                    }
+                });
+            }
+            "c" if cmd_mod => {
+                let to_copy = self
+                    .session
+                    .read(cx)
+                    .text_draft
+                    .as_ref()
+                    .and_then(|td| td.selected_text().map(str::to_string));
+                if let Some(txt) = to_copy {
+                    let clip = Arc::clone(&cx.global::<AppServices>().platform.clipboard);
+                    let _ = clip.write_text(&txt);
+                }
+            }
+            "x" if cmd_mod => {
+                let cut = self.session.update(cx, |s, cx| {
+                    let td = s.text_draft.as_mut()?;
+                    let txt = td.selected_text().map(str::to_string)?;
+                    td.delete_selection();
+                    cx.notify();
+                    Some(txt)
+                });
+                if let Some(txt) = cut {
+                    let clip = Arc::clone(&cx.global::<AppServices>().platform.clipboard);
+                    let _ = clip.write_text(&txt);
+                }
+            }
+            "v" if cmd_mod => {
+                let clip = Arc::clone(&cx.global::<AppServices>().platform.clipboard);
+                let pasted = match clip.read_pinnable_content() {
+                    Ok(Some(pinpaste_platform::clipboard::ClipboardPayload::PlainText(txt))) => {
+                        Some(txt)
+                    }
+                    Ok(Some(pinpaste_platform::clipboard::ClipboardPayload::Color {
+                        source_text,
+                        ..
+                    })) => Some(source_text),
+                    Ok(Some(pinpaste_platform::clipboard::ClipboardPayload::Html {
+                        plain_fallback: Some(txt),
+                        ..
+                    })) => Some(txt),
+                    _ => None,
+                };
+                if let Some(txt) = pasted {
+                    self.session.update(cx, |s, cx| {
+                        if let Some(ref mut td) = s.text_draft {
+                            td.insert_str(&txt);
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+            "k" if is_macos && mods.control => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        td.delete_to_line_end();
+                        cx.notify();
+                    }
+                });
+            }
+            "a" if is_macos && mods.control => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        td.move_line_start(mods.shift);
+                        cx.notify();
+                    }
+                });
+            }
+            "e" if is_macos && mods.control => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        td.move_line_end(mods.shift);
+                        cx.notify();
+                    }
+                });
+            }
+            _ => {
+                handled = false;
+            }
+        }
+
+        if handled {
+            self.reset_caret_blink(cx);
+            cx.stop_propagation();
         }
     }
 
@@ -554,6 +1094,7 @@ impl SnipOverlayView {
             self.apply_scrubber_value(id, val, true, cx);
         }
         self.scrubber.cancel_all();
+        self.color_picker.close();
         self.session.update(cx, |s, cx| {
             if s.selection.is_some() {
                 s.phase = SnipPhase::Editing;
@@ -586,7 +1127,9 @@ impl Focusable for SnipOverlayView {
 
 impl EntityInputHandler for SnipOverlayView {
     fn accepts_text_input(&self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.session.read(cx).is_editing_text() && !self.scrubber.is_typing()
+        self.session.read(cx).is_editing_text()
+            && !self.scrubber.is_typing()
+            && !self.color_picker.is_hex_typing()
     }
 
     fn text_for_range(
@@ -598,10 +1141,7 @@ impl EntityInputHandler for SnipOverlayView {
     ) -> Option<String> {
         let s = self.session.read(cx);
         let td = s.text_draft.as_ref()?;
-        let mut full = td.content.clone();
-        if let Some(ref m) = td.marked_text {
-            full.push_str(m);
-        }
+        let (full, _, _, _) = td.display_snapshot();
         let utf16: Vec<u16> = full.encode_utf16().collect();
         let start = range.start.min(utf16.len());
         let end = range.end.min(utf16.len());
@@ -617,14 +1157,22 @@ impl EntityInputHandler for SnipOverlayView {
     ) -> Option<UTF16Selection> {
         let s = self.session.read(cx);
         let td = s.text_draft.as_ref()?;
-        let mut len = td.content.encode_utf16().count();
-        if let Some(ref m) = td.marked_text {
-            len += m.encode_utf16().count();
+        let (full, caret_byte, _, sel_range) = td.display_snapshot();
+        if let Some((sb, eb)) = sel_range {
+            let su = TextDraft::utf8_to_utf16(&full, sb);
+            let eu = TextDraft::utf8_to_utf16(&full, eb);
+            let reversed = td.normalized_cursor() < td.selection_anchor.unwrap_or(0);
+            Some(UTF16Selection {
+                range: su..eu,
+                reversed,
+            })
+        } else {
+            let cu = TextDraft::utf8_to_utf16(&full, caret_byte);
+            Some(UTF16Selection {
+                range: cu..cu,
+                reversed: false,
+            })
         }
-        Some(UTF16Selection {
-            range: len..len,
-            reversed: false,
-        })
     }
 
     fn marked_text_range(
@@ -634,65 +1182,64 @@ impl EntityInputHandler for SnipOverlayView {
     ) -> Option<Range<usize>> {
         let s = self.session.read(cx);
         let td = s.text_draft.as_ref()?;
-        let marked = td.marked_text.as_ref()?;
-        let start = td.content.encode_utf16().count();
-        let end = start + marked.encode_utf16().count();
-        Some(start..end)
+        let (full, _, marked_range, _) = td.display_snapshot();
+        let (ms, me) = marked_range?;
+        let su = TextDraft::utf8_to_utf16(&full, ms);
+        let eu = TextDraft::utf8_to_utf16(&full, me);
+        Some(su..eu)
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| {
-            if let Some(ref mut td) = s.text_draft
-                && let Some(m) = td.marked_text.take()
-            {
-                td.content.push_str(&m);
+            if let Some(ref mut td) = s.text_draft {
+                td.commit_marked();
                 cx.notify();
             }
         });
+        self.reset_caret_blink(cx);
     }
 
     fn replace_text_in_range(
         &mut self,
-        _range: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         text: &str,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.scrubber.is_typing() {
+        if self.scrubber.is_typing() || self.color_picker.is_hex_typing() {
             return;
         }
         let text = text.to_string();
+        let r_tuple = range.map(|r| (r.start, r.end));
         self.session.update(cx, |s, cx| {
             if let Some(ref mut td) = s.text_draft {
-                td.marked_text = None;
-                td.content.push_str(&text);
+                td.replace_utf16_range(r_tuple, &text);
                 cx.notify();
             }
         });
+        self.reset_caret_blink(cx);
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _range: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         new_text: &str,
         _new_selected_range: Option<Range<usize>>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.scrubber.is_typing() {
+        if self.scrubber.is_typing() || self.color_picker.is_hex_typing() {
             return;
         }
-        let marked = if new_text.is_empty() {
-            None
-        } else {
-            Some(new_text.to_string())
-        };
+        let r_tuple = range.map(|r| (r.start, r.end));
+        let marked = new_text.to_string();
         self.session.update(cx, |s, cx| {
             if let Some(ref mut td) = s.text_draft {
-                td.marked_text = marked;
+                td.replace_and_mark_utf16_range(r_tuple, &marked);
                 cx.notify();
             }
         });
+        self.reset_caret_blink(cx);
     }
 
     fn bounds_for_range(
@@ -705,15 +1252,25 @@ impl EntityInputHandler for SnipOverlayView {
         let s = self.session.read(cx);
         let sel = s.selection?;
         let td = s.text_draft.as_ref()?;
-        let x = sel.x - self.monitor.logical_bounds.x + td.origin.x;
-        let y = sel.y - self.monitor.logical_bounds.y + td.origin.y;
-        let h = (s.current_style.font_size + 10.0).max(24.0);
+        let (full, caret_byte, _, _) = td.display_snapshot();
+        let (line_idx, col_byte) = TextDraft::line_col_in_text(&full, caret_byte);
+        let line_str = full.split('\n').nth(line_idx).unwrap_or("");
+        let prefix = line_str.get(..col_byte.min(line_str.len())).unwrap_or("");
+        let fs = s.current_style.font_size.max(10.0);
+        let line_h = fs * 1.35;
+        let caret_dx = if prefix.is_empty() {
+            0.0
+        } else {
+            estimate_text_line_width(prefix, fs, td.bold)
+        };
+        let x = sel.x - self.monitor.logical_bounds.x + td.origin.x + caret_dx;
+        let y = sel.y - self.monitor.logical_bounds.y + td.origin.y + line_idx as f32 * line_h;
         Some(Bounds::new(
             point(
                 element_bounds.origin.x + px(x),
                 element_bounds.origin.y + px(y),
             ),
-            size(px(120.0), px(h)),
+            size(px(80.0), px(line_h.max(24.0))),
         ))
     }
 
@@ -725,7 +1282,8 @@ impl EntityInputHandler for SnipOverlayView {
     ) -> Option<usize> {
         let s = self.session.read(cx);
         let td = s.text_draft.as_ref()?;
-        Some(td.content.encode_utf16().count())
+        let (full, caret_byte, _, _) = td.display_snapshot();
+        Some(TextDraft::utf8_to_utf16(&full, caret_byte))
     }
 }
 
@@ -781,11 +1339,22 @@ impl Render for SnipOverlayView {
 
         let mon_bounds = self.monitor.logical_bounds;
         let local_rect = active_rect.and_then(|r| r.intersect(mon_bounds));
-        let key_ctx = if is_editing_text || self.scrubber.is_typing() {
-            CTX_SNIP_TEXT_INPUT
-        } else {
-            CTX_SNIP_OVERLAY
-        };
+        let desired_ime =
+            is_editing_text && !self.scrubber.is_typing() && !self.color_picker.is_hex_typing();
+        self.sync_ime_state(desired_ime, window, cx);
+        if is_editing_text && !self.was_editing_text {
+            self.was_editing_text = true;
+            self.reset_caret_blink(cx);
+        } else if !is_editing_text && self.was_editing_text {
+            self.was_editing_text = false;
+            self.stop_caret_blink();
+        }
+        let key_ctx =
+            if is_editing_text || self.scrubber.is_typing() || self.color_picker.is_hex_typing() {
+                CTX_SNIP_TEXT_INPUT
+            } else {
+                CTX_SNIP_OVERLAY
+            };
 
         let mut root = div()
             .key_context(key_ctx)
@@ -1003,6 +1572,7 @@ impl Render for SnipOverlayView {
                 text_draft.as_ref(),
                 current_style,
                 is_rotating,
+                self.caret_visible,
                 &mut self.text_fx_cache,
                 window,
             ) {
@@ -1141,8 +1711,8 @@ impl Render for SnipOverlayView {
             root = root.child(div().absolute().inset_0().bg(mask_color));
         }
 
-        // Register native OS IME input handler while inline Text annotation is being edited.
-        if is_editing_text {
+        // Register native OS IME input handler ONLY while actively editing inline Text (never during scrubbers/hex).
+        if desired_ime {
             let focus_handle = self.focus_handle.clone();
             let view_entity = cx.entity();
             root = root.child(
@@ -1191,8 +1761,10 @@ impl Render for SnipOverlayView {
                 sel,
                 &self.session,
                 &self.scrubber,
+                &mut self.color_picker,
                 self.color_target,
                 palette,
+                window,
                 cx,
             )
         {

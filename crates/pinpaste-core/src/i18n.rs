@@ -155,6 +155,8 @@ pub struct ToolbarStrings {
     pub color_stroke: String,
     pub color_fill: String,
     pub color_outline: String,
+    pub color_picker: String,
+    pub recent_colors: String,
     pub outline_width: String,
     pub rotation_angle: String,
     pub stroke_width: String,

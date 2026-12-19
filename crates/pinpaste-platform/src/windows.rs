@@ -102,6 +102,7 @@ pub fn configure_snip_overlay(
             SetForegroundWindow(hwnd);
         }
     }
+    let _ = set_ime_enabled(handle, false);
     Ok(())
 }
 
@@ -125,6 +126,7 @@ pub fn configure_pin_window(handle: RawWindowHandle, bounds: LogicalRect) -> Pla
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+    let _ = set_ime_enabled(handle, false);
     Ok(())
 }
 
@@ -152,6 +154,7 @@ pub fn configure_toast_window(handle: RawWindowHandle, bounds: LogicalRect) -> P
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+    let _ = set_ime_enabled(handle, false);
     Ok(())
 }
 
@@ -275,6 +278,18 @@ pub fn set_excluded_from_capture(handle: RawWindowHandle, excluded: bool) -> Pla
                 WDA_NONE
             },
         );
+    }
+    Ok(())
+}
+
+pub fn set_ime_enabled(handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+    use windows_sys::Win32::UI::Input::Ime::{IACE_DEFAULT, ImmAssociateContextEx};
+
+    let hwnd = hwnd_from_handle(handle)?;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread; flags 0 disables IME, IACE_DEFAULT restores it.
+    unsafe {
+        let flags = if enabled { IACE_DEFAULT } else { 0 };
+        let _ = ImmAssociateContextEx(hwnd, std::ptr::null_mut(), flags);
     }
     Ok(())
 }

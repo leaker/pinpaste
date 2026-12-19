@@ -66,3 +66,7 @@ pub fn set_window_opacity(_handle: RawWindowHandle, _opacity: f32) -> PlatformRe
 pub fn set_excluded_from_capture(_handle: RawWindowHandle, _excluded: bool) -> PlatformResult<()> {
     Ok(())
 }
+
+pub fn set_ime_enabled(_handle: RawWindowHandle, _enabled: bool) -> PlatformResult<()> {
+    Ok(())
+}

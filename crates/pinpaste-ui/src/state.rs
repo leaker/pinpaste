@@ -8,7 +8,7 @@ use gpui::{
     WindowHandle,
 };
 use pinpaste_core::annotation::{AnnotationLayer, AnnotationStyle};
-use pinpaste_core::color::ColorFormat;
+use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{
     AppConfig, AppPaths, OutputImageFormat, format_output_filename_with_offset, unique_output_path,
 };
@@ -176,6 +176,28 @@ impl ConfigStore {
         }
         if self.config.snip.tool_styles != styles {
             self.config.snip.tool_styles = styles;
+            self.save();
+        }
+    }
+
+    pub fn save_tool_styles_and_colors(
+        &mut self,
+        styles: BTreeMap<String, AnnotationStyle>,
+        custom_colors: BTreeMap<String, Vec<Rgba8>>,
+    ) {
+        if !self.config.snip.remember_last_tool {
+            return;
+        }
+        let mut dirty = false;
+        if self.config.snip.tool_styles != styles {
+            self.config.snip.tool_styles = styles;
+            dirty = true;
+        }
+        if self.config.snip.tool_custom_colors != custom_colors {
+            self.config.snip.tool_custom_colors = custom_colors;
+            dirty = true;
+        }
+        if dirty {
             self.save();
         }
     }
@@ -399,9 +421,13 @@ impl SnipCoordinator {
             })
             .unwrap_or(monitors_and_frames[0].0.id);
 
-        let (remember_style, saved_tool_styles) = {
+        let (remember_style, saved_tool_styles, saved_custom_colors) = {
             let snip_cfg = &cx.global::<AppStore>().config.read(cx).config.snip;
-            (snip_cfg.remember_last_tool, snip_cfg.tool_styles.clone())
+            (
+                snip_cfg.remember_last_tool,
+                snip_cfg.tool_styles.clone(),
+                snip_cfg.tool_custom_colors.clone(),
+            )
         };
 
         let session = cx.new(|_| {
@@ -410,7 +436,13 @@ impl SnipCoordinator {
             } else {
                 BTreeMap::new()
             };
-            let mut s = SnipSession::new_with_tool_styles(session_id, displays, windows, styles);
+            let custom = if remember_style {
+                saved_custom_colors
+            } else {
+                BTreeMap::new()
+            };
+            let mut s = SnipSession::new_with_tool_styles(session_id, displays, windows, styles)
+                .with_tool_custom_colors(custom);
             if let Some(cursor) = initial_cursor {
                 s.update_hover(cursor);
             }
@@ -490,12 +522,16 @@ impl SnipCoordinator {
         .detach();
     }
 
-    /// Persist the active snip session's per-tool annotation styles atomically into `config.toml`.
+    /// Persist the active snip session's per-tool annotation styles and remembered custom color
+    /// palettes atomically into `config.toml`.
     pub fn persist_tool_styles(session: &Entity<SnipSession>, cx: &mut App) {
-        let exported = session.read(cx).export_tool_styles();
+        let (exported, custom) = {
+            let g = session.read(cx);
+            (g.export_tool_styles(), g.tool_custom_colors.clone())
+        };
         let config_entity = cx.global::<AppStore>().config.clone();
         config_entity.update(cx, |store, _| {
-            store.save_tool_styles(exported);
+            store.save_tool_styles_and_colors(exported, custom);
         });
     }
 
@@ -510,13 +546,18 @@ impl SnipCoordinator {
         let saved = if remember {
             entity.read(cx).active_session.as_ref().map(|s| {
                 let g = s.read(cx);
-                (g.current_style, g.text_bold, g.export_tool_styles())
+                (
+                    g.current_style,
+                    g.text_bold,
+                    g.export_tool_styles(),
+                    g.tool_custom_colors.clone(),
+                )
             })
         } else {
             None
         };
         let windows: Vec<AnyWindowHandle> = entity.update(cx, |this, cx| {
-            if let Some((style, bold, _)) = saved.as_ref() {
+            if let Some((style, bold, _, _)) = saved.as_ref() {
                 this.remembered_style = *style;
                 this.remembered_text_bold = *bold;
             }
@@ -529,10 +570,10 @@ impl SnipCoordinator {
                 .map(Into::into)
                 .collect()
         });
-        if let Some((_, _, tool_styles)) = saved {
+        if let Some((_, _, tool_styles, custom_colors)) = saved {
             let config_entity = cx.global::<AppStore>().config.clone();
             config_entity.update(cx, |store, _| {
-                store.save_tool_styles(tool_styles);
+                store.save_tool_styles_and_colors(tool_styles, custom_colors);
             });
         }
         gpui_compat::close_windows_deferred(windows, cx);

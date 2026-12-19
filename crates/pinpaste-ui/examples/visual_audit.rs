@@ -27,6 +27,8 @@ use pinpaste_ui::actions::{
 };
 use pinpaste_ui::gpui_compat;
 use pinpaste_ui::settings::settings_window::SettingsTab;
+use pinpaste_ui::snip::SnipOverlayView;
+use pinpaste_ui::snip::toolbar::ColorTarget;
 use pinpaste_ui::state::{AppServices, AppStore, ConfigStore, PinManager, SnipCoordinator};
 use pinpaste_ui::toast::{ToastKind, ToastManager, ToastMessage};
 
@@ -468,7 +470,7 @@ async fn capture_all(
             s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Text);
             s.begin_drag(LogicalPoint::new(410.0, 520.0));
             if let Some(ref mut td) = s.text_draft {
-                td.content = "默认红描边 1111".into();
+                td.set_content("默认红描边 1111".into());
             }
             cx.notify();
         });
@@ -479,6 +481,100 @@ async fn capture_all(
         LogicalRect::new(310.0, 500.0, 790.0, 260.0),
         &out_dir.join("10c_snip_text_stylebar_dark.png"),
     )?;
+
+    // 2d-1b. Text Fill auto-enable + VSCode mid-text cursor & selection highlight + Blue swatch double-ring
+    let _ = cx.update_window(ov0.into(), |view, _, cx| {
+        let v = view.downcast::<SnipOverlayView>().unwrap();
+        v.update(cx, |ov, cx| {
+            ov.apply_toolbar_color(
+                AnnotationTool::Text,
+                ColorTarget::Fill,
+                Rgba8::rgb(59, 130, 246),
+                cx,
+            );
+        });
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            assert_eq!(
+                s.current_style.text_bg,
+                TextBackground::Filled,
+                "Picking a Fill color on Text must auto-enable TextBackground::Filled"
+            );
+            assert_eq!(s.current_style.fill_color, Rgba8::rgb(59, 130, 246));
+            if let Some(ref mut td) = s.text_draft {
+                // Move cursor mid-text ("默认红描边| 1111") and Shift-select "描边"
+                td.move_word_left(false);
+                td.move_left(false);
+                td.move_left(true);
+                td.move_left(true);
+                assert_eq!(td.selected_text(), Some("描边"));
+            }
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(310.0, 500.0, 790.0, 260.0),
+        &out_dir.join("10k_snip_text_fill_and_selection_caret.png"),
+    )?;
+
+    // 2d-1c. Interactive HSV Color Picker popover with per-tool remembered custom swatches
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            for c in [
+                Rgba8::rgb(16, 185, 129),
+                Rgba8::rgb(244, 63, 94),
+                Rgba8::rgb(14, 165, 233),
+                Rgba8::rgb(245, 158, 11),
+            ] {
+                s.record_custom_color(AnnotationTool::Text, c);
+            }
+            cx.notify();
+        });
+    });
+    let _ = cx.update_window(ov0.into(), |view, _, cx| {
+        let v = view.downcast::<SnipOverlayView>().unwrap();
+        v.update(cx, |ov, cx| {
+            ov.open_color_picker_for_target(ColorTarget::Outline, cx);
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(310.0, 440.0, 790.0, 460.0),
+        &out_dir.join("10l_snip_color_picker_popover.png"),
+    )?;
+    let _ = cx.update_window(ov0.into(), |view, _, cx| {
+        let v = view.downcast::<SnipOverlayView>().unwrap();
+        v.update(cx, |ov, cx| {
+            ov.apply_toolbar_color(
+                AnnotationTool::Text,
+                ColorTarget::Stroke,
+                Rgba8::rgb(255, 255, 255),
+                cx,
+            );
+            ov.open_color_picker_for_target(ColorTarget::Stroke, cx);
+        });
+    });
+    // Close popover cleanly before continuing
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolText), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+            s.begin_drag(LogicalPoint::new(410.0, 520.0));
+            if let Some(ref mut td) = s.text_draft {
+                td.set_content("默认红描边 1111".into());
+            }
+            cx.notify();
+        });
+    });
 
     // 2d-2. Live WYSIWYG effect switching while typing (Glow + 3D + Plain None with ZERO border box)
     cx.update(|cx| {
@@ -493,7 +589,7 @@ async fn capture_all(
             s.current_style = glow_st;
             s.begin_drag(LogicalPoint::new(410.0, 558.0));
             if let Some(ref mut td) = s.text_draft {
-                td.content = "实时切换外发光 Glow".into();
+                td.set_content("实时切换外发光 Glow".into());
             }
             let mut emboss_st = AnnotationStyle::default_for_tool(AnnotationTool::Text);
             emboss_st.text_effect = TextEffect::Emboss3d;
@@ -942,6 +1038,171 @@ async fn capture_all(
         let fx_path = out_dir.join("17c_offscreen_text_effects_and_outlines.png");
         std::fs::write(&fx_path, fx_png).map_err(|e| format!("write text fx: {e}"))?;
         println!("CAPTURED: {}", fx_path.display());
+
+        // 17d. Offscreen verification of live TextDraft bitmap: auto-enabled Fill pill + mid-text
+        // selection highlight + exact shaped CaretLayout + IME marked underline + HSV spectrum!
+        let (dst_w, dst_h) = (620u32, 260u32);
+        let mut dst_buf = [27u8, 24, 24, 255].repeat((dst_w * dst_h) as usize);
+        let blend_over = |dst: &mut [u8], ox: i32, oy: i32, src: &BgraFrame| {
+            for sy in 0..src.height as i32 {
+                let dy = oy + sy;
+                if dy < 0 || dy >= dst_h as i32 {
+                    continue;
+                }
+                for sx in 0..src.width as i32 {
+                    let dx = ox + sx;
+                    if dx < 0 || dx >= dst_w as i32 {
+                        continue;
+                    }
+                    let si = ((sy as u32 * src.width + sx as u32) * 4) as usize;
+                    let di = ((dy as u32 * dst_w + dx as u32) * 4) as usize;
+                    let sa = src.pixels[si + 3] as f32 / 255.0;
+                    if sa <= 0.001 {
+                        continue;
+                    }
+                    let inv = 1.0 - sa;
+                    for ch in 0..3 {
+                        dst[di + ch] = (src.pixels[si + ch] as f32 * sa + dst[di + ch] as f32 * inv)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                    dst[di + 3] = 255;
+                }
+            }
+        };
+        let draw_caret = |dst: &mut [u8], x: f32, top: f32, height: f32| {
+            let cx_i = x.round() as i32;
+            let y0 = top.round() as i32;
+            let y1 = (top + height).round() as i32;
+            for y in y0.max(0)..y1.min(dst_h as i32) {
+                for dx in -1..=2 {
+                    let px = cx_i + dx;
+                    if px < 0 || px >= dst_w as i32 {
+                        continue;
+                    }
+                    let di = ((y as u32 * dst_w + px as u32) * 4) as usize;
+                    if dx == 0 || dx == 1 {
+                        dst[di] = 255;
+                        dst[di + 1] = 255;
+                        dst[di + 2] = 255;
+                    } else {
+                        dst[di] = 14;
+                        dst[di + 1] = 12;
+                        dst[di + 2] = 12;
+                    }
+                    dst[di + 3] = 255;
+                }
+            }
+        };
+
+        // Draft 1: Default White + Red outline + auto-enabled Blue Fill pill + mid-text selection + caret
+        let mut fill_style = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+        fill_style.fill_color = Rgba8::rgb(59, 130, 246);
+        fill_style.text_bg = TextBackground::Filled;
+        fill_style.font_size = 24.0;
+        let fill_text = "默认红描边 1111";
+        let sel_start = "默认红".len();
+        let sel_end = "默认红描边".len();
+        let fill_item = AnnotationItem::new(
+            fill_style,
+            AnnotationGeometry::Text {
+                origin: Vec2::new(28.0, 26.0),
+                content: fill_text.into(),
+                max_width: None,
+                bold: true,
+            },
+        );
+        if let Some((rect, bmp, caret)) = OffscreenCompositor::render_text_draft_bitmap(
+            &fill_item,
+            1.0,
+            sel_start,
+            None,
+            Some((sel_start, sel_end)),
+        ) {
+            blend_over(
+                &mut dst_buf,
+                rect.x.round() as i32,
+                rect.y.round() as i32,
+                &bmp,
+            );
+            draw_caret(&mut dst_buf, caret.x, caret.top, caret.height);
+        }
+
+        // Draft 2: Multiline with IME preedit underline + caret at end of marked range
+        let ime_style = AnnotationStyle {
+            font_size: 22.0,
+            ..AnnotationStyle::default_for_tool(AnnotationTool::Text)
+        };
+        let ime_text = "第一行 Hello\n第二行 pin世界";
+        let mk_start = "第一行 Hello\n第二行 ".len();
+        let mk_end = mk_start + "pin".len();
+        let ime_item = AnnotationItem::new(
+            ime_style,
+            AnnotationGeometry::Text {
+                origin: Vec2::new(28.0, 108.0),
+                content: ime_text.into(),
+                max_width: None,
+                bold: true,
+            },
+        );
+        if let Some((rect, bmp, caret)) = OffscreenCompositor::render_text_draft_bitmap(
+            &ime_item,
+            1.0,
+            mk_end,
+            Some((mk_start, mk_end)),
+            None,
+        ) {
+            blend_over(
+                &mut dst_buf,
+                rect.x.round() as i32,
+                rect.y.round() as i32,
+                &bmp,
+            );
+            draw_caret(&mut dst_buf, caret.x, caret.top, caret.height);
+        }
+
+        // Right side: HSV 2D SV square (hue = 217 deg Blue) + 1D Rainbow Hue bar verification
+        let sv_ox = 390;
+        let sv_oy = 28;
+        let sv_w = 196;
+        let sv_h = 128;
+        for y in 0..sv_h {
+            let v = 1.0 - (y as f32 / (sv_h - 1) as f32);
+            for x in 0..sv_w {
+                let s = x as f32 / (sv_w - 1) as f32;
+                let c = Rgba8::from_hsv(217.0, s, v);
+                let di = (((sv_oy + y) as u32 * dst_w + (sv_ox + x) as u32) * 4) as usize;
+                dst_buf[di] = c.b;
+                dst_buf[di + 1] = c.g;
+                dst_buf[di + 2] = c.r;
+                dst_buf[di + 3] = 255;
+            }
+        }
+        let hue_oy = 172;
+        let hue_h = 16;
+        for y in 0..hue_h {
+            for x in 0..sv_w {
+                let h = (x as f32 / (sv_w - 1) as f32) * 360.0;
+                let c = Rgba8::from_hsv(h, 1.0, 1.0);
+                let di = (((hue_oy + y) as u32 * dst_w + (sv_ox + x) as u32) * 4) as usize;
+                dst_buf[di] = c.b;
+                dst_buf[di + 1] = c.g;
+                dst_buf[di + 2] = c.r;
+                dst_buf[di + 3] = 255;
+            }
+        }
+
+        let draft_canvas = BgraFrame {
+            width: dst_w,
+            height: dst_h,
+            stride: dst_w * 4,
+            pixels: Arc::from(dst_buf),
+        };
+        let draft_png = encode_frame(&draft_canvas, OutputImageFormat::Png, 95)
+            .map_err(|e| format!("draft fx encode: {e}"))?;
+        let draft_path = out_dir.join("17d_offscreen_text_draft_fill_selection_caret.png");
+        std::fs::write(&draft_path, draft_png).map_err(|e| format!("write draft fx: {e}"))?;
+        println!("CAPTURED: {}", draft_path.display());
     }
 
     // 2g. Spotlight tool + live spotlight cutout dimming everything outside the highlight rect!

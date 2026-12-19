@@ -82,6 +82,62 @@ impl Rgba8 {
         }
     }
 
+    /// Convert opaque RGB into `(hue_deg [0..360), saturation [0..1], value [0..1])`.
+    pub fn to_hsv(&self) -> (f32, f32, f32) {
+        let r = self.r as f32 / 255.0;
+        let g = self.g as f32 / 255.0;
+        let b = self.b as f32 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let d = max - min;
+        let v = max;
+        let s = if max > 1e-6 { d / max } else { 0.0 };
+        let h = if d <= 1e-6 {
+            0.0
+        } else {
+            let mut raw = if (max - r).abs() <= 1e-6 {
+                ((g - b) / d) % 6.0
+            } else if (max - g).abs() <= 1e-6 {
+                (b - r) / d + 2.0
+            } else {
+                (r - g) / d + 4.0
+            } * 60.0;
+            if raw < 0.0 {
+                raw += 360.0;
+            }
+            raw
+        };
+        (h.rem_euclid(360.0), s.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
+    }
+
+    /// Construct an opaque `Rgba8` from `(hue_deg [0..360), saturation [0..1], value [0..1])`.
+    pub fn from_hsv(hue_deg: f32, sat: f32, val: f32) -> Self {
+        let h = hue_deg.rem_euclid(360.0);
+        let s = sat.clamp(0.0, 1.0);
+        let v = val.clamp(0.0, 1.0);
+        let c = v * s;
+        let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+        let m = v - c;
+        let (r1, g1, b1) = if h < 60.0 {
+            (c, x, 0.0)
+        } else if h < 120.0 {
+            (x, c, 0.0)
+        } else if h < 180.0 {
+            (0.0, c, x)
+        } else if h < 240.0 {
+            (0.0, x, c)
+        } else if h < 300.0 {
+            (x, 0.0, c)
+        } else {
+            (c, 0.0, x)
+        };
+        Self::rgb(
+            ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        )
+    }
+
     /// Parse common clipboard color notations (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, `rgba(...)`).
     pub fn parse_str(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
@@ -177,6 +233,19 @@ mod tests {
             Rgba8::parse_str(" #1A2b3C "),
             Some(Rgba8::rgb(0x1a, 0x2b, 0x3c))
         );
+        for sample in [
+            Rgba8::rgb(239, 68, 68),
+            Rgba8::rgb(59, 130, 246),
+            Rgba8::rgb(34, 197, 94),
+            Rgba8::rgb(255, 255, 255),
+            Rgba8::rgb(0, 0, 0),
+        ] {
+            let (h, s, v) = sample.to_hsv();
+            let back = Rgba8::from_hsv(h, s, v);
+            assert!((back.r as i32 - sample.r as i32).abs() <= 1);
+            assert!((back.g as i32 - sample.g as i32).abs() <= 1);
+            assert!((back.b as i32 - sample.b as i32).abs() <= 1);
+        }
         assert_eq!(
             Rgba8::parse_str("rgba(10, 20, 30, 0.5)"),
             Some(Rgba8::new(10, 20, 30, 128))
