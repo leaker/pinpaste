@@ -1,0 +1,112 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/pinpaste",
+    "crates/pinpaste-core",
+    "crates/pinpaste-platform",
+    "crates/pinpaste-render",
+    "crates/pinpaste-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+pinpaste-core = { path = "crates/pinpaste-core" }
+pinpaste-platform = { path = "crates/pinpaste-platform" }
+pinpaste-render = { path = "crates/pinpaste-render" }
+pinpaste-ui = { path = "crates/pinpaste-ui" }
+
+# UI framework (pre-1.0: exact pin to control upgrade cadence)
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+
+# Async / concurrency
+async-channel = "2.5"
+async-trait = "0.1"
+
+# Platform & system integration
+global-hotkey = "0.11"
+tray-icon = "0.26"
+muda = "0.21"
+clipboard-rs = "0.3"
+xcap = "0.10"
+raw-window-handle = "0.6"
+single-instance = "0.3"
+
+# OS bindings
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
+    "NSEvent",
+    "NSRunningApplication",
+    "NSResponder",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+] }
+objc2-core-foundation = { version = "0.3", features = [
+    "CFArray",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+    "CFCGTypes",
+] }
+objc2-core-graphics = { version = "0.3", features = [
+    "CGDataProvider",
+    "CGDirectDisplay",
+    "CGGeometry",
+    "CGImage",
+    "CGWindow",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSGeometry",
+    "NSString",
+    "NSValue",
+] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Registry",
+    "Win32_System_Time",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Rendering & image processing
+tiny-skia = "0.12"
+resvg = "0.49"
+usvg = "0.49"
+fontdb = "0.24"
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "bmp",
+    "gif",
+] }
+
+# Serialization, config, paths, errors, logging
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+directories = "6.0"
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

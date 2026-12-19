@@ -1,0 +1,859 @@
+use std::ffi::c_void;
+use std::process::Command;
+
+use objc2::msg_send;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen, NSView, NSWindow,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
+};
+use objc2_core_foundation::{
+    CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect, CGSize,
+};
+#[allow(deprecated)]
+use objc2_core_graphics::CGWindowListCreateImage;
+use objc2_core_graphics::{
+    CGDataProvider, CGDirectDisplayID, CGDisplayBounds, CGImage, CGMainDisplayID,
+    CGRectMakeWithDictionaryRepresentation, CGWindowImageOption, CGWindowListCopyWindowInfo,
+    CGWindowListOption,
+};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSData, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString,
+};
+use pinpaste_core::geometry::{DisplayId, LogicalPoint, LogicalRect, MonitorInfo};
+use pinpaste_core::snip::{BgraFrame, DetectedElement, DetectedKind};
+use raw_window_handle::RawWindowHandle;
+
+use crate::permission::{PermissionKind, PermissionState};
+use crate::{PlatformError, PlatformResult};
+
+// Use level 26 (just above NSStatusWindowLevel = 25) for always-on-top pins so AppKit's
+// `constrainFrameRect:toScreen:` never teleports pins across stacked dual-monitor menu-bar
+// seams when nudging or dragging, while remaining far below `NS_SCREEN_SAVER_WINDOW_LEVEL` (1000).
+const NS_FLOATING_WINDOW_LEVEL: isize = 26;
+pub const NS_TOAST_WINDOW_LEVEL: isize = 27;
+const NS_NORMAL_WINDOW_LEVEL: isize = 0;
+const NS_SCREEN_SAVER_WINDOW_LEVEL: isize = 1000;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFPreferencesAnyApplication: *const c_void;
+    fn CFAbsoluteTimeGetCurrent() -> f64;
+    fn CFTimeZoneCopySystem() -> *const c_void;
+    fn CFTimeZoneGetSecondsFromGMT(tz: *const c_void, at: f64) -> f64;
+    fn CFPreferencesCopyAppValue(
+        key: *const c_void,
+        application_id: *const c_void,
+    ) -> *const c_void;
+    fn CFGetTypeID(cf: *const c_void) -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFRelease(cf: *const c_void);
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+    fn AXUIElementCreateSystemWide() -> *const c_void;
+    fn AXUIElementCopyElementAtPosition(
+        application: *const c_void,
+        x: f32,
+        y: f32,
+        element: *mut *const c_void,
+    ) -> i32;
+    fn AXUIElementGetPid(element: *const c_void, pid: *mut i32) -> i32;
+    fn AXUIElementCopyAttributeValue(
+        element: *const c_void,
+        attribute: *const c_void,
+        value: *mut *const c_void,
+    ) -> i32;
+    fn AXValueGetValue(value: *const c_void, value_type: u32, value_ptr: *mut c_void) -> bool;
+}
+
+#[link(name = "Vision", kind = "framework")]
+unsafe extern "C" {}
+
+const K_AX_VALUE_CGPOINT_TYPE: u32 = 1;
+const K_AX_VALUE_CGSIZE_TYPE: u32 = 2;
+
+/// Return local timezone offset in seconds east of UTC (e.g. `+28800` for UTC+8, `+32400` for UTC+9).
+pub fn local_utc_offset_secs() -> i64 {
+    // SAFETY: CoreFoundation system timezone functions have no Rust preconditions and are thread-safe.
+    unsafe {
+        let tz = CFTimeZoneCopySystem();
+        if tz.is_null() {
+            return 0;
+        }
+        let now = CFAbsoluteTimeGetCurrent();
+        let secs = CFTimeZoneGetSecondsFromGMT(tz, now).round() as i64;
+        CFRelease(tz);
+        secs
+    }
+}
+
+/// Detect whether macOS is currently configured for Dark Mode (`AppleInterfaceStyle == "Dark"`).
+pub fn system_prefers_dark_mode() -> bool {
+    let key = CFString::from_str("AppleInterfaceStyle");
+    // SAFETY: CoreFoundation preferences lookup is thread-safe and any returned object is released.
+    unsafe {
+        let val = CFPreferencesCopyAppValue(
+            (&*key as *const CFString).cast(),
+            kCFPreferencesAnyApplication,
+        );
+        if val.is_null() {
+            return false;
+        }
+        let is_dark = if CFGetTypeID(val) == CFStringGetTypeID() {
+            let cf_str = &*(val as *const CFString);
+            cf_str.to_string().eq_ignore_ascii_case("Dark")
+        } else {
+            false
+        };
+        CFRelease(val);
+        is_dark
+    }
+}
+
+/// Return the top macOS preferred UI language tag (e.g. `"zh-Hans-CN"`, `"en-US"`, `"ja-JP"`),
+/// which works reliably even when launched as a GUI `.app` bundle where `LANG` is unset.
+pub fn preferred_system_locale() -> Option<String> {
+    autoreleasepool(|_| {
+        let cls = AnyClass::get(c"NSLocale")?;
+        // SAFETY: `preferredLanguages` is a standard class method on Foundation's `NSLocale`.
+        unsafe {
+            let langs: Option<Retained<NSArray<NSString>>> = msg_send![cls, preferredLanguages];
+            langs?.firstObject().map(|s| s.to_string())
+        }
+    })
+}
+
+/// Set activation policy to Accessory so PinPaste runs cleanly in the menu bar without a Dock icon.
+pub fn configure_accessory_policy() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        tracing::warn!("configure_accessory_policy called off main thread");
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+}
+
+fn primary_screen_height() -> f64 {
+    CGDisplayBounds(CGMainDisplayID()).size.height
+}
+
+/// Convert a global CG top-left logical rectangle into AppKit bottom-left `NSRect`.
+fn cg_rect_to_appkit_rect(rect: LogicalRect) -> NSRect {
+    let primary_h = primary_screen_height();
+    let x = rect.x as f64;
+    let w = rect.width.max(1.0) as f64;
+    let h = rect.height.max(1.0) as f64;
+    let y = primary_h - rect.y as f64 - h;
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+/// Convert an AppKit bottom-left `NSRect` back to global CG top-left logical coordinates.
+fn appkit_rect_to_cg_rect(rect: NSRect) -> LogicalRect {
+    let primary_h = primary_screen_height();
+    let x = rect.origin.x as f32;
+    let w = rect.size.width as f32;
+    let h = rect.size.height as f32;
+    let y = (primary_h - rect.origin.y - rect.size.height) as f32;
+    LogicalRect::new(x, y, w, h)
+}
+
+/// Read the live global cursor position in top-left CoreGraphics logical desktop coordinates.
+pub fn cursor_position() -> Option<LogicalPoint> {
+    let loc = NSEvent::mouseLocation();
+    let primary_h = primary_screen_height();
+    Some(LogicalPoint::new(loc.x as f32, (primary_h - loc.y) as f32))
+}
+
+fn find_nsscreen_frame(display_id: CGDirectDisplayID) -> Option<NSRect> {
+    let mtm = MainThreadMarker::new()?;
+    let key = NSString::from_str("NSScreenNumber");
+    for screen in NSScreen::screens(mtm) {
+        let desc = screen.deviceDescription();
+        if let Some(num) = desc.objectForKey(&key)
+            && let Ok(num) = num.downcast::<NSNumber>()
+            && num.unsignedIntValue() == display_id
+        {
+            return Some(screen.frame());
+        }
+    }
+    None
+}
+
+fn ns_view_and_window(
+    handle: RawWindowHandle,
+) -> PlatformResult<(&'static NSView, Retained<NSWindow>)> {
+    match handle {
+        RawWindowHandle::AppKit(appkit) => {
+            let view_ptr = appkit.ns_view.as_ptr().cast::<NSView>();
+            // SAFETY: GPUI provides a valid NSView pointer while the window is open on the main thread.
+            let view = unsafe { &*view_ptr };
+            let window = view.window().ok_or_else(|| {
+                PlatformError::WindowHandle("AppKit NSView has no attached NSWindow".into())
+            })?;
+            Ok((view, window))
+        }
+        _ => Err(PlatformError::WindowHandle(
+            "expected AppKit RawWindowHandle on macOS".into(),
+        )),
+    }
+}
+
+pub fn configure_snip_overlay(
+    handle: RawWindowHandle,
+    monitor: &MonitorInfo,
+    make_key: bool,
+) -> PlatformResult<()> {
+    let (view, window) = ns_view_and_window(handle)?;
+    let target_frame = find_nsscreen_frame(monitor.id.0 as CGDirectDisplayID)
+        .unwrap_or_else(|| cg_rect_to_appkit_rect(monitor.logical_bounds));
+
+    // Switch to true Borderless window so AppKit never constrains below the menu bar
+    // or draws rounded chrome/hairline borders on our 1:1 frozen screen overlay.
+    window.setStyleMask(NSWindowStyleMask::Borderless);
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    window.setLevel(NS_SCREEN_SAVER_WINDOW_LEVEL);
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary,
+    );
+    window.setHasShadow(false);
+    window.setHidesOnDeactivate(false);
+    window.setAcceptsMouseMovedEvents(true);
+    window.setFrame_display(target_frame, true);
+
+    // Changing styleMask resigns first responder; explicitly restore GPUI's view so
+    // keyboard shortcuts (Esc/Enter/Cmd+C/Cmd+T/WASD) work immediately.
+    let _ = window.makeFirstResponder(Some(view));
+    if make_key {
+        window.makeKeyAndOrderFront(None);
+    } else {
+        window.orderFront(None);
+    }
+    Ok(())
+}
+
+pub fn configure_pin_window(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
+    let (view, window) = ns_view_and_window(handle)?;
+    let frame = cg_rect_to_appkit_rect(bounds);
+
+    window.setStyleMask(NSWindowStyleMask::Borderless);
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    window.setLevel(NS_FLOATING_WINDOW_LEVEL);
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary,
+    );
+    window.setHasShadow(true);
+    window.setHidesOnDeactivate(false);
+    window.setAcceptsMouseMovedEvents(true);
+    window.setFrame_display(frame, true);
+    let _ = window.makeFirstResponder(Some(view));
+    window.orderFront(None);
+    Ok(())
+}
+
+/// Configure a non-activating, click-through, always-on-top floating feedback toast HUD window
+/// (layer 27: above pins, below F1 snip overlays, never steals keyboard focus).
+pub fn configure_toast_window(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    let frame = cg_rect_to_appkit_rect(bounds);
+
+    window.setStyleMask(NSWindowStyleMask::Borderless);
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    window.setLevel(NS_TOAST_WINDOW_LEVEL);
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary,
+    );
+    window.setHasShadow(true);
+    window.setHidesOnDeactivate(false);
+    window.setIgnoresMouseEvents(true);
+    window.setFrame_display(frame, true);
+    window.orderFront(None);
+    Ok(())
+}
+
+/// Hide the reusable floating toast window off-screen (`orderOut`) without destroying GPUI's
+/// Metal swapchain or racing in-flight CVDisplayLink frame callbacks.
+pub fn hide_toast_window(handle: RawWindowHandle) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    window.orderOut(None);
+    Ok(())
+}
+
+/// Detach mouse-moved tracking and ignore mouse input BEFORE GPUI removes its `WindowId`
+/// so late AppKit `mouseExited:` / `mouseMoved:` events never hit a closed window.
+/// Intentionally avoids `orderOut:` here so AppKit does not enqueue an async `windowDidResignKey:`
+/// notification that arrives after GPUI drops the window handle.
+pub fn prepare_close(handle: RawWindowHandle) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    window.setAcceptsMouseMovedEvents(false);
+    window.setIgnoresMouseEvents(true);
+    Ok(())
+}
+
+pub fn focus_window(handle: RawWindowHandle) -> PlatformResult<()> {
+    let (view, window) = ns_view_and_window(handle)?;
+    let _ = window.makeFirstResponder(Some(view));
+    window.makeKeyAndOrderFront(None);
+    Ok(())
+}
+
+pub fn window_frame_global(handle: RawWindowHandle) -> PlatformResult<LogicalRect> {
+    let (_, window) = ns_view_and_window(handle)?;
+    Ok(appkit_rect_to_cg_rect(window.frame()))
+}
+
+pub fn set_window_frame_global(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    let frame = cg_rect_to_appkit_rect(bounds);
+    window.setFrame_display(frame, true);
+    Ok(())
+}
+
+pub fn set_always_on_top(handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    window.setLevel(if enabled {
+        NS_FLOATING_WINDOW_LEVEL
+    } else {
+        NS_NORMAL_WINDOW_LEVEL
+    });
+    Ok(())
+}
+
+pub fn set_click_through(handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    window.setIgnoresMouseEvents(enabled);
+    Ok(())
+}
+
+pub fn set_window_opacity(handle: RawWindowHandle, opacity: f32) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    window.setAlphaValue(opacity.clamp(0.1, 1.0) as f64);
+    Ok(())
+}
+
+pub fn set_excluded_from_capture(handle: RawWindowHandle, excluded: bool) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    window.setSharingType(if excluded {
+        NSWindowSharingType::None
+    } else {
+        NSWindowSharingType::ReadOnly
+    });
+    Ok(())
+}
+
+/// Zero-swizzle macOS display capture returning native BGRA8888 directly from CoreGraphics,
+/// eliminating the redundant BGRA -> RGBA -> BGRA full-frame loops that cost ~350ms on 4K displays.
+#[allow(deprecated)]
+pub fn capture_display_bgra(display_id: CGDirectDisplayID) -> PlatformResult<BgraFrame> {
+    let cg_rect = CGDisplayBounds(display_id);
+    let Some(cg_image) = CGWindowListCreateImage(
+        cg_rect,
+        CGWindowListOption::OptionAll,
+        0,
+        CGWindowImageOption::Default,
+    ) else {
+        return Err(PlatformError::Capture(format!(
+            "CGWindowListCreateImage returned null for display {display_id}"
+        )));
+    };
+
+    let width = CGImage::width(Some(&cg_image));
+    let height = CGImage::height(Some(&cg_image));
+    let bytes_per_row = CGImage::bytes_per_row(Some(&cg_image));
+    if width == 0 || height == 0 {
+        return Err(PlatformError::Capture(format!(
+            "captured empty display image ({width}x{height}) for display {display_id}"
+        )));
+    }
+
+    let data_provider = CGImage::data_provider(Some(&cg_image));
+    let cf_data = CGDataProvider::data(data_provider.as_deref())
+        .ok_or_else(|| PlatformError::Capture("CGDataProvider::data returned null".into()))?;
+    let raw = cf_data.to_vec();
+    let row_bytes = width * 4;
+
+    let pixels: Vec<u8> = if bytes_per_row == row_bytes {
+        raw
+    } else {
+        let mut packed = Vec::with_capacity(row_bytes * height);
+        for row in raw.chunks_exact(bytes_per_row).take(height) {
+            packed.extend_from_slice(&row[..row_bytes]);
+        }
+        packed
+    };
+
+    Ok(BgraFrame {
+        width: width as u32,
+        height: height as u32,
+        stride: row_bytes as u32,
+        pixels: pixels.into(),
+    })
+}
+
+/// Fast single-call macOS window inspection (< 1ms) returning normal visible windows
+/// strictly ordered front-to-back (`z_order = 0` is the frontmost window).
+pub fn list_visible_windows(exclude_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
+    let Some(cf_array) = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    ) else {
+        return Ok(Vec::new());
+    };
+
+    let count = cf_array.count();
+    let mut out = Vec::with_capacity(count as usize);
+
+    for i in 0..count {
+        // SAFETY: index is within `0..cf_array.count()`.
+        let dict_ptr = unsafe { cf_array.value_at_index(i) } as *const CFDictionary;
+        if dict_ptr.is_null() {
+            continue;
+        }
+        // SAFETY: CoreGraphics returns an array of valid CFDictionary references.
+        let dict = unsafe { &*dict_ptr };
+
+        // Only detect normal application windows (layer 0), skipping menu bar, Dock,
+        // notification banners, status items, and desktop backdrops.
+        let Some(layer) = cf_dict_i32(dict, "kCGWindowLayer") else {
+            continue;
+        };
+        if layer != 0 {
+            continue;
+        }
+
+        let Some(pid) = cf_dict_i32(dict, "kCGWindowOwnerPID") else {
+            continue;
+        };
+        if pid as u32 == exclude_pid {
+            continue;
+        }
+
+        if cf_dict_i32(dict, "kCGWindowSharingState").unwrap_or(0) == 0 {
+            continue;
+        }
+
+        if let Some(alpha) = cf_dict_f64(dict, "kCGWindowAlpha")
+            && alpha <= 0.01
+        {
+            continue;
+        }
+
+        let Some(bounds) = cf_dict_rect(dict, "kCGWindowBounds") else {
+            continue;
+        };
+        if bounds.size.width < 16.0 || bounds.size.height < 16.0 {
+            continue;
+        }
+
+        let title = cf_dict_string(dict, "kCGWindowName")
+            .filter(|s| !s.is_empty())
+            .or_else(|| cf_dict_string(dict, "kCGWindowOwnerName"))
+            .unwrap_or_default();
+
+        let center = CGPoint {
+            x: bounds.origin.x + bounds.size.width * 0.5,
+            y: bounds.origin.y + bounds.size.height * 0.5,
+        };
+        let display_id = display_id_at_cg_point(center);
+        let z_order = out.len() as i32;
+
+        out.push(DetectedElement {
+            bounds_logical: LogicalRect::new(
+                bounds.origin.x as f32,
+                bounds.origin.y as f32,
+                bounds.size.width as f32,
+                bounds.size.height as f32,
+            ),
+            display_id: DisplayId(display_id as u64),
+            z_order,
+            kind: DetectedKind::Window {
+                pid: pid as u32,
+                title,
+            },
+        });
+    }
+
+    Ok(out)
+}
+
+fn display_id_at_cg_point(point: CGPoint) -> CGDirectDisplayID {
+    let mut ids = [0u32; 4];
+    let mut count = 0u32;
+    // SAFETY: valid stack buffers for CGGetDisplaysWithPoint.
+    let err = unsafe {
+        objc2_core_graphics::CGGetDisplaysWithPoint(point, 4, ids.as_mut_ptr(), &mut count)
+    };
+    if err == objc2_core_graphics::CGError::Success && count > 0 {
+        ids[0]
+    } else {
+        CGMainDisplayID()
+    }
+}
+
+fn cf_dict_value(dict: &CFDictionary, key: &str) -> Option<*const c_void> {
+    let cf_key = CFString::from_str(key);
+    let key_ptr: *const CFString = cf_key.as_ref();
+    // SAFETY: key_ptr points to a live CFString for the duration of the lookup.
+    let val = unsafe { dict.value(key_ptr.cast()) };
+    if val.is_null() { None } else { Some(val) }
+}
+
+fn cf_dict_i32(dict: &CFDictionary, key: &str) -> Option<i32> {
+    let ptr = cf_dict_value(dict, key)? as *const CFNumber;
+    let mut value = 0i32;
+    // SAFETY: CoreGraphics window metadata stores numeric fields as CFNumber.
+    let ok = unsafe { (*ptr).value(CFNumberType::SInt32Type, (&mut value as *mut i32).cast()) };
+    ok.then_some(value)
+}
+
+fn cf_dict_f64(dict: &CFDictionary, key: &str) -> Option<f64> {
+    let ptr = cf_dict_value(dict, key)? as *const CFNumber;
+    let mut value = 0f64;
+    // SAFETY: CoreGraphics stores kCGWindowAlpha as CFNumber.
+    let ok = unsafe { (*ptr).value(CFNumberType::Float64Type, (&mut value as *mut f64).cast()) };
+    ok.then_some(value)
+}
+
+fn cf_dict_string(dict: &CFDictionary, key: &str) -> Option<String> {
+    let ptr = cf_dict_value(dict, key)? as *const CFString;
+    // SAFETY: CoreGraphics stores window name/owner fields as CFString.
+    Some(unsafe { (*ptr).to_string() })
+}
+
+fn cf_dict_rect(dict: &CFDictionary, key: &str) -> Option<CGRect> {
+    let ptr = cf_dict_value(dict, key)? as *const CFDictionary;
+    let mut rect = CGRect::default();
+    // SAFETY: kCGWindowBounds is a CFDictionary created by CGRectCreateDictionaryRepresentation.
+    let ok = unsafe { CGRectMakeWithDictionaryRepresentation(Some(&*ptr), &mut rect) };
+    ok.then_some(rect)
+}
+
+/// Query macOS WindowServer for all currently on-screen windows owned by `pid` together with
+/// their `kCGWindowLayer` (skipping the 22x22 status bar icon on layer 25).
+pub fn list_onscreen_windows_with_layer_for_pid(pid: u32) -> Vec<(LogicalRect, i32)> {
+    let Some(cf_array) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, 0)
+    else {
+        return Vec::new();
+    };
+    let mut frames = Vec::new();
+    for i in 0..cf_array.count() {
+        // SAFETY: index is within `0..cf_array.count()`.
+        let dict_ptr = unsafe { cf_array.value_at_index(i) } as *const CFDictionary;
+        if dict_ptr.is_null() {
+            continue;
+        }
+        // SAFETY: CoreGraphics returns valid CFDictionary pointers.
+        let dict = unsafe { &*dict_ptr };
+        if cf_dict_i32(dict, "kCGWindowOwnerPID") != Some(pid as i32) {
+            continue;
+        }
+        let layer = cf_dict_i32(dict, "kCGWindowLayer").unwrap_or(0);
+        if layer == 25 {
+            continue;
+        }
+        if let Some(bounds) = cf_dict_rect(dict, "kCGWindowBounds")
+            && bounds.size.width >= 32.0
+            && bounds.size.height >= 32.0
+        {
+            frames.push((
+                LogicalRect::new(
+                    bounds.origin.x as f32,
+                    bounds.origin.y as f32,
+                    bounds.size.width as f32,
+                    bounds.size.height as f32,
+                ),
+                layer,
+            ));
+        }
+    }
+    frames
+}
+
+/// Query macOS WindowServer for all currently on-screen non-toast app windows (overlays/pins/dialogs)
+/// owned by `pid`. Toast HUD windows live on `NS_TOAST_WINDOW_LEVEL` (27) and can be inspected via
+/// `list_onscreen_windows_with_layer_for_pid`.
+pub fn list_onscreen_windows_for_pid(pid: u32) -> Vec<LogicalRect> {
+    list_onscreen_windows_with_layer_for_pid(pid)
+        .into_iter()
+        .filter(|(_, layer)| *layer != NS_TOAST_WINDOW_LEVEL as i32)
+        .map(|(rect, _)| rect)
+        .collect()
+}
+
+pub fn check_permission(kind: PermissionKind) -> PermissionState {
+    let granted = match kind {
+        // SAFETY: CoreGraphics C query has no preconditions.
+        PermissionKind::ScreenRecording => unsafe { CGPreflightScreenCaptureAccess() },
+        // SAFETY: ApplicationServices C query has no preconditions.
+        PermissionKind::Accessibility => unsafe { AXIsProcessTrusted() },
+    };
+    if granted {
+        PermissionState::Granted
+    } else {
+        PermissionState::Denied
+    }
+}
+
+pub fn open_permission_settings(kind: PermissionKind) -> PlatformResult<()> {
+    let url = match kind {
+        PermissionKind::ScreenRecording => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        }
+        PermissionKind::Accessibility => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        }
+    };
+    Command::new("open")
+        .arg(url)
+        .spawn()
+        .map_err(|e| PlatformError::Permission(e.to_string()))?;
+    Ok(())
+}
+
+/// Hit-test the deepest UI control (button, text field, toolbar, card, etc.) under `pos`
+/// using macOS Accessibility (`AXUIElementCopyElementAtPosition`).
+/// Returns `None` instantly if Accessibility permission is not granted.
+pub fn hit_test_ui_element(pos: LogicalPoint, exclude_pid: u32) -> Option<DetectedElement> {
+    // SAFETY: AXIsProcessTrusted is a pure read-only permission query.
+    if !unsafe { AXIsProcessTrusted() } {
+        return None;
+    }
+
+    // SAFETY: All CF/AX retained objects are released before returning.
+    unsafe {
+        let system_wide = AXUIElementCreateSystemWide();
+        if system_wide.is_null() {
+            return None;
+        }
+
+        let mut element: *const c_void = std::ptr::null();
+        let err = AXUIElementCopyElementAtPosition(system_wide, pos.x, pos.y, &mut element);
+        CFRelease(system_wide);
+        if err != 0 || element.is_null() {
+            return None;
+        }
+
+        let mut pid: i32 = 0;
+        if AXUIElementGetPid(element, &mut pid) == 0 && pid as u32 == exclude_pid {
+            CFRelease(element);
+            return None;
+        }
+
+        let pos_key = CFString::from_str("AXPosition");
+        let size_key = CFString::from_str("AXSize");
+        let role_key = CFString::from_str("AXRole");
+
+        let mut pos_val: *const c_void = std::ptr::null();
+        let mut size_val: *const c_void = std::ptr::null();
+        let mut role_val: *const c_void = std::ptr::null();
+
+        let pos_ok = AXUIElementCopyAttributeValue(
+            element,
+            (&*pos_key as *const CFString).cast(),
+            &mut pos_val,
+        ) == 0
+            && !pos_val.is_null();
+        let size_ok = AXUIElementCopyAttributeValue(
+            element,
+            (&*size_key as *const CFString).cast(),
+            &mut size_val,
+        ) == 0
+            && !size_val.is_null();
+
+        let mut cg_pt = CGPoint::new(0.0, 0.0);
+        let mut cg_sz = CGSize::new(0.0, 0.0);
+        let valid_geom = pos_ok
+            && size_ok
+            && AXValueGetValue(
+                pos_val,
+                K_AX_VALUE_CGPOINT_TYPE,
+                (&mut cg_pt as *mut CGPoint).cast(),
+            )
+            && AXValueGetValue(
+                size_val,
+                K_AX_VALUE_CGSIZE_TYPE,
+                (&mut cg_sz as *mut CGSize).cast(),
+            );
+
+        let role = if AXUIElementCopyAttributeValue(
+            element,
+            (&*role_key as *const CFString).cast(),
+            &mut role_val,
+        ) == 0
+            && !role_val.is_null()
+        {
+            let s = (*(role_val as *const CFString)).to_string();
+            CFRelease(role_val);
+            s
+        } else {
+            "AXElement".to_string()
+        };
+
+        if !pos_val.is_null() {
+            CFRelease(pos_val);
+        }
+        if !size_val.is_null() {
+            CFRelease(size_val);
+        }
+        CFRelease(element);
+
+        if !valid_geom || cg_sz.width < 12.0 || cg_sz.height < 12.0 {
+            return None;
+        }
+
+        Some(DetectedElement {
+            bounds_logical: LogicalRect::new(
+                cg_pt.x as f32,
+                cg_pt.y as f32,
+                cg_sz.width as f32,
+                cg_sz.height as f32,
+            ),
+            display_id: DisplayId(0),
+            z_order: -1,
+            kind: DetectedKind::UiControl { role },
+        })
+    }
+}
+
+/// Offline Apple Vision OCR (`VNRecognizeTextRequest`) supporting Simplified/Traditional Chinese
+/// and English with zero external models and Neural Engine acceleration.
+pub fn recognize_text_png(png_bytes: &[u8]) -> PlatformResult<String> {
+    if png_bytes.is_empty() {
+        return Ok(String::new());
+    }
+
+    autoreleasepool(|_| {
+        let req_cls = AnyClass::get(c"VNRecognizeTextRequest").ok_or_else(|| {
+            PlatformError::Capture("Vision.framework VNRecognizeTextRequest unavailable".into())
+        })?;
+        let handler_cls = AnyClass::get(c"VNImageRequestHandler").ok_or_else(|| {
+            PlatformError::Capture("Vision.framework VNImageRequestHandler unavailable".into())
+        })?;
+
+        let data = NSData::with_bytes(png_bytes);
+        let options = NSDictionary::<NSString, AnyObject>::new();
+        let langs = NSArray::from_retained_slice(&[
+            NSString::from_str("zh-Hans"),
+            NSString::from_str("en-US"),
+        ]);
+
+        // SAFETY: All Vision Objective-C selectors match Apple SDK Vision.framework headers.
+        unsafe {
+            let req_alloc: *mut AnyObject = msg_send![req_cls, alloc];
+            let req_raw: *mut AnyObject = msg_send![req_alloc, init];
+            let req = Retained::from_raw(req_raw).ok_or_else(|| {
+                PlatformError::Capture("VNRecognizeTextRequest init returned null".into())
+            })?;
+            // VNRequestTextRecognitionLevelAccurate = 0
+            let _: () = msg_send![&req, setRecognitionLevel: 0isize];
+            let _: () = msg_send![&req, setUsesLanguageCorrection: true];
+            let _: () = msg_send![&req, setRecognitionLanguages: &*langs];
+
+            let handler_alloc: *mut AnyObject = msg_send![handler_cls, alloc];
+            let handler_raw: *mut AnyObject =
+                msg_send![handler_alloc, initWithData: &*data, options: &*options];
+            let handler = Retained::from_raw(handler_raw).ok_or_else(|| {
+                PlatformError::Capture("VNImageRequestHandler initWithData returned null".into())
+            })?;
+
+            let requests = NSArray::from_retained_slice(std::slice::from_ref(&req));
+            let mut err_ptr: *mut AnyObject = std::ptr::null_mut();
+            let ok: bool = msg_send![&handler, performRequests: &*requests, error: &mut err_ptr];
+            if !ok {
+                let err_msg = if !err_ptr.is_null() {
+                    let desc: Retained<NSString> = msg_send![err_ptr, localizedDescription];
+                    desc.to_string()
+                } else {
+                    "Vision performRequests failed".into()
+                };
+                return Err(PlatformError::Capture(err_msg));
+            }
+
+            let results: Option<Retained<NSArray<AnyObject>>> = msg_send![&req, results];
+            let Some(observations) = results else {
+                return Ok(String::new());
+            };
+
+            let mut lines = Vec::new();
+            for obs in observations.iter() {
+                let candidates: Retained<NSArray<AnyObject>> =
+                    msg_send![&*obs, topCandidates: 1usize];
+                if let Some(best) = candidates.firstObject() {
+                    let s: Retained<NSString> = msg_send![&*best, string];
+                    let text = s.to_string();
+                    if !text.trim().is_empty() {
+                        lines.push(text);
+                    }
+                }
+            }
+            Ok(lines.join("\n"))
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cg_and_appkit_rect_roundtrip_matches_stacked_displays() {
+        let rect = LogicalRect::new(960.0, 2160.0, 320.0, 240.0);
+        let appkit = cg_rect_to_appkit_rect(rect);
+        let back = appkit_rect_to_cg_rect(appkit);
+        assert!((back.x - rect.x).abs() < 1e-3);
+        assert!((back.y - rect.y).abs() < 1e-3);
+        assert!((back.width - rect.width).abs() < 1e-3);
+        assert!((back.height - rect.height).abs() < 1e-3);
+    }
+
+    #[test]
+    fn lists_visible_windows_fast_and_sorted() {
+        let start = std::time::Instant::now();
+        let windows = list_visible_windows(std::process::id()).unwrap();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed.as_millis() < 200,
+            "window inspection too slow: {elapsed:?}"
+        );
+        for (idx, win) in windows.iter().enumerate() {
+            assert_eq!(win.z_order, idx as i32);
+        }
+    }
+
+    #[test]
+    fn reads_valid_local_utc_offset() {
+        let offset = local_utc_offset_secs();
+        assert!(
+            (-43_200..=50_400).contains(&offset),
+            "unexpected timezone offset: {offset}"
+        );
+    }
+
+    #[test]
+    fn vision_ocr_handles_valid_png_without_error() {
+        // Minimal valid 16x16 white PNG: Vision runs full inference and returns empty text cleanly.
+        let png = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x91, 0x68, 0x36, 0x00, 0x00, 0x00, 0x14, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0xF8, 0x4F, 0x22, 0x60, 0x18, 0xD5, 0x30, 0xAA, 0x61, 0xF8, 0x6A, 0x00,
+            0x00, 0xAF, 0xAD, 0xFD, 0x1F, 0xBD, 0x3C, 0x47, 0xF1, 0x00, 0x00, 0x00, 0x00, 0x49,
+            0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let res = recognize_text_png(&png).expect("Vision OCR should succeed on 16x16 PNG");
+        assert!(res.is_empty());
+    }
+}

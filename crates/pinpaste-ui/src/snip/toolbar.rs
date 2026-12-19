@@ -1,0 +1,1335 @@
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Rgba, StatefulInteractiveElement, Styled, div, px, rgb, rgba,
+};
+use pinpaste_core::annotation::{
+    AnnotationTool, ArrowStyle, ShapeFillMode, StrokeAlign, StrokeDash, TextBackground,
+};
+use pinpaste_core::color::Rgba8;
+use pinpaste_core::geometry::{LogicalRect, MonitorInfo};
+use pinpaste_core::snip::SnipSession;
+
+use crate::icons::{Icon, build_tooltip};
+use crate::scrubber::{ScrubberSpec, ScrubberState, scrubber_pill};
+use crate::snip::SnipOverlayView;
+use crate::state::{AppStore, SnipCommitMode, SnipCoordinator};
+use crate::theme::ThemePalette;
+
+/// Curated 10-color pro studio palette including Charcoal Black and Pure White.
+pub const ANNOTATION_PALETTE: [Rgba8; 10] = [
+    Rgba8::rgb(239, 68, 68),   // Red
+    Rgba8::rgb(249, 115, 22),  // Orange
+    Rgba8::rgb(234, 179, 8),   // Yellow / Amber
+    Rgba8::rgb(34, 197, 94),   // Emerald
+    Rgba8::rgb(6, 182, 212),   // Cyan
+    Rgba8::rgb(59, 130, 246),  // Blue
+    Rgba8::rgb(168, 85, 247),  // Purple
+    Rgba8::rgb(236, 72, 153),  // Pink
+    Rgba8::rgb(24, 24, 27),    // Studio Charcoal Black
+    Rgba8::rgb(248, 250, 252), // Pure White
+];
+
+const TOOLTIP_DELAY: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnipScrubberId {
+    StrokeWidth,
+    FontSize,
+    Opacity,
+    CornerRadius,
+    MosaicBlock,
+    BlurSigma,
+    StepNext,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorTarget {
+    Stroke,
+    Fill,
+}
+
+pub const SPEC_STROKE_WIDTH: ScrubberSpec = ScrubberSpec::new(1.0, 48.0, 1.0, 4.0, "px");
+pub const SPEC_FONT_SIZE: ScrubberSpec = ScrubberSpec::new(10.0, 96.0, 1.0, 3.0, "px");
+pub const SPEC_OPACITY_PCT: ScrubberSpec = ScrubberSpec::new(10.0, 100.0, 5.0, 4.0, "%");
+pub const SPEC_CORNER_RADIUS: ScrubberSpec = ScrubberSpec::new(0.0, 48.0, 1.0, 4.0, "px");
+pub const SPEC_MOSAIC_BLOCK: ScrubberSpec = ScrubberSpec::new(4.0, 40.0, 1.0, 4.0, "px");
+pub const SPEC_BLUR_SIGMA: ScrubberSpec = ScrubberSpec::new(2.0, 30.0, 1.0, 4.0, "");
+pub const SPEC_STEP_NEXT: ScrubberSpec = ScrubberSpec::new(1.0, 99.0, 1.0, 6.0, "");
+
+fn color_to_rgba(c: Rgba8) -> Rgba {
+    Rgba {
+        r: f32::from(c.r) / 255.0,
+        g: f32::from(c.g) / 255.0,
+        b: f32::from(c.b) / 255.0,
+        a: f32::from(c.a) / 255.0,
+    }
+}
+
+fn color_to_u32(c: Rgba8) -> u32 {
+    ((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32)
+}
+
+/// Render the icon-driven floating annotation toolbar + pro studio style bar anchored to the selection.
+/// Supports per-tool independent styles, dual stroke/fill colors, Inside/Center/Outside borders,
+/// Hollow/Filled/Stroke+Fill, Solid/Dashed lines, Single/Double/Tapered arrows, Text pills, Spotlight,
+/// and Photoshop-style scrubbable + typeable numeric controls.
+#[allow(clippy::too_many_arguments)]
+pub fn render_snip_toolbar(
+    monitor: &MonitorInfo,
+    full_selection: LogicalRect,
+    session_entity: &Entity<SnipSession>,
+    scrubber: &ScrubberState<SnipScrubberId>,
+    color_target: ColorTarget,
+    palette: ThemePalette,
+    cx: &mut Context<SnipOverlayView>,
+) -> Option<AnyElement> {
+    // Only render on the monitor containing the bottom-right corner of the selection (no duplicates).
+    let anchor_x = (full_selection.right() - 1.0).max(full_selection.x);
+    let anchor_y = (full_selection.bottom() - 1.0).max(full_selection.y);
+    let mon = monitor.logical_bounds;
+    if anchor_x < mon.x || anchor_x > mon.right() || anchor_y < mon.y || anchor_y > mon.bottom() {
+        return None;
+    }
+
+    let tb = cx
+        .global::<AppStore>()
+        .config
+        .read(cx)
+        .strings
+        .toolbar
+        .clone();
+    let (active_tool, current_style, step_counter, can_undo, can_redo, has_selected_item) = {
+        let session = session_entity.read(cx);
+        (
+            session.active_tool,
+            session.current_style,
+            session.step_counter,
+            session.annotations.can_undo(),
+            session.annotations.can_redo(),
+            session.annotations.selected_id.is_some(),
+        )
+    };
+
+    const PRIMARY_W: f32 = 668.0;
+    let est_w = match active_tool {
+        Some(AnnotationTool::Rect) => 768.0,
+        Some(AnnotationTool::Ellipse) => 706.0,
+        Some(AnnotationTool::Text) => 686.0,
+        _ => PRIMARY_W,
+    };
+    const TOOLBAR_H: f32 = 38.0;
+    let total_h = if active_tool.is_some() {
+        TOOLBAR_H + 38.0
+    } else {
+        TOOLBAR_H
+    };
+
+    let rel_right = full_selection.right() - mon.x;
+    let rel_top = full_selection.y - mon.y;
+    let rel_bottom = full_selection.bottom() - mon.y;
+
+    let left = (rel_right - est_w).clamp(8.0, (mon.width - est_w - 8.0).max(8.0));
+    let top = if rel_bottom + 8.0 + total_h <= mon.height - 8.0 {
+        rel_bottom + 8.0
+    } else if rel_top - 8.0 - total_h >= 8.0 {
+        rel_top - 8.0 - total_h
+    } else {
+        (rel_bottom - total_h - 8.0).clamp(8.0, (mon.height - total_h - 8.0).max(8.0))
+    };
+
+    #[cfg(target_os = "macos")]
+    let (k_undo, k_redo, k_save, k_save_as, k_pin, k_copy) =
+        ("⌘Z", "⇧⌘Z", "⌘S", "⇧⌘S", "⌘T", "Enter");
+    #[cfg(not(target_os = "macos"))]
+    let (k_undo, k_redo, k_save, k_save_as, k_pin, k_copy) = (
+        "Ctrl+Z",
+        "Ctrl+Shift+Z",
+        "Ctrl+S",
+        "Ctrl+Shift+S",
+        "Ctrl+T",
+        "Enter",
+    );
+
+    let tools: [(AnnotationTool, Icon, String, &'static str); 13] = [
+        (AnnotationTool::Select, Icon::Select, tb.select.clone(), "V"),
+        (AnnotationTool::Rect, Icon::Rect, tb.rect.clone(), "1"),
+        (
+            AnnotationTool::Ellipse,
+            Icon::Ellipse,
+            tb.ellipse.clone(),
+            "2",
+        ),
+        (AnnotationTool::Arrow, Icon::Arrow, tb.arrow.clone(), "3"),
+        (
+            AnnotationTool::Polyline,
+            Icon::Polyline,
+            tb.line.clone(),
+            "4",
+        ),
+        (AnnotationTool::Brush, Icon::Brush, tb.brush.clone(), "5"),
+        (
+            AnnotationTool::Highlighter,
+            Icon::Highlighter,
+            tb.highlighter.clone(),
+            "6",
+        ),
+        (
+            AnnotationTool::Spotlight,
+            Icon::Spotlight,
+            tb.spotlight.clone(),
+            "H",
+        ),
+        (
+            AnnotationTool::StepNumber,
+            Icon::StepNumber,
+            tb.step_number.clone(),
+            "N",
+        ),
+        (AnnotationTool::Mosaic, Icon::Mosaic, tb.mosaic.clone(), "7"),
+        (
+            AnnotationTool::GaussianBlur,
+            Icon::Blur,
+            tb.blur.clone(),
+            "8",
+        ),
+        (AnnotationTool::Text, Icon::Text, tb.text.clone(), "9"),
+        (AnnotationTool::Eraser, Icon::Eraser, tb.eraser.clone(), "0"),
+    ];
+
+    let mut primary_row = div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .px_1p5()
+        .py_1()
+        .rounded_lg()
+        .border_1()
+        .border_color(palette.toolbar_border)
+        .bg(palette.toolbar_bg)
+        .shadow_md();
+
+    for (idx, (tool, icon, label, shortcut)) in tools.into_iter().enumerate() {
+        let selected = active_tool == Some(tool);
+        let fg = if selected {
+            palette.accent_text
+        } else {
+            palette.text_primary
+        };
+        primary_row = primary_row.child(
+            div()
+                .id(("snip-tool", idx))
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(if selected {
+                    palette.accent
+                } else {
+                    rgba(0x00000000)
+                })
+                .hover(move |s| {
+                    if selected {
+                        s.bg(palette.accent_hover)
+                    } else {
+                        s.bg(palette.surface_hover)
+                    }
+                })
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(label, Some(shortcut), palette))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.select_tool(tool, cx);
+                    }),
+                )
+                .child(icon.render(16.0, fg)),
+        );
+    }
+
+    // Divider
+    primary_row = primary_row.child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(palette.divider));
+
+    // Undo / Redo
+    {
+        let sess = session_entity.clone();
+        let fg = if can_undo {
+            palette.text_primary
+        } else {
+            palette.text_muted
+        };
+        primary_row = primary_row.child(
+            div()
+                .id("snip-undo")
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.surface_hover))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tb.undo.clone(), Some(k_undo), palette))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    sess.update(cx, |s, cx| {
+                        if s.annotations.undo() {
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(Icon::Undo.render(15.0, fg)),
+        );
+    }
+    {
+        let sess = session_entity.clone();
+        let fg = if can_redo {
+            palette.text_primary
+        } else {
+            palette.text_muted
+        };
+        primary_row = primary_row.child(
+            div()
+                .id("snip-redo")
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.surface_hover))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tb.redo.clone(), Some(k_redo), palette))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    sess.update(cx, |s, cx| {
+                        if s.annotations.redo() {
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(Icon::Redo.render(15.0, fg)),
+        );
+    }
+
+    // Divider
+    primary_row = primary_row.child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(palette.divider));
+
+    let ocr_fg = if palette.is_dark {
+        color_to_rgba(Rgba8::rgb(212, 212, 216))
+    } else {
+        color_to_rgba(Rgba8::rgb(63, 63, 70))
+    };
+    let cancel_fg = if palette.is_dark {
+        color_to_rgba(Rgba8::rgb(248, 113, 113))
+    } else {
+        color_to_rgba(Rgba8::rgb(220, 38, 38))
+    };
+    let white = color_to_rgba(Rgba8::rgb(255, 255, 255));
+
+    // Commit icons: OCR, Save, Save As, Pin, Cancel, Copy
+    primary_row = primary_row
+        .child(
+            div()
+                .id("snip-ocr")
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.surface_hover))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tb.ocr.clone(), Some("O"), palette))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                    let coord = cx.global::<AppStore>().snip.clone();
+                    SnipCoordinator::commit_snip(coord, SnipCommitMode::OcrToClipboard, cx);
+                })
+                .child(Icon::Ocr.render(16.0, ocr_fg)),
+        )
+        .child(
+            div()
+                .id("snip-save")
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.surface_hover))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tb.save.clone(), Some(k_save), palette))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                    let coord = cx.global::<AppStore>().snip.clone();
+                    SnipCoordinator::commit_snip(coord, SnipCommitMode::QuickSave, cx);
+                })
+                .child(Icon::Save.render(15.0, palette.text_primary)),
+        )
+        .child(
+            div()
+                .id("snip-save-as")
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.surface_hover))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tb.save_as.clone(), Some(k_save_as), palette))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                    let coord = cx.global::<AppStore>().snip.clone();
+                    SnipCoordinator::commit_snip(coord, SnipCommitMode::SaveAs, cx);
+                })
+                .child(Icon::SaveAs.render(15.0, palette.text_secondary)),
+        )
+        .child(
+            div()
+                .id("snip-pin")
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(palette.surface)
+                .hover(move |s| s.bg(palette.surface_hover))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tb.pin.clone(), Some(k_pin), palette))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                    let coord = cx.global::<AppStore>().snip.clone();
+                    SnipCoordinator::commit_snip(coord, SnipCommitMode::PinToScreen, cx);
+                })
+                .child(Icon::Pin.render(15.0, palette.text_primary)),
+        )
+        .child(
+            div()
+                .id("snip-cancel")
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.danger))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tb.cancel.clone(), Some("Esc"), palette))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                    let coord = cx.global::<AppStore>().snip.clone();
+                    SnipCoordinator::cancel_snip(coord, cx);
+                })
+                .child(Icon::Cancel.render(16.0, cancel_fg)),
+        )
+        .child(
+            div()
+                .id("snip-copy")
+                .w(px(30.0))
+                .h(px(28.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(palette.success)
+                .hover(|s| s.bg(rgb(0x15803D)))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tb.copy.clone(), Some(k_copy), palette))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                    let coord = cx.global::<AppStore>().snip.clone();
+                    SnipCoordinator::commit_snip(coord, SnipCommitMode::CopyToClipboard, cx);
+                })
+                .child(Icon::Check.render(16.0, white)),
+        );
+
+    let mut wrapper = div()
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap_1()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.finish_scrubber_if_active(cx);
+                cx.stop_propagation();
+            }),
+        )
+        .child(primary_row);
+
+    // Context-aware secondary pro style bar
+    if let Some(tool) = active_tool
+        && tool != AnnotationTool::Eraser
+    {
+        let mut style_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(palette.toolbar_border)
+            .bg(palette.toolbar_bg)
+            .shadow_md();
+
+        let uses_color = !matches!(tool, AnnotationTool::Mosaic | AnnotationTool::GaussianBlur);
+        let dual_color = tool.supports_dual_color();
+        let active_target = if dual_color {
+            color_target
+        } else {
+            ColorTarget::Stroke
+        };
+
+        // Helper for compact recessed segmented icon groups
+        let seg_box = || {
+            div()
+                .p_0p5()
+                .rounded_md()
+                .bg(palette.track_bg)
+                .border_1()
+                .border_color(palette.divider)
+                .flex()
+                .items_center()
+                .gap_0p5()
+        };
+
+        type OverlayAction = Box<dyn Fn(&mut SnipOverlayView, &mut Context<SnipOverlayView>)>;
+        let make_icon_seg_btn = |id: (&'static str, usize),
+                                 icon: Icon,
+                                 active: bool,
+                                 tip: String,
+                                 cx: &Context<SnipOverlayView>,
+                                 on_click: OverlayAction| {
+            let fg = if active {
+                palette.control_active_text
+            } else {
+                palette.text_secondary
+            };
+            div()
+                .id(id)
+                .w(px(24.0))
+                .h(px(22.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(if active {
+                    palette.control_active_border
+                } else {
+                    rgba(0x00000000)
+                })
+                .bg(if active {
+                    palette.control_active
+                } else {
+                    rgba(0x00000000)
+                })
+                .hover(move |s| {
+                    if active {
+                        s.bg(palette.control_active)
+                    } else {
+                        s.bg(palette.surface_hover)
+                    }
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .tooltip_show_delay(TOOLTIP_DELAY)
+                .tooltip(build_tooltip(tip, None, palette))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        on_click(this, cx);
+                    }),
+                )
+                .child(icon.render(13.0, fg))
+        };
+
+        let make_scrubber = |id_tag: &'static str,
+                             scrub_id: SnipScrubberId,
+                             icon: Option<Icon>,
+                             prefix_txt: Option<&'static str>,
+                             val: f32,
+                             spec: ScrubberSpec,
+                             min_w: f32,
+                             title: String,
+                             cx: &Context<SnipOverlayView>| {
+            scrubber_pill(
+                id_tag,
+                icon,
+                prefix_txt,
+                val,
+                spec,
+                scrubber.typing_buffer(scrub_id),
+                scrubber.active_drag_id() == Some(scrub_id),
+                min_w,
+                title,
+                &tb.scrubber_hint,
+                palette,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.begin_scrubber(scrub_id, event.position, val, spec, window, cx);
+                }),
+            )
+            .on_scroll(cx.listener(move |this, event, _, cx| {
+                cx.stop_propagation();
+                this.scroll_scrubber(scrub_id, val, event, spec, cx);
+            }))
+        };
+
+        // 1. Color Target Switcher (Stroke vs Fill/Bg) for Rect / Ellipse / Text
+        if dual_color {
+            let stroke_hex = color_to_u32(current_style.color);
+            let fill_hex = color_to_u32(current_style.fill_color);
+            let is_stroke = active_target == ColorTarget::Stroke;
+            let is_fill = active_target == ColorTarget::Fill;
+
+            style_row = style_row.child(
+                seg_box()
+                    .child(
+                        div()
+                            .id("snip-target-stroke")
+                            .w(px(24.0))
+                            .h(px(22.0))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if is_stroke {
+                                palette.control_active_border
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .bg(if is_stroke {
+                                palette.control_active
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .tooltip_show_delay(TOOLTIP_DELAY)
+                            .tooltip(build_tooltip(tb.color_stroke.clone(), None, palette))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_color_target(ColorTarget::Stroke, cx);
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(12.0))
+                                    .h(px(12.0))
+                                    .rounded_full()
+                                    .border_2()
+                                    .border_color(rgb(stroke_hex)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("snip-target-fill")
+                            .w(px(24.0))
+                            .h(px(22.0))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if is_fill {
+                                palette.control_active_border
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .bg(if is_fill {
+                                palette.control_active
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .tooltip_show_delay(TOOLTIP_DELAY)
+                            .tooltip(build_tooltip(tb.color_fill.clone(), None, palette))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_color_target(ColorTarget::Fill, cx);
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(12.0))
+                                    .h(px(12.0))
+                                    .rounded_full()
+                                    .bg(rgb(fill_hex))
+                                    .border_1()
+                                    .border_color(palette.panel_border),
+                            ),
+                    ),
+            );
+        }
+
+        // 2. Expanded 10-Swatch Studio Color Palette (tight grouped cluster)
+        if uses_color {
+            let active_color = match active_target {
+                ColorTarget::Stroke => current_style.color,
+                ColorTarget::Fill => current_style.fill_color,
+            };
+            let mut swatch_group = div().flex().items_center().gap_0p5();
+            for (c_idx, color) in ANNOTATION_PALETTE.into_iter().enumerate() {
+                let is_active = active_color == color;
+                let hex = color_to_u32(color);
+                let hex_label = format!("#{hex:06X}");
+                let target = active_target;
+                swatch_group = swatch_group.child(
+                    div()
+                        .id(("snip-color", c_idx))
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(rgb(hex))
+                        .border_2()
+                        .border_color(if is_active {
+                            palette.accent
+                        } else {
+                            palette.panel_border
+                        })
+                        .tooltip_show_delay(TOOLTIP_DELAY)
+                        .tooltip(build_tooltip(hex_label, None, palette))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.update_style_and_persist(cx, move |st| match target {
+                                    ColorTarget::Stroke => st.color = color,
+                                    ColorTarget::Fill => st.fill_color = color,
+                                });
+                            }),
+                        ),
+                );
+            }
+            style_row = style_row.child(swatch_group);
+        }
+
+        // 3. Curated Quick Size Presets + Photoshop Scrubbable Numeric Pill
+        let is_font_tool = matches!(tool, AnnotationTool::Text | AnnotationTool::StepNumber);
+        if tool != AnnotationTool::Spotlight {
+            if uses_color {
+                style_row =
+                    style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
+            }
+
+            if is_font_tool {
+                let font_presets: [(String, f32, f32); 4] = [
+                    (tb.stroke_thin.clone(), 14.0, 4.0),
+                    (tb.stroke_medium.clone(), 18.0, 6.5),
+                    (tb.stroke_thick.clone(), 24.0, 9.0),
+                    (tb.stroke_heavy.clone(), 32.0, 12.0),
+                ];
+                let mut dot_group = div().flex().items_center().gap_0p5();
+                for (s_idx, (label, fs, dot_px)) in font_presets.into_iter().enumerate() {
+                    let is_active = (current_style.font_size - fs).abs() <= 0.6;
+                    let tip = format!("{label} ({fs:.0}px)");
+                    dot_group = dot_group.child(
+                        div()
+                            .id(("snip-fsize", s_idx))
+                            .w(px(20.0))
+                            .h(px(24.0))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(if is_active {
+                                palette.control_active_border
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(if is_active {
+                                palette.control_active
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .hover(move |s| {
+                                if is_active {
+                                    s.bg(palette.control_active)
+                                } else {
+                                    s.bg(palette.surface_hover)
+                                }
+                            })
+                            .tooltip_show_delay(TOOLTIP_DELAY)
+                            .tooltip(build_tooltip(tip, None, palette))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.update_style_and_persist(cx, |st| st.font_size = fs);
+                                }),
+                            )
+                            .child(div().w(px(dot_px)).h(px(dot_px)).rounded_full().bg(
+                                if is_active {
+                                    palette.control_active_text
+                                } else {
+                                    palette.text_primary
+                                },
+                            )),
+                    );
+                }
+                style_row = style_row.child(dot_group).child(make_scrubber(
+                    "snip-scrub-font",
+                    SnipScrubberId::FontSize,
+                    None,
+                    None,
+                    current_style.font_size,
+                    SPEC_FONT_SIZE,
+                    48.0,
+                    tb.font_size.clone(),
+                    cx,
+                ));
+            } else {
+                let width_presets: [(String, f32, f32); 4] = if tool == AnnotationTool::Highlighter
+                {
+                    [
+                        (tb.stroke_thin.clone(), 8.0, 4.5),
+                        (tb.stroke_medium.clone(), 14.0, 7.0),
+                        (tb.stroke_thick.clone(), 20.0, 9.5),
+                        (tb.stroke_heavy.clone(), 28.0, 12.0),
+                    ]
+                } else {
+                    [
+                        (tb.stroke_thin.clone(), 2.0, 4.0),
+                        (tb.stroke_medium.clone(), 4.0, 6.5),
+                        (tb.stroke_thick.clone(), 7.0, 9.5),
+                        (tb.stroke_heavy.clone(), 12.0, 12.0),
+                    ]
+                };
+                let mut dot_group = div().flex().items_center().gap_0p5();
+                for (s_idx, (label, sw, dot_px)) in width_presets.into_iter().enumerate() {
+                    let is_active = (current_style.stroke_width - sw).abs() <= 0.6;
+                    let tip = format!("{label} ({sw:.0}px)");
+                    dot_group = dot_group.child(
+                        div()
+                            .id(("snip-stroke", s_idx))
+                            .w(px(20.0))
+                            .h(px(24.0))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(if is_active {
+                                palette.control_active_border
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(if is_active {
+                                palette.control_active
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .hover(move |s| {
+                                if is_active {
+                                    s.bg(palette.control_active)
+                                } else {
+                                    s.bg(palette.surface_hover)
+                                }
+                            })
+                            .tooltip_show_delay(TOOLTIP_DELAY)
+                            .tooltip(build_tooltip(tip, None, palette))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.update_style_and_persist(cx, |st| st.stroke_width = sw);
+                                }),
+                            )
+                            .child(div().w(px(dot_px)).h(px(dot_px)).rounded_full().bg(
+                                if is_active {
+                                    palette.control_active_text
+                                } else {
+                                    palette.text_primary
+                                },
+                            )),
+                    );
+                }
+                style_row = style_row.child(dot_group).child(make_scrubber(
+                    "snip-scrub-width",
+                    SnipScrubberId::StrokeWidth,
+                    None,
+                    None,
+                    current_style.stroke_width,
+                    SPEC_STROKE_WIDTH,
+                    46.0,
+                    tb.stroke_width.clone(),
+                    cx,
+                ));
+            }
+        }
+
+        // 4. Opacity Scrubber (all color & spotlight tools)
+        if uses_color {
+            let op_pct = (current_style.opacity * 100.0).round();
+            style_row = style_row
+                .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                .child(make_scrubber(
+                    "snip-scrub-opacity",
+                    SnipScrubberId::Opacity,
+                    None,
+                    None,
+                    op_pct,
+                    SPEC_OPACITY_PCT,
+                    50.0,
+                    tb.opacity.clone(),
+                    cx,
+                ));
+        }
+
+        // 5. Tool-Specific Pro Controls
+        match tool {
+            AnnotationTool::Rect | AnnotationTool::Ellipse => {
+                let fm = current_style.effective_fill_mode();
+                let sa = current_style.stroke_align;
+                let sd = current_style.stroke_dash;
+
+                // Fill Mode: Hollow / Filled / Stroke+Fill
+                style_row = style_row
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                    .child(
+                        seg_box()
+                            .child(make_icon_seg_btn(
+                                ("snip-fm", 0),
+                                Icon::Hollow,
+                                fm == ShapeFillMode::Hollow,
+                                tb.hollow.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.set_color_target(ColorTarget::Stroke, cx);
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.set_fill_mode(ShapeFillMode::Hollow);
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-fm", 1),
+                                Icon::Filled,
+                                fm == ShapeFillMode::Filled,
+                                tb.filled.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.set_color_target(ColorTarget::Fill, cx);
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.set_fill_mode(ShapeFillMode::Filled);
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-fm", 2),
+                                Icon::StrokeAndFill,
+                                fm == ShapeFillMode::StrokeAndFill,
+                                tb.fill_both.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.set_fill_mode(ShapeFillMode::StrokeAndFill);
+                                    });
+                                }),
+                            )),
+                    );
+
+                // Stroke Align (Inside / Center / Outside) & Dash (Solid / Dashed) when stroke visible
+                if current_style.has_stroke() {
+                    style_row = style_row
+                        .child(
+                            seg_box()
+                                .child(make_icon_seg_btn(
+                                    ("snip-sa", 0),
+                                    Icon::AlignInside,
+                                    sa == StrokeAlign::Inside,
+                                    tb.align_inside.clone(),
+                                    cx,
+                                    Box::new(|this, cx| {
+                                        this.update_style_and_persist(cx, |st| {
+                                            st.stroke_align = StrokeAlign::Inside;
+                                        });
+                                    }),
+                                ))
+                                .child(make_icon_seg_btn(
+                                    ("snip-sa", 1),
+                                    Icon::AlignCenter,
+                                    sa == StrokeAlign::Center,
+                                    tb.align_center.clone(),
+                                    cx,
+                                    Box::new(|this, cx| {
+                                        this.update_style_and_persist(cx, |st| {
+                                            st.stroke_align = StrokeAlign::Center;
+                                        });
+                                    }),
+                                ))
+                                .child(make_icon_seg_btn(
+                                    ("snip-sa", 2),
+                                    Icon::AlignOutside,
+                                    sa == StrokeAlign::Outside,
+                                    tb.align_outside.clone(),
+                                    cx,
+                                    Box::new(|this, cx| {
+                                        this.update_style_and_persist(cx, |st| {
+                                            st.stroke_align = StrokeAlign::Outside;
+                                        });
+                                    }),
+                                )),
+                        )
+                        .child(
+                            seg_box()
+                                .child(make_icon_seg_btn(
+                                    ("snip-sd", 0),
+                                    Icon::StrokeSolid,
+                                    sd == StrokeDash::Solid,
+                                    tb.line_solid.clone(),
+                                    cx,
+                                    Box::new(|this, cx| {
+                                        this.update_style_and_persist(cx, |st| {
+                                            st.stroke_dash = StrokeDash::Solid;
+                                        });
+                                    }),
+                                ))
+                                .child(make_icon_seg_btn(
+                                    ("snip-sd", 1),
+                                    Icon::StrokeDashed,
+                                    sd == StrokeDash::Dashed,
+                                    tb.line_dashed.clone(),
+                                    cx,
+                                    Box::new(|this, cx| {
+                                        this.update_style_and_persist(cx, |st| {
+                                            st.stroke_dash = StrokeDash::Dashed;
+                                        });
+                                    }),
+                                )),
+                        );
+                }
+
+                // Corner radius scrubber for Rect
+                if tool == AnnotationTool::Rect {
+                    style_row = style_row.child(make_scrubber(
+                        "snip-scrub-radius",
+                        SnipScrubberId::CornerRadius,
+                        Some(Icon::CornerRadius),
+                        None,
+                        current_style.corner_radius,
+                        SPEC_CORNER_RADIUS,
+                        56.0,
+                        tb.corner_radius.clone(),
+                        cx,
+                    ));
+                }
+            }
+
+            AnnotationTool::Arrow => {
+                let ast = current_style.arrow_style;
+                let sd = current_style.stroke_dash;
+                style_row = style_row
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                    .child(
+                        seg_box()
+                            .child(make_icon_seg_btn(
+                                ("snip-ast", 0),
+                                Icon::Arrow,
+                                ast == ArrowStyle::Single,
+                                tb.arrow_single.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.arrow_style = ArrowStyle::Single;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-ast", 1),
+                                Icon::ArrowDouble,
+                                ast == ArrowStyle::Double,
+                                tb.arrow_double.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.arrow_style = ArrowStyle::Double;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-ast", 2),
+                                Icon::ArrowTapered,
+                                ast == ArrowStyle::Tapered,
+                                tb.arrow_tapered.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.arrow_style = ArrowStyle::Tapered;
+                                    });
+                                }),
+                            )),
+                    );
+
+                if ast != ArrowStyle::Tapered {
+                    style_row = style_row.child(
+                        seg_box()
+                            .child(make_icon_seg_btn(
+                                ("snip-asd", 0),
+                                Icon::StrokeSolid,
+                                sd == StrokeDash::Solid,
+                                tb.line_solid.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.stroke_dash = StrokeDash::Solid;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-asd", 1),
+                                Icon::StrokeDashed,
+                                sd == StrokeDash::Dashed,
+                                tb.line_dashed.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.stroke_dash = StrokeDash::Dashed;
+                                    });
+                                }),
+                            )),
+                    );
+                }
+            }
+
+            AnnotationTool::Polyline => {
+                let sd = current_style.stroke_dash;
+                style_row = style_row
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                    .child(
+                        seg_box()
+                            .child(make_icon_seg_btn(
+                                ("snip-psd", 0),
+                                Icon::StrokeSolid,
+                                sd == StrokeDash::Solid,
+                                tb.line_solid.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.stroke_dash = StrokeDash::Solid;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-psd", 1),
+                                Icon::StrokeDashed,
+                                sd == StrokeDash::Dashed,
+                                tb.line_dashed.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.stroke_dash = StrokeDash::Dashed;
+                                    });
+                                }),
+                            )),
+                    );
+            }
+
+            AnnotationTool::Spotlight => {
+                style_row = style_row.child(make_scrubber(
+                    "snip-scrub-sp-radius",
+                    SnipScrubberId::CornerRadius,
+                    Some(Icon::CornerRadius),
+                    None,
+                    current_style.corner_radius,
+                    SPEC_CORNER_RADIUS,
+                    50.0,
+                    tb.corner_radius.clone(),
+                    cx,
+                ));
+            }
+
+            AnnotationTool::Text => {
+                let bold = current_style.text_bold;
+                let italic = current_style.text_italic;
+                let tbg = current_style.text_bg;
+                style_row = style_row
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                    .child(
+                        seg_box()
+                            .child(make_icon_seg_btn(
+                                ("snip-txt-bi", 0),
+                                Icon::Bold,
+                                bold,
+                                tb.bold.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.text_bold = !st.text_bold;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-txt-bi", 1),
+                                Icon::Italic,
+                                italic,
+                                tb.italic.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.text_italic = !st.text_italic;
+                                    });
+                                }),
+                            )),
+                    )
+                    .child(
+                        seg_box()
+                            .child(make_icon_seg_btn(
+                                ("snip-txt-bg", 0),
+                                Icon::TextBgNone,
+                                tbg == TextBackground::None,
+                                tb.text_bg_none.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.text_bg = TextBackground::None;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-txt-bg", 1),
+                                Icon::TextBgFilled,
+                                tbg == TextBackground::Filled,
+                                tb.text_bg_filled.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.text_bg = TextBackground::Filled;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-txt-bg", 2),
+                                Icon::TextBgBordered,
+                                tbg == TextBackground::Bordered,
+                                tb.text_bg_bordered.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.text_bg = TextBackground::Bordered;
+                                    });
+                                }),
+                            )),
+                    );
+            }
+
+            AnnotationTool::StepNumber => {
+                style_row = style_row
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                    .child(make_scrubber(
+                        "snip-scrub-step",
+                        SnipScrubberId::StepNext,
+                        None,
+                        Some("#"),
+                        step_counter as f32,
+                        SPEC_STEP_NEXT,
+                        42.0,
+                        tb.step_next.clone(),
+                        cx,
+                    ));
+            }
+
+            AnnotationTool::Mosaic => {
+                style_row = style_row
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                    .child(make_scrubber(
+                        "snip-scrub-mosaic",
+                        SnipScrubberId::MosaicBlock,
+                        Some(Icon::Mosaic),
+                        None,
+                        current_style.mosaic_block_size as f32,
+                        SPEC_MOSAIC_BLOCK,
+                        54.0,
+                        tb.mosaic_size.clone(),
+                        cx,
+                    ));
+            }
+
+            AnnotationTool::GaussianBlur => {
+                style_row = style_row
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                    .child(make_scrubber(
+                        "snip-scrub-blur",
+                        SnipScrubberId::BlurSigma,
+                        Some(Icon::Blur),
+                        None,
+                        current_style.blur_sigma,
+                        SPEC_BLUR_SIGMA,
+                        46.0,
+                        tb.blur_strength.clone(),
+                        cx,
+                    ));
+            }
+
+            AnnotationTool::Select if has_selected_item => {
+                let sess = session_entity.clone();
+                style_row = style_row
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                    .child(
+                        div()
+                            .id("snip-delete-selected")
+                            .w(px(26.0))
+                            .h(px(24.0))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(palette.danger)
+                            .hover(move |s| s.bg(palette.danger_hover))
+                            .tooltip_show_delay(TOOLTIP_DELAY)
+                            .tooltip(build_tooltip(tb.eraser.clone(), Some("Del"), palette))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                sess.update(cx, |s, cx| {
+                                    if s.delete_selected_annotation() {
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .child(Icon::Trash.render(14.0, palette.danger_text)),
+                    );
+            }
+
+            _ => {}
+        }
+
+        wrapper = wrapper.child(style_row);
+    }
+
+    Some(wrapper.into_any_element())
+}

@@ -1,0 +1,32 @@
+[package]
+name = "pinpaste-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel.workspace = true
+async-trait.workspace = true
+clipboard-rs.workspace = true
+directories.workspace = true
+global-hotkey.workspace = true
+muda.workspace = true
+pinpaste-core.workspace = true
+raw-window-handle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tray-icon.workspace = true
+xcap.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-foundation.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys.workspace = true

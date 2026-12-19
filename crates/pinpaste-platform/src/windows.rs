@@ -1,0 +1,280 @@
+use pinpaste_core::geometry::{LogicalPoint, LogicalRect, MonitorInfo};
+use raw_window_handle::RawWindowHandle;
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
+    LWA_ALPHA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+};
+
+use crate::{PlatformError, PlatformResult};
+
+pub fn local_utc_offset_secs() -> i64 {
+    let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    let state = unsafe { GetTimeZoneInformation(&mut tzi) };
+    let bias_mins = match state {
+        2 => tzi.Bias + tzi.DaylightBias,
+        1 => tzi.Bias + tzi.StandardBias,
+        _ => tzi.Bias,
+    };
+    -(bias_mins as i64) * 60
+}
+
+pub fn system_prefers_dark_mode() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+
+    let subkey: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value: Vec<u16> = "AppsUseLightTheme"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut light_theme: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: valid null-terminated UTF-16 keys and stack u32 output buffer.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut light_theme as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    if status == 0 { light_theme == 0 } else { true }
+}
+
+pub fn cursor_position() -> Option<LogicalPoint> {
+    let mut pt = POINT { x: 0, y: 0 };
+    // SAFETY: valid stack POINT passed to Win32 GetCursorPos.
+    if unsafe { GetCursorPos(&mut pt) } != 0 {
+        Some(LogicalPoint::new(pt.x as f32, pt.y as f32))
+    } else {
+        None
+    }
+}
+
+fn hwnd_from_handle(handle: RawWindowHandle) -> PlatformResult<HWND> {
+    match handle {
+        RawWindowHandle::Win32(win32) => Ok(win32.hwnd.get() as HWND),
+        _ => Err(PlatformError::WindowHandle(
+            "expected Win32 RawWindowHandle on Windows".into(),
+        )),
+    }
+}
+
+pub fn configure_snip_overlay(
+    handle: RawWindowHandle,
+    monitor: &MonitorInfo,
+    make_key: bool,
+) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    let flags = if make_key {
+        SWP_SHOWWINDOW
+    } else {
+        SWP_NOACTIVATE | SWP_SHOWWINDOW
+    };
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            ex | (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) as isize,
+        );
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            monitor.physical_bounds.x,
+            monitor.physical_bounds.y,
+            monitor.physical_bounds.width as i32,
+            monitor.physical_bounds.height as i32,
+            flags,
+        );
+        if make_key {
+            SetForegroundWindow(hwnd);
+        }
+    }
+    Ok(())
+}
+
+pub fn configure_pin_window(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            ex | (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED) as isize,
+        );
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            bounds.x.round() as i32,
+            bounds.y.round() as i32,
+            bounds.width.round().max(1.0) as i32,
+            bounds.height.round().max(1.0) as i32,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    Ok(())
+}
+
+pub fn configure_toast_window(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            ex | (WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT) as isize,
+        );
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            bounds.x.round() as i32,
+            bounds.y.round() as i32,
+            bounds.width.round().max(1.0) as i32,
+            bounds.height.round().max(1.0) as i32,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    Ok(())
+}
+
+pub fn hide_toast_window(handle: RawWindowHandle) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+    Ok(())
+}
+
+pub fn prepare_close(handle: RawWindowHandle) -> PlatformResult<()> {
+    hide_toast_window(handle)
+}
+
+pub fn focus_window(handle: RawWindowHandle) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        SetForegroundWindow(hwnd);
+    }
+    Ok(())
+}
+
+pub fn window_frame_global(handle: RawWindowHandle) -> PlatformResult<LogicalRect> {
+    let hwnd = hwnd_from_handle(handle)?;
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: valid stack RECT passed to GetWindowRect.
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        return Err(PlatformError::WindowHandle("GetWindowRect failed".into()));
+    }
+    Ok(LogicalRect::new(
+        rect.left as f32,
+        rect.top as f32,
+        (rect.right - rect.left) as f32,
+        (rect.bottom - rect.top) as f32,
+    ))
+}
+
+pub fn set_window_frame_global(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            bounds.x.round() as i32,
+            bounds.y.round() as i32,
+            bounds.width.round().max(1.0) as i32,
+            bounds.height.round().max(1.0) as i32,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    Ok(())
+}
+
+pub fn set_always_on_top(handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            if enabled {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+    Ok(())
+}
+
+pub fn set_click_through(handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex |= WS_EX_LAYERED as isize;
+        if enabled {
+            ex |= WS_EX_TRANSPARENT as isize;
+        } else {
+            ex &= !(WS_EX_TRANSPARENT as isize);
+        }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+    }
+    Ok(())
+}
+
+pub fn set_window_opacity(handle: RawWindowHandle, opacity: f32) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    let alpha = (opacity.clamp(0.1, 1.0) * 255.0).round() as u8;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    }
+    Ok(())
+}
+
+pub fn set_excluded_from_capture(handle: RawWindowHandle, excluded: bool) -> PlatformResult<()> {
+    let hwnd = hwnd_from_handle(handle)?;
+    // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    unsafe {
+        SetWindowDisplayAffinity(
+            hwnd,
+            if excluded {
+                WDA_EXCLUDEFROMCAPTURE
+            } else {
+                WDA_NONE
+            },
+        );
+    }
+    Ok(())
+}

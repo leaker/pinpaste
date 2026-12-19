@@ -1,0 +1,192 @@
+pub mod actions;
+pub mod gpui_compat;
+pub mod icons;
+pub mod permission_dialog;
+pub mod pin;
+pub mod scrubber;
+pub mod settings;
+pub mod snip;
+pub mod state;
+pub mod theme;
+pub mod toast;
+
+use std::sync::Arc;
+
+use gpui::{App, AppContext, AsyncApp};
+use pinpaste_core::config::{AppConfig, AppPaths};
+use pinpaste_core::history::SnipHistoryStore;
+use pinpaste_core::i18n::Strings;
+use pinpaste_platform::hotkey::{HotkeyAction, HotkeyGuard};
+use pinpaste_platform::permission::{PermissionKind, PermissionState};
+use pinpaste_platform::tray::{TrayAction, TrayGuard};
+use pinpaste_platform::{PlatformBundle, SystemEvent};
+
+use crate::actions::register_default_keybindings;
+use crate::state::{AppServices, AppStore, ConfigStore, PinManager, SnipCoordinator};
+use crate::toast::ToastManager;
+
+/// Bootstrap and run the PinPaste GPUI background application.
+pub fn run_app() {
+    gpui_compat::run_application(|cx: &mut App| {
+        // Switch macOS process to Accessory policy so no Dock icon appears.
+        pinpaste_platform::configure_background_agent_policy();
+        register_default_keybindings(cx);
+
+        let paths = AppPaths::resolve().expect("failed to resolve platform application paths");
+        let config = AppConfig::load_or_default(&paths.config_file).unwrap_or_else(|err| {
+            tracing::warn!(%err, "failed to load config; using defaults");
+            AppConfig::default()
+        });
+        let strings = Strings::for_locale_with_os(
+            &config.general.locale,
+            pinpaste_platform::preferred_system_locale().as_deref(),
+        );
+        let platform = Arc::new(PlatformBundle::default_native());
+
+        let needs_permission_prompt = if config.general.check_permissions_on_start {
+            let screen_perm = platform.permissions.check(PermissionKind::ScreenRecording);
+            tracing::info!(?screen_perm, "startup screen recording permission check");
+            screen_perm == PermissionState::Denied
+        } else {
+            false
+        };
+
+        // Zero-polling event channel pushed directly by OS tray & hotkey callbacks.
+        let (event_tx, event_rx) = async_channel::unbounded::<SystemEvent>();
+
+        let tray_guard = if config.general.show_tray_icon {
+            match TrayGuard::init(&strings, event_tx.clone()) {
+                Ok(guard) => Some(guard),
+                Err(err) => {
+                    tracing::error!(%err, "failed to initialize system tray icon");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let mut startup_hotkey_conflicts = Vec::new();
+        let hotkey_guard = match HotkeyGuard::init(&config.hotkeys, event_tx.clone()) {
+            Ok((guard, conflicts)) => {
+                for c in conflicts {
+                    tracing::warn!(?c.action, binding = %c.binding, reason = %c.reason, "hotkey conflict");
+                    startup_hotkey_conflicts.push(c.binding);
+                }
+                Some(guard)
+            }
+            Err(err) => {
+                tracing::error!(%err, "failed to initialize global hotkeys");
+                None
+            }
+        };
+
+        let config_path = paths.config_file.clone();
+        let history_dir = paths.history_dir.clone();
+        let max_history = config.snip.max_history_items;
+        let should_restore_pins = config.pin.restore_pins_on_launch;
+
+        cx.set_global(AppServices {
+            platform: Arc::clone(&platform),
+            paths,
+            tray_guard,
+            hotkey_guard,
+        });
+
+        let config_entity = cx.new(|_| ConfigStore::new(config, config_path));
+        let history_store = SnipHistoryStore::load(history_dir, max_history);
+        let snip_entity = cx.new(|_| SnipCoordinator::with_history(history_store));
+        let pins_entity = cx.new(|_| PinManager::default());
+        let toast_entity = cx.new(|_| ToastManager::default());
+
+        cx.set_global(AppStore {
+            config: config_entity,
+            snip: snip_entity,
+            pins: pins_entity.clone(),
+            toast: toast_entity,
+            settings_window: None,
+            permission_window: None,
+        });
+
+        if !startup_hotkey_conflicts.is_empty() {
+            let t = cx
+                .global::<AppStore>()
+                .config
+                .read(cx)
+                .strings
+                .toast
+                .clone();
+            let detail = format!(
+                "{} — {}",
+                startup_hotkey_conflicts.join(", "),
+                t.hotkey_conflict_hint
+            );
+            ToastManager::warning(t.hotkey_conflict, Some(detail), cx);
+        }
+
+        if needs_permission_prompt {
+            AppStore::open_or_focus_permission_dialog(cx);
+        }
+
+        // Restore previously backed-up pins when enabled in user preferences.
+        if should_restore_pins {
+            PinManager::restore_from_backup(pins_entity, cx);
+        }
+
+        // Pre-warm screen capture backend asynchronously to keep F1 latency < 100ms.
+        let warmup_platform = Arc::clone(&platform);
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(err) = warmup_platform.capturer.warmup().await {
+                    tracing::debug!(%err, "screen capturer warmup skipped");
+                }
+            })
+            .detach();
+
+        // Main-thread reactive loop receiving zero-polling hotkey & tray events.
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            while let Ok(event) = event_rx.recv().await {
+                cx.update(|cx| handle_system_event(event, cx));
+            }
+        })
+        .detach();
+
+        tracing::info!("PinPaste is running in the background");
+    });
+}
+
+fn handle_system_event(event: SystemEvent, cx: &mut App) {
+    tracing::info!(?event, "handling system event");
+    let store = cx.global::<AppStore>();
+    let snip = store.snip.clone();
+    let pins = store.pins.clone();
+
+    match event {
+        SystemEvent::Hotkey(HotkeyAction::Snip) | SystemEvent::Tray(TrayAction::Snip) => {
+            SnipCoordinator::start_snip(snip, cx);
+        }
+        SystemEvent::Hotkey(HotkeyAction::PastePin) | SystemEvent::Tray(TrayAction::PastePin) => {
+            PinManager::paste_from_clipboard(pins, cx);
+        }
+        SystemEvent::Hotkey(HotkeyAction::ToggleAllPins)
+        | SystemEvent::Tray(TrayAction::ToggleAllPins) => {
+            PinManager::toggle_all_visibility(pins, cx);
+        }
+        SystemEvent::Hotkey(HotkeyAction::ToggleClickThrough)
+        | SystemEvent::Tray(TrayAction::DisableAllClickThrough) => {
+            PinManager::disable_all_click_through(pins, cx);
+        }
+        SystemEvent::Tray(TrayAction::OpenSettings) => {
+            AppStore::open_or_focus_settings(cx);
+        }
+        SystemEvent::Tray(TrayAction::Quit) => {
+            cx.quit();
+        }
+        SystemEvent::Hotkey(HotkeyAction::QuickSnipCopy) => {
+            SnipCoordinator::start_snip(snip, cx);
+        }
+        SystemEvent::Hotkey(HotkeyAction::ReplayLastSnip) => {
+            SnipCoordinator::replay_history(snip, -1, cx);
+        }
+    }
+}

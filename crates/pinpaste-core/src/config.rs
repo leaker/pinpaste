@@ -1,0 +1,594 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::annotation::{AnnotationStyle, AnnotationTool};
+use crate::color::Rgba8;
+
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to resolve platform config directory")]
+    DirectoryUnavailable,
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("toml decode error: {0}")]
+    Decode(#[from] toml::de::Error),
+    #[error("toml encode error: {0}")]
+    Encode(#[from] toml::ser::Error),
+}
+
+/// Extensible BCP-47 locale identifier (`"system"`, `"zh-CN"`, `"zh-TW"`, `"en-US"`, `"ja-JP"`, ...).
+/// Accepts and normalizes legacy snake_case config values (`"zh_cn"` -> `"zh-CN"`, `"en_us"` -> `"en-US"`)
+/// so existing `config.toml` files remain backwards-compatible while supporting arbitrary new languages.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Locale(String);
+
+impl Default for Locale {
+    fn default() -> Self {
+        Self::system()
+    }
+}
+
+impl Locale {
+    pub fn system() -> Self {
+        Self("system".into())
+    }
+
+    pub fn zh_cn() -> Self {
+        Self("zh-CN".into())
+    }
+
+    pub fn zh_tw() -> Self {
+        Self("zh-TW".into())
+    }
+
+    pub fn en_us() -> Self {
+        Self("en-US".into())
+    }
+
+    pub fn ja_jp() -> Self {
+        Self("ja-JP".into())
+    }
+
+    pub fn from_code(raw: &str) -> Self {
+        Self(Self::normalize_code(raw))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_system(&self) -> bool {
+        self.0.eq_ignore_ascii_case("system")
+    }
+
+    /// Normalize raw locale codes (e.g. `zh_cn`, `zh-Hans-CN`, `en_US.UTF-8`, `ja`) into
+    /// canonical BCP-47 form (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, or `<lang>-<REGION>`).
+    pub fn normalize_code(raw: &str) -> String {
+        let cleaned = raw
+            .trim()
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .split('@')
+            .next()
+            .unwrap_or("")
+            .replace('_', "-");
+        if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("system") {
+            return "system".into();
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        match lower.as_str() {
+            "zh" | "zh-cn" | "zh-sg" | "zh-hans" | "zh-hans-cn" | "zh-hans-sg" => {
+                return "zh-CN".into();
+            }
+            "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant" | "zh-hant-tw" | "zh-hant-hk" => {
+                return "zh-TW".into();
+            }
+            "en" | "en-us" | "c" | "posix" => return "en-US".into(),
+            "ja" | "ja-jp" => return "ja-JP".into(),
+            _ => {}
+        }
+        let mut parts = cleaned.split('-').filter(|p| !p.is_empty());
+        let Some(lang) = parts.next() else {
+            return "system".into();
+        };
+        let mut out = lang.to_ascii_lowercase();
+        for sub in parts {
+            out.push('-');
+            if sub.len() == 2 {
+                out.push_str(&sub.to_ascii_uppercase());
+            } else if sub.len() == 4 {
+                let mut chars = sub.chars();
+                if let Some(first) = chars.next() {
+                    out.extend(first.to_uppercase());
+                    out.push_str(&chars.as_str().to_ascii_lowercase());
+                }
+            } else {
+                out.push_str(&sub.to_ascii_lowercase());
+            }
+        }
+        out
+    }
+}
+
+impl Serialize for Locale {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Locale {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_code(&raw))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinDoubleClickAction {
+    #[default]
+    Hide,
+    Close,
+    CopyAndClose,
+    Thumbnail,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputImageFormat {
+    #[default]
+    Png,
+    Jpeg,
+    WebP,
+}
+
+impl OutputImageFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::WebP => "webp",
+        }
+    }
+}
+
+/// Format an output filename from `filename_template` (e.g. `PinPaste_{yyyyMMdd}_{HHmmss}.png`)
+/// at the given UTC unix timestamp (seconds), ensuring the file extension matches `format`.
+pub fn format_output_filename_at(
+    template: &str,
+    format: OutputImageFormat,
+    unix_secs: i64,
+    prefix_override: Option<&str>,
+) -> String {
+    let (year, month, day, hour, minute, second) = civil_datetime_from_unix(unix_secs);
+    let yyyy = format!("{year:04}");
+    let mm = format!("{month:02}");
+    let dd = format!("{day:02}");
+    let hh = format!("{hour:02}");
+    let min = format!("{minute:02}");
+    let ss = format!("{second:02}");
+    let date_compact = format!("{yyyy}{mm}{dd}");
+    let time_compact = format!("{hh}{min}{ss}");
+
+    let base_tpl = if template.trim().is_empty() {
+        "PinPaste_{yyyyMMdd}_{HHmmss}"
+    } else {
+        template.trim()
+    };
+
+    let mut rendered = base_tpl
+        .replace("{yyyyMMdd}", &date_compact)
+        .replace("{HHmmss}", &time_compact)
+        .replace("{yyyy}", &yyyy)
+        .replace("{MM}", &mm)
+        .replace("{dd}", &dd)
+        .replace("{HH}", &hh)
+        .replace("{mm}", &min)
+        .replace("{ss}", &ss);
+
+    // Strip any old image extension so the selected OutputImageFormat always wins.
+    for old_ext in [".png", ".jpg", ".jpeg", ".webp", ".PNG", ".JPG", ".WEBP"] {
+        if let Some(stripped) = rendered.strip_suffix(old_ext) {
+            rendered = stripped.to_string();
+            break;
+        }
+    }
+    if let Some(prefix) = prefix_override
+        && !rendered.starts_with(prefix)
+    {
+        rendered = format!("{prefix}{rendered}");
+    }
+    format!("{rendered}.{}", format.extension())
+}
+
+/// Format an output filename using the current wall clock timestamp plus `tz_offset_secs`
+/// (seconds east of UTC, e.g. `+28800` for UTC+8 / `+32400` for UTC+9).
+pub fn format_output_filename_with_offset(
+    template: &str,
+    format: OutputImageFormat,
+    tz_offset_secs: i64,
+    prefix_override: Option<&str>,
+) -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    format_output_filename_at(
+        template,
+        format,
+        secs.saturating_add(tz_offset_secs),
+        prefix_override,
+    )
+}
+
+/// Format an output filename using UTC wall clock timestamp (prefer `format_output_filename_with_offset`
+/// when platform timezone offset is available).
+pub fn format_output_filename(
+    template: &str,
+    format: OutputImageFormat,
+    prefix_override: Option<&str>,
+) -> String {
+    format_output_filename_with_offset(template, format, 0, prefix_override)
+}
+
+/// Resolve a non-colliding file path inside `dir` (appending `_1`, `_2`, ... if the file already exists).
+pub fn unique_output_path(dir: &Path, filename: &str) -> PathBuf {
+    let initial = dir.join(filename);
+    if !initial.exists() {
+        return initial;
+    }
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("PinPaste");
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("png");
+    for idx in 1..10_000 {
+        let candidate = dir.join(format!("{stem}_{idx}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    initial
+}
+
+/// Howard Hinnant's exact civil-from-days algorithm converting UTC Unix seconds into
+/// `(year, month, day, hour, minute, second)` in pure safe Rust.
+fn civil_datetime_from_unix(unix_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = unix_secs.div_euclid(86_400);
+    let secs_of_day = unix_secs.rem_euclid(86_400) as u32;
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = y + i64::from(m <= 2);
+    (year, m, d, hour, minute, second)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub schema_version: u32,
+    pub general: GeneralConfig,
+    pub snip: SnipConfig,
+    pub pin: PinConfig,
+    pub output: OutputConfig,
+    pub hotkeys: HotkeyConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
+            general: GeneralConfig::default(),
+            snip: SnipConfig::default(),
+            pin: PinConfig::default(),
+            output: OutputConfig::default(),
+            hotkeys: HotkeyConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    pub locale: Locale,
+    pub theme: ThemeMode,
+    pub launch_at_login: bool,
+    pub show_tray_icon: bool,
+    pub check_permissions_on_start: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            locale: Locale::system(),
+            theme: ThemeMode::System,
+            launch_at_login: false,
+            show_tray_icon: true,
+            check_permissions_on_start: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnipConfig {
+    pub auto_detect_windows: bool,
+    pub auto_detect_ui_elements: bool,
+    pub capture_cursor: bool,
+    pub mask_opacity: f32,
+    pub border_color: Rgba8,
+    pub show_magnifier: bool,
+    pub max_history_items: usize,
+    pub remember_last_tool: bool,
+    /// Per-tool remembered annotation styles keyed by `AnnotationTool::config_key()`.
+    #[serde(default)]
+    pub tool_styles: BTreeMap<String, AnnotationStyle>,
+}
+
+impl Default for SnipConfig {
+    fn default() -> Self {
+        Self {
+            auto_detect_windows: true,
+            auto_detect_ui_elements: true,
+            capture_cursor: false,
+            mask_opacity: 0.45,
+            border_color: Rgba8::rgb(244, 244, 245),
+            show_magnifier: true,
+            max_history_items: 20,
+            remember_last_tool: true,
+            tool_styles: BTreeMap::new(),
+        }
+    }
+}
+
+impl SnipConfig {
+    /// Load the user's persisted style for `tool`, falling back to that tool's curated default.
+    pub fn style_for_tool(&self, tool: AnnotationTool) -> AnnotationStyle {
+        self.tool_styles
+            .get(tool.config_key())
+            .copied()
+            .unwrap_or_else(|| AnnotationStyle::default_for_tool(tool))
+    }
+
+    /// Persist `style` under `tool`'s independent preset slot.
+    pub fn set_style_for_tool(&mut self, tool: AnnotationTool, style: AnnotationStyle) {
+        if tool.has_persistent_style() {
+            self.tool_styles.insert(tool.config_key().into(), style);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinConfig {
+    pub default_opacity: f32,
+    pub max_live_gpu_windows: usize,
+    pub shadow_enabled: bool,
+    pub zoom_step_percent: f32,
+    pub double_click_action: PinDoubleClickAction,
+    pub auto_backup_pins: bool,
+    pub restore_pins_on_launch: bool,
+}
+
+impl Default for PinConfig {
+    fn default() -> Self {
+        Self {
+            default_opacity: 1.0,
+            max_live_gpu_windows: 16,
+            shadow_enabled: true,
+            zoom_step_percent: 10.0,
+            double_click_action: PinDoubleClickAction::Hide,
+            auto_backup_pins: true,
+            restore_pins_on_launch: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputConfig {
+    pub quick_save_dir: PathBuf,
+    pub filename_template: String,
+    pub default_format: OutputImageFormat,
+    pub jpeg_quality: u8,
+    pub copy_as_png_and_dib: bool,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        let default_dir = directories::UserDirs::new()
+            .and_then(|u| u.picture_dir().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            quick_save_dir: default_dir.join("PinPaste"),
+            filename_template: "PinPaste_{yyyyMMdd}_{HHmmss}.png".into(),
+            default_format: OutputImageFormat::Png,
+            jpeg_quality: 92,
+            copy_as_png_and_dib: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    pub snip: String,
+    pub paste_pin: String,
+    pub toggle_all_pins: String,
+    pub toggle_click_through: String,
+    pub quick_snip_copy: Option<String>,
+    pub replay_last_snip: Option<String>,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            snip: "F1".into(),
+            paste_pin: "F3".into(),
+            toggle_all_pins: "Shift+F3".into(),
+            toggle_click_through: "Shift+F4".into(),
+            quick_snip_copy: None,
+            replay_last_snip: None,
+        }
+    }
+}
+
+pub struct AppPaths {
+    pub config_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub config_file: PathBuf,
+    pub pin_backup_file: PathBuf,
+    pub history_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn resolve() -> Result<Self, ConfigError> {
+        let dirs = ProjectDirs::from("dev", "pinpaste", "PinPaste")
+            .ok_or(ConfigError::DirectoryUnavailable)?;
+        let config_dir = dirs.config_dir().to_path_buf();
+        let cache_dir = dirs.cache_dir().to_path_buf();
+        Ok(Self {
+            config_file: config_dir.join("config.toml"),
+            pin_backup_file: cache_dir.join("pins_backup.toml"),
+            history_dir: cache_dir.join("history"),
+            config_dir,
+            cache_dir,
+        })
+    }
+}
+
+impl AppConfig {
+    pub fn load_or_default(path: &Path) -> Result<Self, ConfigError> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let text = fs::read_to_string(path)?;
+        let cfg: Self = toml::from_str(&text)?;
+        Ok(cfg)
+    }
+
+    /// Atomic write (write temp file then rename) to prevent corrupting config on crash.
+    pub fn save_atomic(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let body = toml::to_string_pretty(self)?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, body)?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_default_config_toml() {
+        let cfg = AppConfig::default();
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.hotkeys.snip, "F1");
+        assert_eq!(decoded.hotkeys.paste_pin, "F3");
+        assert_eq!(decoded.schema_version, CONFIG_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn roundtrips_per_tool_annotation_styles_in_toml() {
+        use crate::annotation::{ArrowStyle, ShapeFillMode, StrokeAlign, StrokeDash};
+
+        let mut cfg = AppConfig::default();
+        let mut rect_style = AnnotationStyle::default_for_tool(AnnotationTool::Rect);
+        rect_style.color = Rgba8::rgb(59, 130, 246);
+        rect_style.fill_color = Rgba8::rgb(24, 24, 27);
+        rect_style.stroke_width = 5.0;
+        rect_style.stroke_align = StrokeAlign::Inside;
+        rect_style.stroke_dash = StrokeDash::Dashed;
+        rect_style.set_fill_mode(ShapeFillMode::StrokeAndFill);
+        rect_style.corner_radius = 10.0;
+        cfg.snip
+            .set_style_for_tool(AnnotationTool::Rect, rect_style);
+
+        let mut arrow_style = AnnotationStyle::default_for_tool(AnnotationTool::Arrow);
+        arrow_style.arrow_style = ArrowStyle::Double;
+        cfg.snip
+            .set_style_for_tool(AnnotationTool::Arrow, arrow_style);
+
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(
+            decoded.snip.style_for_tool(AnnotationTool::Rect),
+            rect_style
+        );
+        assert_eq!(
+            decoded
+                .snip
+                .style_for_tool(AnnotationTool::Arrow)
+                .arrow_style,
+            ArrowStyle::Double
+        );
+        // Unsaved tool still returns its tailored default (e.g. translucent yellow highlighter)
+        let hi = decoded.snip.style_for_tool(AnnotationTool::Highlighter);
+        assert_eq!(hi.color, Rgba8::rgb(234, 179, 8));
+    }
+
+    #[test]
+    fn formats_output_filename_template_and_extension() {
+        // 2026-12-19T14:05:09Z
+        let unix_secs = 1_797_689_109;
+        let name = format_output_filename_at(
+            "PinPaste_{yyyyMMdd}_{HHmmss}.png",
+            OutputImageFormat::Jpeg,
+            unix_secs,
+            None,
+        );
+        assert_eq!(name, "PinPaste_20261219_140509.jpg");
+
+        let custom = format_output_filename_at(
+            "shot_{yyyy}-{MM}-{dd}_{HH}-{mm}-{ss}",
+            OutputImageFormat::WebP,
+            unix_secs,
+            None,
+        );
+        assert_eq!(custom, "shot_2026-12-19_14-05-09.webp");
+
+        // UTC+9 (Tokyo/Seoul) shifts 14:05:09Z -> 23:05:09
+        let shifted = format_output_filename_at(
+            "PinPaste_{yyyyMMdd}_{HHmmss}.png",
+            OutputImageFormat::Png,
+            unix_secs + 9 * 3600,
+            None,
+        );
+        assert_eq!(shifted, "PinPaste_20261219_230509.png");
+    }
+}

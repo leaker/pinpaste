@@ -1,0 +1,237 @@
+//! Anti-corruption adapter isolating pre-1.0 GPUI API surface from the rest of PinPaste.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, DisplayId as GpuiDisplayId, RenderImage,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size,
+};
+use image::{Frame, RgbaImage};
+use pinpaste_core::geometry::{LogicalRect, MonitorInfo};
+use pinpaste_core::snip::BgraFrame;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+pub fn run_application(on_ready: impl FnOnce(&mut App) + 'static) {
+    gpui_platform::application().run(on_ready);
+}
+
+/// Build display-local GPUI `WindowOptions` targeting a specific physical monitor.
+/// Created hidden (`show: false`) so native borderless fullscreen style & exact monitor frame
+/// are applied outside any GPUI `App` RefCell borrow before revealing—eliminating flicker and
+/// reentrant `RefCell already borrowed` errors on macOS.
+pub fn snip_overlay_window_options(monitor: &MonitorInfo, focus: bool) -> WindowOptions {
+    let local_bounds = Bounds::new(
+        point(px(0.0), px(0.0)),
+        size(
+            px(monitor.logical_bounds.width.max(1.0)),
+            px(monitor.logical_bounds.height.max(1.0)),
+        ),
+    );
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(local_bounds)),
+        display_id: Some(GpuiDisplayId::new(monitor.id.0)),
+        titlebar: None,
+        focus,
+        show: false,
+        // Use WindowKind::Normal so macOS GPUI registers an ActiveAlways NSTrackingArea,
+        // ensuring mouse-move hover tracking works seamlessly across all monitors.
+        kind: WindowKind::Normal,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("dev.pinpaste.snip".into()),
+        ..Default::default()
+    }
+}
+
+/// Build display-local GPUI `WindowOptions` for a floating pin window.
+/// Created hidden (`show: false`) and revealed once borderless style & exact global frame
+/// are applied outside any GPUI `App` borrow.
+pub fn pin_window_options(bounds: LogicalRect, monitor: Option<&MonitorInfo>) -> WindowOptions {
+    let (display_id, local_origin) = match monitor {
+        Some(mon) => (
+            Some(GpuiDisplayId::new(mon.id.0)),
+            point(
+                px(bounds.x - mon.logical_bounds.x),
+                px(bounds.y - mon.logical_bounds.y),
+            ),
+        ),
+        None => (None, point(px(bounds.x), px(bounds.y))),
+    };
+    let local_bounds = Bounds::new(
+        local_origin,
+        size(px(bounds.width.max(32.0)), px(bounds.height.max(32.0))),
+    );
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(local_bounds)),
+        display_id,
+        titlebar: None,
+        focus: false,
+        show: false,
+        // Use WindowKind::Normal so macOS installs ActiveAlways tracking areas for hover-scroll zoom.
+        kind: WindowKind::Normal,
+        is_movable: true,
+        app_owns_titlebar_drag: true,
+        inactive_frame_interval: Some(Duration::from_millis(250)),
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("dev.pinpaste.pin".into()),
+        ..Default::default()
+    }
+}
+
+pub fn settings_window_options(title: String) -> WindowOptions {
+    let bounds = Bounds::new(point(px(220.0), px(140.0)), size(px(760.0), px(580.0)));
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
+        focus: true,
+        show: true,
+        kind: WindowKind::Normal,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: true,
+        window_background: WindowBackgroundAppearance::Opaque,
+        app_id: Some("dev.pinpaste.settings".into()),
+        ..Default::default()
+    }
+}
+
+pub fn permission_dialog_window_options(title: String) -> WindowOptions {
+    let bounds = Bounds::new(point(px(320.0), px(220.0)), size(px(480.0), px(236.0)));
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
+        focus: true,
+        show: true,
+        kind: WindowKind::Normal,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Opaque,
+        app_id: Some("dev.pinpaste.permission".into()),
+        ..Default::default()
+    }
+}
+
+pub fn toast_window_options(bounds: LogicalRect, monitor: Option<&MonitorInfo>) -> WindowOptions {
+    let (display_id, local_origin) = match monitor {
+        Some(mon) => (
+            Some(GpuiDisplayId::new(mon.id.0)),
+            point(
+                px(bounds.x - mon.logical_bounds.x),
+                px(bounds.y - mon.logical_bounds.y),
+            ),
+        ),
+        None => (None, point(px(bounds.x), px(bounds.y))),
+    };
+    let local_bounds = Bounds::new(local_origin, size(px(bounds.width), px(bounds.height)));
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(local_bounds)),
+        display_id,
+        titlebar: None,
+        focus: false,
+        show: false,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("dev.pinpaste.toast".into()),
+        ..Default::default()
+    }
+}
+
+pub fn raw_window_handle(window: &Window) -> Option<RawWindowHandle> {
+    <Window as HasWindowHandle>::window_handle(window)
+        .ok()
+        .map(|h| h.as_raw())
+}
+
+/// Read a window's `RawWindowHandle` from an `AsyncApp` (releasing all borrows before returning),
+/// then run `op` on the main thread with zero GPUI `RefCell` borrows held.
+///
+/// This prevents AppKit synchronous delegate callbacks (`setFrameSize:`, `windowDidMove:`,
+/// `windowDidBecomeKey:`) from colliding with an active GPUI `App` borrow.
+pub fn apply_native_window_op_async(
+    handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    op: impl FnOnce(RawWindowHandle),
+) {
+    let raw = cx
+        .update_window(handle, |_, window, _| raw_window_handle(window))
+        .ok()
+        .flatten();
+    if let Some(raw) = raw {
+        op(raw);
+    }
+}
+
+/// Schedule a native OS window operation on the next foreground turn (outside any active GPUI borrow).
+pub fn schedule_native_window_op(
+    handle: AnyWindowHandle,
+    cx: &mut App,
+    op: impl FnOnce(RawWindowHandle) + 'static,
+) {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        apply_native_window_op_async(handle, cx, op);
+    })
+    .detach();
+}
+
+/// Close one or more GPUI windows on the next foreground turn so none of them are currently
+/// checked out by an active action/event handler. Detaches native OS mouse tracking & orders
+/// the window out BEFORE `remove_window()` so late AppKit input events never hit a closed window.
+pub fn close_windows_deferred(handles: Vec<AnyWindowHandle>, cx: &mut App) {
+    if handles.is_empty() {
+        return;
+    }
+    let ext = cx
+        .try_global::<crate::state::AppServices>()
+        .map(|s| Arc::clone(&s.platform.window_ext));
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        for handle in handles {
+            if let Some(ref ext) = ext {
+                apply_native_window_op_async(handle, cx, |raw| {
+                    let _ = ext.prepare_close(raw);
+                });
+            }
+            if let Err(err) = cx.update_window(handle, |_, window, _| window.remove_window()) {
+                tracing::debug!(?handle, %err, "window already closed during deferred close");
+            }
+        }
+    })
+    .detach();
+}
+
+/// Convert a BGRA pixel buffer directly into a GPUI `RenderImage` (which expects BGRA bytes).
+pub fn bgra_frame_to_render_image(frame: &BgraFrame) -> Option<Arc<RenderImage>> {
+    if frame.width == 0 || frame.height == 0 {
+        return None;
+    }
+    let row_len = (frame.width * 4) as usize;
+    let packed = if frame.stride as usize == row_len {
+        frame.pixels.to_vec()
+    } else {
+        let mut out = Vec::with_capacity(row_len * frame.height as usize);
+        for y in 0..frame.height as usize {
+            let start = y * frame.stride as usize;
+            out.extend_from_slice(&frame.pixels[start..start + row_len]);
+        }
+        out
+    };
+
+    let img = RgbaImage::from_raw(frame.width, frame.height, packed)?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(img)])))
+}

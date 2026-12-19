@@ -1,0 +1,2035 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui::{
+    Action, AnyWindowHandle, App, AppContext, AsyncApp, BorrowAppContext, Entity, Global,
+    WindowHandle,
+};
+use pinpaste_core::annotation::{AnnotationLayer, AnnotationStyle};
+use pinpaste_core::color::ColorFormat;
+use pinpaste_core::config::{
+    AppConfig, AppPaths, OutputImageFormat, format_output_filename_with_offset, unique_output_path,
+};
+use pinpaste_core::geometry::{DisplayId, LogicalPoint, LogicalRect, MonitorInfo};
+use pinpaste_core::history::SnipHistoryStore;
+use pinpaste_core::i18n::Strings;
+use pinpaste_core::pin::{
+    ImageStorage, PersistedPinPayload, PersistedPinRecord, PinBackupManifest, PinContent,
+    PinGroupId, PinId, PinItem, PinTransform,
+};
+use pinpaste_core::rich_text::RichDocument;
+use pinpaste_core::snip::{BgraFrame, SnipHistoryEntry, SnipPhase, SnipSession};
+use pinpaste_platform::PlatformBundle;
+use pinpaste_platform::clipboard::ClipboardPayload;
+use pinpaste_platform::hotkey::HotkeyGuard;
+use pinpaste_platform::permission::{PermissionKind, PermissionState};
+use pinpaste_platform::tray::TrayGuard;
+use pinpaste_render::codec::{decode_image_file, encode_frame};
+use pinpaste_render::compositor::OffscreenCompositor;
+
+use crate::gpui_compat::{
+    self, permission_dialog_window_options, pin_window_options, settings_window_options,
+    snip_overlay_window_options,
+};
+use crate::permission_dialog::PermissionDialogView;
+use crate::pin::PinWindowView;
+use crate::pin::context_menu::{
+    PIN_MENU_HEIGHT_IMAGE, PIN_MENU_HEIGHT_NON_IMAGE, PIN_MENU_WIDTH, PinContextMenuView,
+};
+use crate::settings::SettingsWindowView;
+use crate::snip::SnipOverlayView;
+use crate::toast::{ToastManager, truncate_preview};
+
+/// Long-lived OS service handles stored as a GPUI Global so tray/hotkeys never drop early.
+pub struct AppServices {
+    pub platform: Arc<PlatformBundle>,
+    pub paths: AppPaths,
+    pub tray_guard: Option<TrayGuard>,
+    pub hotkey_guard: Option<HotkeyGuard>,
+}
+
+impl Global for AppServices {}
+
+/// Top-level reactive state entities stored as a GPUI Global.
+pub struct AppStore {
+    pub config: Entity<ConfigStore>,
+    pub snip: Entity<SnipCoordinator>,
+    pub pins: Entity<PinManager>,
+    pub toast: Entity<ToastManager>,
+    pub settings_window: Option<WindowHandle<SettingsWindowView>>,
+    pub permission_window: Option<WindowHandle<PermissionDialogView>>,
+}
+
+impl Global for AppStore {}
+
+impl AppStore {
+    pub fn open_or_focus_permission_dialog(cx: &mut App) {
+        let existing = cx.global::<AppStore>().permission_window;
+        if let Some(handle) = existing {
+            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+            let still_open = cx.update_window(handle.into(), |_, _, _| ()).is_ok();
+            if still_open {
+                cx.activate(true);
+                gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
+                    let _ = ext.focus_window(raw);
+                });
+                return;
+            }
+        }
+
+        let title = cx
+            .global::<AppStore>()
+            .config
+            .read(cx)
+            .strings
+            .permission_dialog
+            .title
+            .clone();
+        let options = permission_dialog_window_options(title);
+        let open_task = cx.open_window(options, |_window, cx| cx.new(PermissionDialogView::new));
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            if let Ok(handle) = open_task.await {
+                cx.update(|cx| {
+                    cx.activate(true);
+                    cx.update_global::<AppStore, _>(|store, _| {
+                        store.permission_window = Some(handle);
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn open_or_focus_settings(cx: &mut App) {
+        let existing = cx.global::<AppStore>().settings_window;
+        if let Some(handle) = existing {
+            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+            let still_open = cx.update_window(handle.into(), |_, _, _| ()).is_ok();
+            if still_open {
+                cx.activate(true);
+                gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
+                    let _ = ext.focus_window(raw);
+                });
+                return;
+            }
+        }
+
+        let config_entity = cx.global::<AppStore>().config.clone();
+        let title = {
+            let s = &config_entity.read(cx).strings;
+            format!(
+                "{} — {}",
+                s.app_name,
+                s.tray.settings.trim_end_matches("...")
+            )
+        };
+        let options = settings_window_options(title);
+        let open_task = cx.open_window(options, move |_window, cx| {
+            cx.new(|cx| SettingsWindowView::new(config_entity, cx))
+        });
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            if let Ok(handle) = open_task.await {
+                cx.update(|cx| {
+                    cx.activate(true);
+                    cx.update_global::<AppStore, _>(|store, _| {
+                        store.settings_window = Some(handle);
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+pub struct ConfigStore {
+    pub config: AppConfig,
+    pub strings: Strings,
+    pub config_path: PathBuf,
+}
+
+impl ConfigStore {
+    pub fn new(config: AppConfig, config_path: PathBuf) -> Self {
+        let strings = Strings::for_locale_with_os(
+            &config.general.locale,
+            pinpaste_platform::preferred_system_locale().as_deref(),
+        );
+        Self {
+            config,
+            strings,
+            config_path,
+        }
+    }
+
+    pub fn save(&self) {
+        if let Err(err) = self.config.save_atomic(&self.config_path) {
+            tracing::error!(%err, path = ?self.config_path, "failed to persist config");
+        }
+    }
+
+    pub fn save_tool_styles(&mut self, styles: BTreeMap<String, AnnotationStyle>) {
+        if !self.config.snip.remember_last_tool {
+            return;
+        }
+        if self.config.snip.tool_styles != styles {
+            self.config.snip.tool_styles = styles;
+            self.save();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnipCommitMode {
+    CopyToClipboard,
+    QuickSave,
+    SaveAs,
+    PinToScreen,
+    OcrToClipboard,
+}
+
+/// Coordinates per-display frozen overlay windows sharing a single `Entity<SnipSession>`.
+pub struct SnipCoordinator {
+    next_session_id: u64,
+    active_session: Option<Entity<SnipSession>>,
+    overlay_windows: Vec<WindowHandle<SnipOverlayView>>,
+    focused_display: Option<DisplayId>,
+    capturing: bool,
+    history: SnipHistoryStore,
+    remembered_style: AnnotationStyle,
+    remembered_text_bold: bool,
+}
+
+impl Default for SnipCoordinator {
+    fn default() -> Self {
+        Self {
+            next_session_id: 1,
+            active_session: None,
+            overlay_windows: Vec::new(),
+            focused_display: None,
+            capturing: false,
+            history: SnipHistoryStore::default(),
+            remembered_style: AnnotationStyle::default(),
+            remembered_text_bold: false,
+        }
+    }
+}
+
+impl SnipCoordinator {
+    pub fn with_history(history: SnipHistoryStore) -> Self {
+        Self {
+            history,
+            ..Self::default()
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.capturing || self.active_session.is_some()
+    }
+
+    pub fn active_session(&self) -> Option<Entity<SnipSession>> {
+        self.active_session.clone()
+    }
+
+    pub fn overlay_windows(&self) -> Vec<WindowHandle<SnipOverlayView>> {
+        self.overlay_windows.clone()
+    }
+
+    pub fn focused_display(&self) -> Option<DisplayId> {
+        self.focused_display
+    }
+
+    pub fn set_focused_display(&mut self, id: DisplayId) {
+        self.focused_display = Some(id);
+    }
+
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// Navigate saved screenshot history with `,` (delta = -1) / `.` (delta = +1).
+    pub fn replay_history(entity: Entity<Self>, delta: i32, cx: &mut App) {
+        let entry_opt = entity.update(cx, |this, _| {
+            let entry = if delta < 0 {
+                this.history.step_prev()
+            } else {
+                this.history.step_next()
+            };
+            entry.cloned()
+        });
+        let Some(entry) = entry_opt else {
+            let msg = cx
+                .global::<AppStore>()
+                .config
+                .read(cx)
+                .strings
+                .toast
+                .history_empty
+                .clone();
+            ToastManager::info(msg, None, cx);
+            return;
+        };
+        if let Some(session_entity) = entity.read(cx).active_session.clone() {
+            session_entity.update(cx, |session, cx| {
+                session.selection = Some(entry.selection);
+                session.phase = SnipPhase::Editing;
+                session.annotations = AnnotationLayer::default();
+                for item in entry.annotations {
+                    session.annotations.push_item(item);
+                }
+                cx.notify();
+            });
+        }
+    }
+
+    pub fn start_snip(entity: Entity<Self>, cx: &mut App) {
+        let already_active = entity.read(cx).is_active();
+        if already_active {
+            tracing::debug!("snip already active; ignoring duplicate trigger");
+            return;
+        }
+        entity.update(cx, |this, _| {
+            this.capturing = true;
+            this.history.reset_cursor();
+        });
+        // Dismiss any floating feedback toast before capture so it is never baked into screenshots.
+        ToastManager::dismiss(cx);
+
+        let platform = Arc::clone(&cx.global::<AppServices>().platform);
+        let detect_windows = cx
+            .global::<AppStore>()
+            .config
+            .read(cx)
+            .config
+            .snip
+            .auto_detect_windows;
+        let initial_cursor = platform.cursor_position();
+        let own_pid = std::process::id();
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let capture_task = cx.background_executor().spawn(async move {
+                let displays = platform.capturer.capture_all_displays().await?;
+                let windows = if detect_windows {
+                    platform
+                        .inspector
+                        .list_visible_windows(own_pid)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                Ok::<_, pinpaste_platform::PlatformError>((displays, windows))
+            });
+
+            match capture_task.await {
+                Ok((displays, windows)) => {
+                    cx.update(|cx| {
+                        if !entity.read(cx).capturing {
+                            return;
+                        }
+                        Self::open_overlays(entity.clone(), displays, windows, initial_cursor, cx);
+                    });
+                }
+                Err(err) => {
+                    tracing::error!(%err, "failed to capture displays for snip");
+                    let err_msg = err.to_string();
+                    cx.update(|cx| {
+                        entity.update(cx, |this, _| this.capturing = false);
+                        let perm = cx
+                            .global::<AppServices>()
+                            .platform
+                            .permissions
+                            .check(PermissionKind::ScreenRecording);
+                        if perm == PermissionState::Denied {
+                            AppStore::open_or_focus_permission_dialog(cx);
+                        } else {
+                            let title = cx
+                                .global::<AppStore>()
+                                .config
+                                .read(cx)
+                                .strings
+                                .toast
+                                .snip_capture_failed
+                                .clone();
+                            ToastManager::error(title, Some(err_msg), cx);
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn open_overlays(
+        entity: Entity<Self>,
+        displays: Vec<pinpaste_core::snip::CapturedDisplay>,
+        windows: Vec<pinpaste_core::snip::DetectedElement>,
+        initial_cursor: Option<LogicalPoint>,
+        cx: &mut App,
+    ) {
+        if displays.is_empty() {
+            entity.update(cx, |this, _| this.capturing = false);
+            return;
+        }
+
+        let session_id = entity.update(cx, |this, _| {
+            let id = this.next_session_id;
+            this.next_session_id += 1;
+            id
+        });
+
+        let monitors_and_frames: Vec<_> = displays
+            .iter()
+            .map(|d| (d.monitor.clone(), d.frame.clone()))
+            .collect();
+
+        let active_display_id = initial_cursor
+            .and_then(|cursor| {
+                monitors_and_frames
+                    .iter()
+                    .find(|(m, _)| m.logical_bounds.contains(cursor))
+                    .map(|(m, _)| m.id)
+            })
+            .or_else(|| {
+                monitors_and_frames
+                    .iter()
+                    .find(|(m, _)| m.is_primary)
+                    .map(|(m, _)| m.id)
+            })
+            .unwrap_or(monitors_and_frames[0].0.id);
+
+        let (remember_style, saved_tool_styles) = {
+            let snip_cfg = &cx.global::<AppStore>().config.read(cx).config.snip;
+            (snip_cfg.remember_last_tool, snip_cfg.tool_styles.clone())
+        };
+
+        let session = cx.new(|_| {
+            let styles = if remember_style {
+                saved_tool_styles
+            } else {
+                BTreeMap::new()
+            };
+            let mut s = SnipSession::new_with_tool_styles(session_id, displays, windows, styles);
+            if let Some(cursor) = initial_cursor {
+                s.update_hover(cursor);
+            }
+            s
+        });
+        let window_ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+
+        entity.update(cx, |this, cx| {
+            this.capturing = false;
+            this.active_session = Some(session.clone());
+            this.focused_display = Some(active_display_id);
+            this.overlay_windows.clear();
+            cx.notify();
+        });
+
+        let mut ordered = monitors_and_frames;
+        ordered.sort_by_key(|(m, _)| if m.id == active_display_id { 1 } else { 0 });
+
+        let mut open_tasks = Vec::with_capacity(ordered.len());
+        for (monitor, frame) in ordered {
+            let make_key = monitor.id == active_display_id;
+            let options = snip_overlay_window_options(&monitor, make_key);
+            let session_clone = session.clone();
+            let monitor_for_view = monitor.clone();
+
+            let task = cx.open_window(options, move |window, cx| {
+                cx.new(|cx| {
+                    SnipOverlayView::new(monitor_for_view, frame, session_clone, window, cx)
+                })
+            });
+            open_tasks.push((monitor, make_key, task));
+        }
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let mut opened = Vec::with_capacity(open_tasks.len());
+            for (monitor, make_key, task) in open_tasks {
+                match task.await {
+                    Ok(handle) => {
+                        let still_active = cx.update(|cx| {
+                            let active = entity
+                                .read(cx)
+                                .active_session
+                                .as_ref()
+                                .is_some_and(|s| s.read(cx).id == session_id);
+                            if active {
+                                entity.update(cx, |this, _| this.overlay_windows.push(handle));
+                            }
+                            active
+                        });
+                        if still_active {
+                            opened.push((handle, monitor, make_key));
+                        } else {
+                            let _ = cx.update_window(handle.into(), |_, window, _| {
+                                window.remove_window();
+                            });
+                        }
+                    }
+                    Err(err) => tracing::error!(%err, "failed to open snip overlay window"),
+                }
+            }
+
+            if opened.is_empty() {
+                return;
+            }
+
+            cx.update(|cx| cx.activate(true));
+
+            for (handle, monitor, make_key) in opened {
+                let ext = Arc::clone(&window_ext);
+                gpui_compat::apply_native_window_op_async(handle.into(), cx, move |raw| {
+                    if let Err(err) = ext.configure_snip_overlay(raw, &monitor, make_key) {
+                        tracing::warn!(%err, "failed to configure native snip overlay window");
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Persist the active snip session's per-tool annotation styles atomically into `config.toml`.
+    pub fn persist_tool_styles(session: &Entity<SnipSession>, cx: &mut App) {
+        let exported = session.read(cx).export_tool_styles();
+        let config_entity = cx.global::<AppStore>().config.clone();
+        config_entity.update(cx, |store, _| {
+            store.save_tool_styles(exported);
+        });
+    }
+
+    pub fn cancel_snip(entity: Entity<Self>, cx: &mut App) {
+        let remember = cx
+            .global::<AppStore>()
+            .config
+            .read(cx)
+            .config
+            .snip
+            .remember_last_tool;
+        let saved = if remember {
+            entity.read(cx).active_session.as_ref().map(|s| {
+                let g = s.read(cx);
+                (g.current_style, g.text_bold, g.export_tool_styles())
+            })
+        } else {
+            None
+        };
+        let windows: Vec<AnyWindowHandle> = entity.update(cx, |this, cx| {
+            if let Some((style, bold, _)) = saved.as_ref() {
+                this.remembered_style = *style;
+                this.remembered_text_bold = *bold;
+            }
+            this.capturing = false;
+            this.active_session = None;
+            this.focused_display = None;
+            cx.notify();
+            std::mem::take(&mut this.overlay_windows)
+                .into_iter()
+                .map(Into::into)
+                .collect()
+        });
+        if let Some((_, _, tool_styles)) = saved {
+            let config_entity = cx.global::<AppStore>().config.clone();
+            config_entity.update(cx, |store, _| {
+                store.save_tool_styles(tool_styles);
+            });
+        }
+        gpui_compat::close_windows_deferred(windows, cx);
+    }
+
+    pub fn commit_snip(entity: Entity<Self>, mode: SnipCommitMode, cx: &mut App) {
+        let session_opt = entity.read(cx).active_session.clone();
+        let Some(session_entity) = session_opt else {
+            return;
+        };
+
+        // Commit any unfinished inline text or multi-vertex polyline draft before exporting.
+        session_entity.update(cx, |s, _| {
+            s.commit_text_draft();
+            s.commit_polyline_draft();
+        });
+
+        let snapshot = session_entity.read(cx).clone();
+        let Some(selection) = snapshot
+            .selection
+            .or(snapshot.active_hover_rect)
+            .filter(|r| !r.is_empty())
+        else {
+            Self::cancel_snip(entity, cx);
+            return;
+        };
+
+        Self::cancel_snip(entity.clone(), cx);
+
+        let toast_strings = cx
+            .global::<AppStore>()
+            .config
+            .read(cx)
+            .strings
+            .toast
+            .clone();
+        if mode == SnipCommitMode::OcrToClipboard {
+            ToastManager::progress(
+                toast_strings.ocr_running.clone(),
+                Some(toast_strings.ocr_running_detail.clone()),
+                cx,
+            );
+        }
+
+        let captured_displays: Vec<_> = snapshot.displays.into_values().collect();
+        let logical_annotations = snapshot.annotations.items;
+        let platform = Arc::clone(&cx.global::<AppServices>().platform);
+        let history_dir = cx.global::<AppServices>().paths.history_dir.clone();
+        let (output_cfg, max_history) = {
+            let cfg = &cx.global::<AppStore>().config.read(cx).config;
+            (cfg.output.clone(), cfg.snip.max_history_items)
+        };
+        let pins_entity = cx.global::<AppStore>().pins.clone();
+        let coord_entity = entity.clone();
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let annotations_for_hist = logical_annotations.clone();
+            let work = cx.background_executor().spawn(async move {
+                let refs: Vec<_> = captured_displays.iter().collect();
+                let (cropped, out_scale) = OffscreenCompositor::crop_displays(&refs, selection)?;
+                let scaled_annotations: Vec<_> = logical_annotations
+                    .iter()
+                    .map(|item| item.scaled(out_scale))
+                    .collect();
+                let composited = OffscreenCompositor::composite(&cropped, &scaled_annotations)?;
+                let png =
+                    encode_frame(&composited, OutputImageFormat::Png, output_cfg.jpeg_quality)?;
+                let save_bytes = if mode == SnipCommitMode::QuickSave
+                    && output_cfg.default_format != OutputImageFormat::Png
+                {
+                    encode_frame(
+                        &composited,
+                        output_cfg.default_format,
+                        output_cfg.jpeg_quality,
+                    )?
+                } else {
+                    png.clone()
+                };
+
+                // Persist compressed PNG into history dir asynchronously.
+                let ts = unix_millis();
+                let hist_path = history_dir.join(format!("snip_{ts}.png"));
+                let _ = std::fs::create_dir_all(&history_dir);
+                let hist_entry = if std::fs::write(&hist_path, &png).is_ok() {
+                    Some(SnipHistoryEntry {
+                        id: ts as u64,
+                        created_at_ms: ts,
+                        image_path: hist_path,
+                        width: composited.width,
+                        height: composited.height,
+                        selection,
+                        annotations: annotations_for_hist,
+                    })
+                } else {
+                    None
+                };
+
+                Ok::<_, pinpaste_render::RenderError>((
+                    composited, out_scale, png, save_bytes, hist_entry,
+                ))
+            });
+
+            match work.await {
+                Ok((composited, out_scale, png, save_bytes, hist_entry)) => {
+                    if let Some(entry) = hist_entry {
+                        cx.update(|cx| {
+                            coord_entity.update(cx, |this, _| {
+                                this.history.set_max_items(max_history);
+                                this.history.push(entry);
+                            });
+                        });
+                    }
+                    match mode {
+                        SnipCommitMode::CopyToClipboard => {
+                            let dims = format!("{} × {}", composited.width, composited.height);
+                            match platform.clipboard.write_image_png(&png) {
+                                Ok(()) => {
+                                    cx.update(|cx| {
+                                        ToastManager::success(
+                                            toast_strings.snip_copied.clone(),
+                                            Some(dims),
+                                            cx,
+                                        );
+                                    });
+                                }
+                                Err(err) => {
+                                    tracing::error!(%err, "failed to copy snipped image to clipboard");
+                                    cx.update(|cx| {
+                                        ToastManager::error(
+                                            toast_strings.snip_copy_failed.clone(),
+                                            Some(err.to_string()),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            }
+                        }
+                        SnipCommitMode::QuickSave => {
+                            let _ = std::fs::create_dir_all(&output_cfg.quick_save_dir);
+                            let filename = format_output_filename_with_offset(
+                                &output_cfg.filename_template,
+                                output_cfg.default_format,
+                                pinpaste_platform::local_utc_offset_secs(),
+                                None,
+                            );
+                            let path = unique_output_path(&output_cfg.quick_save_dir, &filename);
+                            let saved_name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&filename)
+                                .to_string();
+                            if let Err(err) = std::fs::write(&path, &save_bytes) {
+                                tracing::error!(%err, ?path, "failed to save snipped image");
+                                cx.update(|cx| {
+                                    ToastManager::error(
+                                        toast_strings.snip_save_failed.clone(),
+                                        Some(err.to_string()),
+                                        cx,
+                                    );
+                                });
+                            } else {
+                                tracing::info!(?path, "saved snipped image");
+                                cx.update(|cx| {
+                                    ToastManager::success(
+                                        toast_strings.snip_saved.clone(),
+                                        Some(saved_name),
+                                        cx,
+                                    );
+                                });
+                            }
+                        }
+                        SnipCommitMode::SaveAs => {
+                            let _ = std::fs::create_dir_all(&output_cfg.quick_save_dir);
+                            let suggested = format_output_filename_with_offset(
+                                &output_cfg.filename_template,
+                                output_cfg.default_format,
+                                pinpaste_platform::local_utc_offset_secs(),
+                                None,
+                            );
+                            let rx = cx.update(|cx| {
+                                cx.activate(true);
+                                cx.prompt_for_new_path(
+                                    &output_cfg.quick_save_dir,
+                                    Some(&suggested),
+                                )
+                            });
+                            if let Ok(Ok(Some(chosen_path))) = rx.await {
+                                let fmt = format_from_path(&chosen_path, output_cfg.default_format);
+                                let quality = output_cfg.jpeg_quality;
+                                let display_name = chosen_path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("image")
+                                    .to_string();
+                                let write_res = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let bytes = encode_frame(&composited, fmt, quality)
+                                            .map_err(|e| e.to_string())?;
+                                        std::fs::write(&chosen_path, bytes)
+                                            .map_err(|e| e.to_string())?;
+                                        tracing::info!(?chosen_path, "saved image via save-as dialog");
+                                        Ok::<(), String>(())
+                                    })
+                                    .await;
+                                cx.update(|cx| match write_res {
+                                    Ok(()) => ToastManager::success(
+                                        toast_strings.snip_saved_as.clone(),
+                                        Some(display_name),
+                                        cx,
+                                    ),
+                                    Err(err) => ToastManager::error(
+                                        toast_strings.snip_save_failed.clone(),
+                                        Some(err),
+                                        cx,
+                                    ),
+                                });
+                            }
+                        }
+                        SnipCommitMode::OcrToClipboard => {
+                            let ocr_platform = Arc::clone(&platform);
+                            let text_res = cx
+                                .background_executor()
+                                .spawn(async move { ocr_platform.ocr.recognize_text(&png) })
+                                .await;
+                            match text_res {
+                                Ok(text) if !text.trim().is_empty() => {
+                                    let char_count = text.chars().count();
+                                    let preview = truncate_preview(&text, 44);
+                                    match platform.clipboard.write_text(&text) {
+                                        Ok(()) => {
+                                            tracing::info!(chars = char_count, "OCR text copied to clipboard");
+                                            cx.update(|cx| {
+                                                ToastManager::success(
+                                                    format!("{} ({char_count})", toast_strings.ocr_success),
+                                                    Some(preview),
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                        Err(err) => {
+                                            tracing::error!(%err, "failed to copy OCR text to clipboard");
+                                            cx.update(|cx| {
+                                                ToastManager::error(
+                                                    toast_strings.snip_copy_failed.clone(),
+                                                    Some(err.to_string()),
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }
+                                }
+                                Ok(_) => {
+                                    tracing::info!("OCR completed: no text detected");
+                                    cx.update(|cx| {
+                                        ToastManager::warning(
+                                            toast_strings.ocr_empty.clone(),
+                                            None,
+                                            cx,
+                                        );
+                                    });
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, "OCR failed");
+                                    cx.update(|cx| {
+                                        ToastManager::error(
+                                            toast_strings.ocr_failed.clone(),
+                                            Some(err.to_string()),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            }
+                        }
+                        SnipCommitMode::PinToScreen => {
+                            cx.update(|cx| {
+                                PinManager::spawn_image_pin(
+                                    pins_entity,
+                                    composited,
+                                    out_scale,
+                                    selection,
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(%err, "failed to composite snipped image");
+                    cx.update(|cx| {
+                        ToastManager::error(
+                            toast_strings.snip_save_failed.clone(),
+                            Some(err.to_string()),
+                            cx,
+                        );
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+/// Manages all floating always-on-top pin windows, click-through escape hatch, visibility,
+/// and debounced backup/restore across restarts.
+#[derive(Default)]
+pub struct PinManager {
+    next_pin_id: u64,
+    active_group: PinGroupId,
+    pins: HashMap<PinId, Entity<PinItem>>,
+    windows: HashMap<PinId, WindowHandle<PinWindowView>>,
+    context_menu: Option<WindowHandle<PinContextMenuView>>,
+    backup_generation: u64,
+}
+
+impl PinManager {
+    pub fn active_group(&self) -> PinGroupId {
+        self.active_group
+    }
+
+    pub fn open_window_count(&self) -> usize {
+        self.windows.len()
+    }
+
+    pub fn total_pin_count(&self) -> usize {
+        self.pins.len()
+    }
+
+    pub fn open_handles(&self) -> Vec<(PinId, WindowHandle<PinWindowView>)> {
+        self.windows.iter().map(|(id, h)| (*id, *h)).collect()
+    }
+
+    /// Open an unclipped floating context menu popup window at the global right-click point.
+    pub fn open_context_menu(
+        entity: Entity<Self>,
+        pin_id: PinId,
+        anchor_global: LogicalPoint,
+        cx: &mut App,
+    ) {
+        Self::close_context_menu(entity.clone(), cx);
+
+        let Some(pin_entity) = entity.read(cx).pins.get(&pin_id).cloned() else {
+            return;
+        };
+        let is_image = matches!(
+            pin_entity.read(cx).content,
+            PinContent::Image { .. } | PinContent::ImageFile { .. }
+        );
+        let menu_h = if is_image {
+            PIN_MENU_HEIGHT_IMAGE
+        } else {
+            PIN_MENU_HEIGHT_NON_IMAGE
+        };
+
+        let monitors = cx
+            .global::<AppServices>()
+            .platform
+            .capturer
+            .list_monitors()
+            .unwrap_or_default();
+        let target_mon = pick_monitor_for_point(&monitors, Some(anchor_global));
+        let raw_bounds = LogicalRect::new(
+            anchor_global.x + 2.0,
+            anchor_global.y + 2.0,
+            PIN_MENU_WIDTH,
+            menu_h,
+        );
+        let bounds = match &target_mon {
+            Some(mon) => raw_bounds.clamp_within(mon.logical_bounds),
+            None => raw_bounds,
+        };
+
+        let options = pin_window_options(bounds, target_mon.as_ref());
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        let mgr_weak = entity.downgrade();
+        let open_task = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| PinContextMenuView::new(pin_id, pin_entity, mgr_weak, window, cx))
+        });
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            if let Ok(handle) = open_task.await {
+                cx.update(|cx| {
+                    let prev = entity.update(cx, |this, _| this.context_menu.replace(handle));
+                    if let Some(old) = prev {
+                        gpui_compat::close_windows_deferred(vec![old.into()], cx);
+                    }
+                    cx.activate(true);
+                });
+                gpui_compat::apply_native_window_op_async(handle.into(), cx, move |raw| {
+                    let _ = ext.configure_pin_window(raw, bounds);
+                    let _ = ext.focus_window(raw);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn close_context_menu(entity: Entity<Self>, cx: &mut App) {
+        let existing = entity.update(cx, |this, _| this.context_menu.take());
+        if let Some(handle) = existing {
+            gpui_compat::close_windows_deferred(vec![handle.into()], cx);
+        }
+    }
+
+    pub fn dispatch_action_to_pin(
+        entity: Entity<Self>,
+        pin_id: PinId,
+        action: Box<dyn Action>,
+        cx: &mut App,
+    ) {
+        let Some(handle) = entity.read(cx).windows.get(&pin_id).copied() else {
+            return;
+        };
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let _ = cx.update_window(handle.into(), |_, window, cx| {
+                window.dispatch_action(action, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn adjust_pin_opacity(entity: Entity<Self>, pin_id: PinId, delta: f32, cx: &mut App) {
+        let (pin_opt, handle_opt) = {
+            let guard = entity.read(cx);
+            (
+                guard.pins.get(&pin_id).cloned(),
+                guard.windows.get(&pin_id).copied(),
+            )
+        };
+        let Some(pin_entity) = pin_opt else {
+            return;
+        };
+        let next_opacity = pin_entity.update(cx, |pin, cx| {
+            pin.set_opacity(pin.opacity + delta);
+            cx.notify();
+            pin.opacity
+        });
+        if let Some(handle) = handle_opt {
+            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+            gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
+                let _ = ext.set_window_opacity(raw, next_opacity);
+            });
+        }
+        Self::schedule_backup(entity, cx);
+    }
+
+    /// Schedule a debounced (500ms) atomic backup of all pins to `pins_backup.toml`.
+    pub fn schedule_backup(entity: Entity<Self>, cx: &mut App) {
+        if !cx
+            .global::<AppStore>()
+            .config
+            .read(cx)
+            .config
+            .pin
+            .auto_backup_pins
+        {
+            return;
+        }
+        let gen_id = entity.update(cx, |this, _| {
+            this.backup_generation = this.backup_generation.wrapping_add(1);
+            this.backup_generation
+        });
+
+        let backup_file = cx.global::<AppServices>().paths.pin_backup_file.clone();
+        let pins_cache_dir = cx.global::<AppServices>().paths.cache_dir.join("pins");
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+
+            // Sync live native window origins (captures user drags via `start_window_move`)
+            // before serializing the backup manifest.
+            let open_pairs: Option<Vec<(Entity<PinItem>, WindowHandle<PinWindowView>)>> = cx
+                .update(|cx| {
+                    let mgr = entity.read(cx);
+                    if mgr.backup_generation != gen_id {
+                        return None;
+                    }
+                    Some(
+                        mgr.windows
+                            .iter()
+                            .filter_map(|(id, h)| Some((mgr.pins.get(id)?.clone(), *h)))
+                            .collect(),
+                    )
+                });
+            let Some(open_pairs) = open_pairs else {
+                return;
+            };
+            for (pin_entity, handle) in open_pairs {
+                let mut live_origin = None;
+                gpui_compat::apply_native_window_op_async(handle.into(), cx, |raw| {
+                    if let Ok(frame) = ext.window_frame_global(raw) {
+                        live_origin = Some(LogicalPoint::new(frame.x, frame.y));
+                    }
+                });
+                if let Some(origin) = live_origin {
+                    cx.update(|cx| {
+                        pin_entity.update(cx, |pin, _| pin.transform.origin = origin);
+                    });
+                }
+            }
+
+            let snapshot: Option<(PinGroupId, Vec<PinItem>)> = cx.update(|cx| {
+                let mgr = entity.read(cx);
+                if mgr.backup_generation != gen_id {
+                    return None;
+                }
+                Some((
+                    mgr.active_group,
+                    mgr.pins.values().map(|p| p.read(cx).clone()).collect(),
+                ))
+            });
+            let Some((active_group, items)) = snapshot else {
+                return;
+            };
+
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = std::fs::create_dir_all(&pins_cache_dir);
+                    let mut manifest = PinBackupManifest {
+                        active_group,
+                        ..PinBackupManifest::default()
+                    };
+                    for item in items {
+                        let payload = match &item.content {
+                            PinContent::Image {
+                                source: ImageStorage::InMemory(frame),
+                                width,
+                                height,
+                                source_scale,
+                                ..
+                            } => {
+                                let img_path =
+                                    pins_cache_dir.join(format!("pin_{}.png", item.id.0));
+                                if !img_path.exists()
+                                    && let Ok(png) = encode_frame(frame, OutputImageFormat::Png, 92)
+                                {
+                                    let _ = std::fs::write(&img_path, png);
+                                }
+                                PersistedPinPayload::CachedImage {
+                                    path: img_path,
+                                    width: *width,
+                                    height: *height,
+                                    source_scale: *source_scale,
+                                }
+                            }
+                            PinContent::Image {
+                                source: ImageStorage::DiskBacked { cache_path },
+                                width,
+                                height,
+                                source_scale,
+                                ..
+                            } => PersistedPinPayload::CachedImage {
+                                path: cache_path.clone(),
+                                width: *width,
+                                height: *height,
+                                source_scale: *source_scale,
+                            },
+                            PinContent::PlainText { text, font_size } => {
+                                PersistedPinPayload::PlainText {
+                                    text: text.clone(),
+                                    font_size: *font_size,
+                                }
+                            }
+                            PinContent::RichHtml { raw_html, .. } => {
+                                PersistedPinPayload::RichHtml {
+                                    raw_html: raw_html.clone(),
+                                }
+                            }
+                            PinContent::ColorSwatch { color, source_text } => {
+                                PersistedPinPayload::ColorSwatch {
+                                    color: *color,
+                                    source_text: source_text.clone(),
+                                }
+                            }
+                            PinContent::ImageFile {
+                                path, source_scale, ..
+                            } => PersistedPinPayload::ImageFile {
+                                path: path.clone(),
+                                source_scale: *source_scale,
+                            },
+                        };
+                        manifest.pins.push(PersistedPinRecord {
+                            id: item.id,
+                            group_id: item.group_id,
+                            transform: item.transform,
+                            opacity: item.opacity,
+                            visible: item.visible,
+                            thumbnail_mode: item.thumbnail_mode,
+                            created_at_ms: item.created_at_ms,
+                            payload,
+                            annotations: item.annotations.items.clone(),
+                        });
+                    }
+                    if let Err(err) = manifest.save_atomic(&backup_file) {
+                        tracing::warn!(%err, "failed to persist pin backup manifest");
+                    }
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    /// Restore previously backed-up pins on app launch.
+    pub fn restore_from_backup(entity: Entity<Self>, cx: &mut App) {
+        let backup_file = cx.global::<AppServices>().paths.pin_backup_file.clone();
+        if !backup_file.exists() {
+            return;
+        }
+        let platform = Arc::clone(&cx.global::<AppServices>().platform);
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let restored = cx
+                .background_executor()
+                .spawn(async move {
+                    let manifest = PinBackupManifest::load_or_default(&backup_file);
+                    let monitors = platform.capturer.list_monitors().unwrap_or_default();
+                    let mut out = Vec::new();
+                    for rec in manifest.pins {
+                        if !rec.visible {
+                            continue;
+                        }
+                        let content_opt = match rec.payload {
+                            PersistedPinPayload::CachedImage {
+                                path, source_scale, ..
+                            } => decode_image_file(&path)
+                                .ok()
+                                .map(|frame| PinContent::Image {
+                                    width: frame.width,
+                                    height: frame.height,
+                                    source_scale: source_scale.max(0.5),
+                                    source: ImageStorage::InMemory(Arc::new(frame)),
+                                    annotations: AnnotationLayer::default(),
+                                }),
+                            PersistedPinPayload::ImageFile { path, source_scale } => {
+                                decode_image_file(&path)
+                                    .ok()
+                                    .map(|frame| PinContent::ImageFile {
+                                        width: frame.width,
+                                        height: frame.height,
+                                        source_scale: source_scale.max(0.5),
+                                        path,
+                                        source: ImageStorage::InMemory(Arc::new(frame)),
+                                    })
+                            }
+                            PersistedPinPayload::PlainText { text, font_size } => {
+                                Some(PinContent::PlainText { text, font_size })
+                            }
+                            PersistedPinPayload::RichHtml { raw_html } => {
+                                let document = RichDocument::from_html(&raw_html);
+                                Some(PinContent::RichHtml { raw_html, document })
+                            }
+                            PersistedPinPayload::ColorSwatch { color, source_text } => {
+                                Some(PinContent::ColorSwatch { color, source_text })
+                            }
+                        };
+                        if let Some(content) = content_opt {
+                            let mut layer = AnnotationLayer::default();
+                            for item in rec.annotations {
+                                layer.push_item(item);
+                            }
+                            out.push((
+                                content,
+                                rec.group_id,
+                                rec.transform,
+                                rec.opacity,
+                                rec.thumbnail_mode,
+                                layer,
+                            ));
+                        }
+                    }
+                    (manifest.active_group, monitors, out)
+                })
+                .await;
+
+            let (active_group, monitors, items) = restored;
+            cx.update(|cx| {
+                entity.update(cx, |this, cx| {
+                    this.active_group = active_group;
+                    cx.notify();
+                });
+            });
+            for (content, group_id, transform, opacity, thumbnail_mode, annotations) in items {
+                let (w, h) = if thumbnail_mode {
+                    (PinItem::THUMBNAIL_SIZE, PinItem::THUMBNAIL_SIZE)
+                } else {
+                    let (bw, bh) = content.logical_base_size();
+                    let swapped = transform.rotation_deg.rem_euclid(180) == 90;
+                    if swapped {
+                        (
+                            (bh * transform.scale).max(48.0),
+                            (bw * transform.scale).max(48.0),
+                        )
+                    } else {
+                        (
+                            (bw * transform.scale).max(48.0),
+                            (bh * transform.scale).max(48.0),
+                        )
+                    }
+                };
+                let bounds = LogicalRect::new(transform.origin.x, transform.origin.y, w, h);
+                let mon = pick_monitor_for_point(&monitors, Some(transform.origin));
+                cx.update(|cx| {
+                    Self::spawn_pin_with_state(
+                        entity.clone(),
+                        content,
+                        group_id,
+                        bounds,
+                        transform,
+                        opacity,
+                        thumbnail_mode,
+                        annotations,
+                        mon.as_ref(),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn paste_from_clipboard(entity: Entity<Self>, cx: &mut App) {
+        let platform = Arc::clone(&cx.global::<AppServices>().platform);
+        let cursor = platform.cursor_position();
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let platform_bg = Arc::clone(&platform);
+            let read_res = cx
+                .background_executor()
+                .spawn(async move {
+                    let monitors = platform_bg.capturer.list_monitors().unwrap_or_default();
+                    let payload = platform_bg.clipboard.read_pinnable_content()?;
+                    Ok::<_, pinpaste_platform::PlatformError>((monitors, payload))
+                })
+                .await;
+
+            let Ok((monitors, Some(payload))) = read_res else {
+                match read_res {
+                    Err(err) => {
+                        tracing::warn!(%err, "failed to read clipboard for pin");
+                        cx.update(|cx| {
+                            let t = cx
+                                .global::<AppStore>()
+                                .config
+                                .read(cx)
+                                .strings
+                                .toast
+                                .clone();
+                            ToastManager::error(t.clipboard_empty, Some(err.to_string()), cx);
+                        });
+                    }
+                    Ok((_, None)) => {
+                        cx.update(|cx| {
+                            let t = cx
+                                .global::<AppStore>()
+                                .config
+                                .read(cx)
+                                .strings
+                                .toast
+                                .clone();
+                            ToastManager::warning(t.clipboard_empty, None, cx);
+                        });
+                    }
+                    _ => {}
+                }
+                return;
+            };
+
+            let target_monitor = pick_monitor_for_point(&monitors, cursor);
+            let target_scale = target_monitor
+                .as_ref()
+                .map_or(1.0, |m| m.scale_factor.max(1.0));
+
+            let contents: Vec<PinContent> = cx
+                .background_executor()
+                .spawn(async move {
+                    match payload {
+                        ClipboardPayload::Image(frame) => {
+                            let (w, h) = (frame.width, frame.height);
+                            vec![PinContent::Image {
+                                source: ImageStorage::InMemory(Arc::new(frame)),
+                                width: w,
+                                height: h,
+                                source_scale: target_scale,
+                                annotations: AnnotationLayer::default(),
+                            }]
+                        }
+                        ClipboardPayload::ImageFiles(paths) => paths
+                            .into_iter()
+                            .take(8)
+                            .filter_map(|path| {
+                                let frame = decode_image_file(&path).ok()?;
+                                let (w, h) = (frame.width, frame.height);
+                                Some(PinContent::ImageFile {
+                                    path,
+                                    source: ImageStorage::InMemory(Arc::new(frame)),
+                                    width: w,
+                                    height: h,
+                                    source_scale: target_scale,
+                                })
+                            })
+                            .collect(),
+                        ClipboardPayload::Color { color, source_text } => {
+                            vec![PinContent::ColorSwatch { color, source_text }]
+                        }
+                        ClipboardPayload::Html { html, .. } => {
+                            let document = RichDocument::from_html(&html);
+                            vec![PinContent::RichHtml {
+                                raw_html: html,
+                                document,
+                            }]
+                        }
+                        ClipboardPayload::PlainText(text) => vec![PinContent::PlainText {
+                            text,
+                            font_size: 14.0,
+                        }],
+                    }
+                })
+                .await;
+
+            if contents.is_empty() {
+                cx.update(|cx| {
+                    let t = cx
+                        .global::<AppStore>()
+                        .config
+                        .read(cx)
+                        .strings
+                        .toast
+                        .clone();
+                    ToastManager::warning(t.clipboard_empty, None, cx);
+                });
+                return;
+            }
+            let total_spawned = contents.len();
+            for (idx, content) in contents.into_iter().enumerate() {
+                let (base_w, base_h) = content.logical_base_size();
+                let (w, h) = fit_within_monitor(base_w, base_h, target_monitor.as_ref());
+                let stagger = idx as f32 * 28.0;
+                let staggered_cursor =
+                    cursor.map(|c| LogicalPoint::new(c.x + stagger, c.y + stagger));
+                let bounds = place_near_cursor(w, h, staggered_cursor, target_monitor.as_ref());
+                let pin_mgr = entity.clone();
+
+                cx.update(|cx| {
+                    Self::spawn_pin(pin_mgr, content, bounds, target_monitor.as_ref(), cx);
+                });
+            }
+            if total_spawned > 1 {
+                cx.update(|cx| {
+                    let t = cx
+                        .global::<AppStore>()
+                        .config
+                        .read(cx)
+                        .strings
+                        .toast
+                        .clone();
+                    ToastManager::success(
+                        format!("{} ({total_spawned})", t.pins_batch_pasted),
+                        None,
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn spawn_image_pin(
+        entity: Entity<Self>,
+        frame: BgraFrame,
+        source_scale: f32,
+        selection: LogicalRect,
+        cx: &mut App,
+    ) {
+        let monitors = cx
+            .global::<AppServices>()
+            .platform
+            .capturer
+            .list_monitors()
+            .unwrap_or_default();
+        let center = LogicalPoint::new(
+            selection.x + selection.width * 0.5,
+            selection.y + selection.height * 0.5,
+        );
+        let target_monitor = pick_monitor_for_point(&monitors, Some(center));
+
+        let content = PinContent::Image {
+            width: frame.width,
+            height: frame.height,
+            source_scale: source_scale.max(0.5),
+            source: ImageStorage::InMemory(Arc::new(frame)),
+            annotations: AnnotationLayer::default(),
+        };
+        Self::spawn_pin(entity, content, selection, target_monitor.as_ref(), cx);
+    }
+
+    pub fn spawn_pin(
+        entity: Entity<Self>,
+        content: PinContent,
+        bounds: LogicalRect,
+        monitor: Option<&MonitorInfo>,
+        cx: &mut App,
+    ) {
+        let default_opacity = cx
+            .global::<AppStore>()
+            .config
+            .read(cx)
+            .config
+            .pin
+            .default_opacity;
+        let (base_w, _) = content.logical_base_size();
+        let initial_scale = if base_w > 0.0 {
+            (bounds.width / base_w).clamp(PinTransform::MIN_SCALE, PinTransform::MAX_SCALE)
+        } else {
+            1.0
+        };
+        let transform = PinTransform {
+            origin: LogicalPoint::new(bounds.x, bounds.y),
+            scale: initial_scale,
+            ..Default::default()
+        };
+        let active_group = entity.read(cx).active_group;
+        Self::spawn_pin_with_state(
+            entity,
+            content,
+            active_group,
+            bounds,
+            transform,
+            default_opacity,
+            false,
+            AnnotationLayer::default(),
+            monitor,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_pin_with_state(
+        entity: Entity<Self>,
+        content: PinContent,
+        group_id: PinGroupId,
+        bounds: LogicalRect,
+        transform: PinTransform,
+        opacity: f32,
+        thumbnail_mode: bool,
+        annotations: AnnotationLayer,
+        monitor: Option<&MonitorInfo>,
+        cx: &mut App,
+    ) {
+        // Respect max_live_gpu_windows cap by gracefully hiding the oldest open pin when full.
+        let max_live = cx
+            .global::<AppStore>()
+            .config
+            .read(cx)
+            .config
+            .pin
+            .max_live_gpu_windows
+            .max(1);
+        let oldest_to_hide = {
+            let mgr = entity.read(cx);
+            if mgr.windows.len() >= max_live {
+                mgr.windows.keys().copied().min_by_key(|id| id.0)
+            } else {
+                None
+            }
+        };
+        if let Some(evict_id) = oldest_to_hide {
+            Self::hide_pin_internal(entity.clone(), evict_id, false, cx);
+        }
+
+        let pin_id = entity.update(cx, |this, _| {
+            this.next_pin_id += 1;
+            PinId(this.next_pin_id)
+        });
+
+        let active_group = entity.read(cx).active_group;
+        let open_now = group_id == active_group;
+
+        let item = PinItem {
+            id: pin_id,
+            group_id,
+            content,
+            transform,
+            opacity: opacity.clamp(0.1, 1.0),
+            click_through: false,
+            visible: open_now,
+            thumbnail_mode,
+            color_picker_active: false,
+            color_format: ColorFormat::Hex,
+            annotations,
+            created_at_ms: unix_millis(),
+        };
+
+        let pin_entity = cx.new(|_| item);
+        entity.update(cx, |this, cx| {
+            this.pins.insert(pin_id, pin_entity.clone());
+            cx.notify();
+        });
+
+        Self::schedule_backup(entity.clone(), cx);
+
+        if !open_now {
+            return;
+        }
+
+        let options = pin_window_options(bounds, monitor);
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        let pin_clone = pin_entity.clone();
+        let mgr_weak = entity.downgrade();
+
+        let open_task = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| PinWindowView::new(pin_clone, mgr_weak, window, cx))
+        });
+
+        cx.spawn(async move |cx: &mut AsyncApp| match open_task.await {
+            Ok(handle) => {
+                let still_visible = cx.update(|cx| {
+                    let visible = pin_entity.read(cx).visible;
+                    if visible {
+                        entity.update(cx, |this, cx| {
+                            this.windows.insert(pin_id, handle);
+                            cx.notify();
+                        });
+                    }
+                    visible
+                });
+                if !still_visible {
+                    let _ = cx.update_window(handle.into(), |_, window, _| window.remove_window());
+                    return;
+                }
+                gpui_compat::apply_native_window_op_async(handle.into(), cx, move |raw| {
+                    if let Err(err) = ext.configure_pin_window(raw, bounds) {
+                        tracing::warn!(%err, "failed to configure native pin window");
+                    }
+                    let _ = ext.set_window_opacity(raw, opacity);
+                });
+            }
+            Err(err) => tracing::error!(%err, "failed to open floating pin window"),
+        })
+        .detach();
+    }
+
+    pub fn hide_pin(entity: Entity<Self>, pin_id: PinId, cx: &mut App) {
+        Self::hide_pin_internal(entity, pin_id, true, cx);
+    }
+
+    fn hide_pin_internal(entity: Entity<Self>, pin_id: PinId, show_toast: bool, cx: &mut App) {
+        Self::close_context_menu(entity.clone(), cx);
+        let (pin_opt, handle_opt) = entity.update(cx, |this, cx| {
+            let handle = this.windows.remove(&pin_id);
+            let pin = this.pins.get(&pin_id).cloned();
+            cx.notify();
+            (pin, handle)
+        });
+
+        if let Some(pin_entity) = pin_opt.clone() {
+            pin_entity.update(cx, |pin, cx| {
+                pin.visible = false;
+                cx.notify();
+            });
+        }
+        Self::schedule_backup(entity, cx);
+        if show_toast && handle_opt.is_some() {
+            let title = cx
+                .global::<AppStore>()
+                .config
+                .read(cx)
+                .strings
+                .toast
+                .pin_hidden
+                .clone();
+            ToastManager::info(title, None, cx);
+        }
+
+        let Some(handle) = handle_opt else {
+            return;
+        };
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let mut saved_origin = None;
+            gpui_compat::apply_native_window_op_async(handle.into(), cx, |raw| {
+                if let Ok(frame) = ext.window_frame_global(raw) {
+                    saved_origin = Some(LogicalPoint::new(frame.x, frame.y));
+                }
+                let _ = ext.prepare_close(raw);
+            });
+            if let (Some(pin_entity), Some(origin)) = (pin_opt, saved_origin) {
+                cx.update(|cx| {
+                    pin_entity.update(cx, |pin, _| pin.transform.origin = origin);
+                });
+            }
+            let _ = cx.update_window(handle.into(), |_, window, _| window.remove_window());
+        })
+        .detach();
+    }
+
+    /// Permanently destroy a pin and remove it from backup state.
+    pub fn close_pin(entity: Entity<Self>, pin_id: PinId, cx: &mut App) {
+        Self::close_pin_with_feedback(entity, pin_id, true, cx);
+    }
+
+    pub fn close_pin_with_feedback(
+        entity: Entity<Self>,
+        pin_id: PinId,
+        show_toast: bool,
+        cx: &mut App,
+    ) {
+        Self::close_context_menu(entity.clone(), cx);
+        let handle_opt = entity.update(cx, |this, cx| {
+            this.pins.remove(&pin_id);
+            let h = this.windows.remove(&pin_id);
+            cx.notify();
+            h
+        });
+        Self::schedule_backup(entity, cx);
+
+        if let Some(handle) = handle_opt {
+            gpui_compat::close_windows_deferred(vec![handle.into()], cx);
+            if show_toast {
+                let title = cx
+                    .global::<AppStore>()
+                    .config
+                    .read(cx)
+                    .strings
+                    .toast
+                    .pin_destroyed
+                    .clone();
+                ToastManager::info(title, None, cx);
+            }
+        }
+    }
+
+    pub fn set_pin_click_through(entity: Entity<Self>, pin_id: PinId, enabled: bool, cx: &mut App) {
+        let (pin_opt, handle_opt) = {
+            let guard = entity.read(cx);
+            (
+                guard.pins.get(&pin_id).cloned(),
+                guard.windows.get(&pin_id).copied(),
+            )
+        };
+        if let Some(pin_entity) = pin_opt {
+            pin_entity.update(cx, |pin, cx| {
+                pin.click_through = enabled;
+                cx.notify();
+            });
+        }
+        if let Some(handle) = handle_opt {
+            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+            gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
+                let _ = ext.set_click_through(raw, enabled);
+            });
+            if enabled {
+                let t = cx
+                    .global::<AppStore>()
+                    .config
+                    .read(cx)
+                    .strings
+                    .toast
+                    .clone();
+                ToastManager::info(t.pin_click_through_on, Some(t.pin_click_through_hint), cx);
+            }
+        }
+    }
+
+    /// Move a pin into another group; hides it if the target group is not currently active.
+    pub fn set_pin_group(entity: Entity<Self>, pin_id: PinId, group_id: PinGroupId, cx: &mut App) {
+        let active_group = entity.read(cx).active_group;
+        if let Some(pin_entity) = entity.read(cx).pins.get(&pin_id).cloned() {
+            pin_entity.update(cx, |pin, cx| {
+                pin.group_id = group_id;
+                cx.notify();
+            });
+        }
+        if group_id != active_group {
+            Self::hide_pin_internal(entity, pin_id, false, cx);
+        } else {
+            Self::schedule_backup(entity, cx);
+        }
+        let (title, group_name) = {
+            let s = &cx.global::<AppStore>().config.read(cx).strings;
+            (s.toast.group_moved.clone(), group_display_name(s, group_id))
+        };
+        ToastManager::info(title, Some(group_name), cx);
+    }
+
+    /// Switch the active pin group, hiding open pins from other groups and revealing pins in `group_id`.
+    pub fn switch_active_group(entity: Entity<Self>, group_id: PinGroupId, cx: &mut App) {
+        Self::close_context_menu(entity.clone(), cx);
+        let prev = entity.update(cx, |this, cx| {
+            let old = this.active_group;
+            this.active_group = group_id;
+            cx.notify();
+            old
+        });
+        if prev == group_id {
+            return;
+        }
+
+        // Hide currently open pins not in `group_id`.
+        let to_hide: Vec<PinId> = {
+            let mgr = entity.read(cx);
+            mgr.windows
+                .keys()
+                .copied()
+                .filter(|id| {
+                    mgr.pins
+                        .get(id)
+                        .is_some_and(|p| p.read(cx).group_id != group_id)
+                })
+                .collect()
+        };
+        for id in to_hide {
+            Self::hide_pin_internal(entity.clone(), id, false, cx);
+        }
+
+        // Show pins belonging to `group_id` that aren't currently open.
+        let to_show: Vec<(PinId, Entity<PinItem>)> = {
+            let mgr = entity.read(cx);
+            mgr.pins
+                .iter()
+                .filter(|(id, p)| !mgr.windows.contains_key(id) && p.read(cx).group_id == group_id)
+                .map(|(id, p)| (*id, p.clone()))
+                .collect()
+        };
+        Self::reopen_pin_entities(entity.clone(), to_show, cx);
+        Self::schedule_backup(entity, cx);
+        let (title, group_name) = {
+            let s = &cx.global::<AppStore>().config.read(cx).strings;
+            (
+                s.toast.group_switched.clone(),
+                group_display_name(s, group_id),
+            )
+        };
+        ToastManager::info(title, Some(group_name), cx);
+    }
+
+    fn reopen_pin_entities(
+        entity: Entity<Self>,
+        items: Vec<(PinId, Entity<PinItem>)>,
+        cx: &mut App,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let monitors = cx
+            .global::<AppServices>()
+            .platform
+            .capturer
+            .list_monitors()
+            .unwrap_or_default();
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+
+        for (id, pin_entity) in items {
+            let item = pin_entity.update(cx, |pin, cx| {
+                pin.visible = true;
+                cx.notify();
+                pin.clone()
+            });
+            let (w, h) = item.target_logical_size();
+            let bounds = LogicalRect::new(item.transform.origin.x, item.transform.origin.y, w, h);
+            let mon = pick_monitor_for_point(
+                &monitors,
+                Some(LogicalPoint::new(
+                    bounds.x + bounds.width * 0.5,
+                    bounds.y + bounds.height * 0.5,
+                )),
+            );
+            let options = pin_window_options(bounds, mon.as_ref());
+            let ext_clone = Arc::clone(&ext);
+            let pin_clone = pin_entity.clone();
+            let mgr_weak = entity.downgrade();
+
+            let open_task = cx.open_window(options, move |window, cx| {
+                cx.new(|cx| PinWindowView::new(pin_clone, mgr_weak, window, cx))
+            });
+            let mgr = entity.clone();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                if let Ok(handle) = open_task.await {
+                    cx.update(|cx| {
+                        mgr.update(cx, |this, cx| {
+                            this.windows.insert(id, handle);
+                            cx.notify();
+                        });
+                    });
+                    gpui_compat::apply_native_window_op_async(handle.into(), cx, move |raw| {
+                        let _ = ext_clone.configure_pin_window(raw, bounds);
+                        let _ = ext_clone.set_window_opacity(raw, item.opacity);
+                        let _ = ext_clone.set_click_through(raw, item.click_through);
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    pub fn toggle_all_visibility(entity: Entity<Self>, cx: &mut App) {
+        Self::close_context_menu(entity.clone(), cx);
+        let has_open_windows = !entity.read(cx).windows.is_empty();
+
+        if has_open_windows {
+            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+            let pairs: Vec<(Entity<PinItem>, WindowHandle<PinWindowView>)> =
+                entity.update(cx, |this, cx| {
+                    let drained: Vec<_> = this.windows.drain().collect();
+                    cx.notify();
+                    drained
+                        .into_iter()
+                        .filter_map(|(id, h)| Some((this.pins.get(&id)?.clone(), h)))
+                        .collect()
+                });
+            let hidden_count = pairs.len();
+
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                for (pin_entity, handle) in pairs {
+                    let mut saved_origin = None;
+                    gpui_compat::apply_native_window_op_async(handle.into(), cx, |raw| {
+                        if let Ok(frame) = ext.window_frame_global(raw) {
+                            saved_origin = Some(LogicalPoint::new(frame.x, frame.y));
+                        }
+                        let _ = ext.prepare_close(raw);
+                    });
+                    cx.update(|cx| {
+                        pin_entity.update(cx, |pin, cx| {
+                            if let Some(origin) = saved_origin {
+                                pin.transform.origin = origin;
+                            }
+                            pin.visible = false;
+                            cx.notify();
+                        });
+                    });
+                    let _ = cx.update_window(handle.into(), |_, window, _| window.remove_window());
+                }
+            })
+            .detach();
+            let title = cx
+                .global::<AppStore>()
+                .config
+                .read(cx)
+                .strings
+                .toast
+                .pins_hidden
+                .clone();
+            ToastManager::info(format!("{title} ({hidden_count})"), None, cx);
+        } else {
+            let active_group = entity.read(cx).active_group;
+            let items: Vec<(PinId, Entity<PinItem>)> = entity
+                .read(cx)
+                .pins
+                .iter()
+                .filter(|(_, p)| p.read(cx).group_id == active_group)
+                .map(|(id, e)| (*id, e.clone()))
+                .collect();
+            let shown_count = items.len();
+            let t = cx
+                .global::<AppStore>()
+                .config
+                .read(cx)
+                .strings
+                .toast
+                .clone();
+            if shown_count == 0 {
+                ToastManager::info(t.pins_none, None, cx);
+            } else {
+                Self::reopen_pin_entities(entity.clone(), items, cx);
+                ToastManager::info(format!("{} ({shown_count})", t.pins_shown), None, cx);
+            }
+        }
+        Self::schedule_backup(entity, cx);
+    }
+
+    /// Global escape hatch: disable click-through across all live pin windows so nothing is ever lost.
+    pub fn disable_all_click_through(entity: Entity<Self>, cx: &mut App) {
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        let pairs: Vec<(Entity<PinItem>, WindowHandle<PinWindowView>)> = {
+            let guard = entity.read(cx);
+            guard
+                .windows
+                .iter()
+                .filter_map(|(id, handle)| Some((guard.pins.get(id)?.clone(), *handle)))
+                .collect()
+        };
+
+        let mut cleared_count = 0usize;
+        for (pin_entity, handle) in pairs {
+            let was_enabled = pin_entity.update(cx, |pin, cx| {
+                let prev = pin.click_through;
+                pin.click_through = false;
+                cx.notify();
+                prev
+            });
+            if was_enabled {
+                cleared_count += 1;
+            }
+            let ext_clone = Arc::clone(&ext);
+            gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
+                let _ = ext_clone.set_click_through(raw, false);
+            });
+        }
+        let t = cx
+            .global::<AppStore>()
+            .config
+            .read(cx)
+            .strings
+            .toast
+            .clone();
+        if cleared_count > 0 {
+            ToastManager::success(
+                format!("{} ({cleared_count})", t.click_through_cleared),
+                None,
+                cx,
+            );
+        } else {
+            ToastManager::info(t.click_through_none, None, cx);
+        }
+    }
+}
+
+fn group_display_name(strings: &Strings, gid: PinGroupId) -> String {
+    match gid.0 {
+        1 => strings.pin_menu.group_work.clone(),
+        2 => strings.pin_menu.group_ref.clone(),
+        _ => strings.pin_menu.group_default.clone(),
+    }
+}
+
+fn pick_monitor_for_point(
+    monitors: &[MonitorInfo],
+    point: Option<LogicalPoint>,
+) -> Option<MonitorInfo> {
+    if let Some(pt) = point
+        && let Some(found) = monitors.iter().find(|m| m.logical_bounds.contains(pt))
+    {
+        return Some(found.clone());
+    }
+    monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .or_else(|| monitors.first())
+        .cloned()
+}
+
+fn fit_within_monitor(w: f32, h: f32, monitor: Option<&MonitorInfo>) -> (f32, f32) {
+    let Some(mon) = monitor else {
+        return (w.clamp(80.0, 960.0), h.clamp(80.0, 720.0));
+    };
+    let max_w = (mon.logical_bounds.width * 0.8).max(160.0);
+    let max_h = (mon.logical_bounds.height * 0.8).max(120.0);
+    let ratio = (max_w / w.max(1.0)).min(max_h / h.max(1.0)).min(1.0);
+    ((w * ratio).max(48.0), (h * ratio).max(48.0))
+}
+
+fn place_near_cursor(
+    w: f32,
+    h: f32,
+    cursor: Option<LogicalPoint>,
+    monitor: Option<&MonitorInfo>,
+) -> LogicalRect {
+    let raw = match cursor {
+        Some(c) => LogicalRect::new(c.x - w * 0.5, c.y - h * 0.5, w, h),
+        None => match monitor {
+            Some(m) => LogicalRect::new(
+                m.logical_bounds.x + (m.logical_bounds.width - w) * 0.5,
+                m.logical_bounds.y + (m.logical_bounds.height - h) * 0.5,
+                w,
+                h,
+            ),
+            None => LogicalRect::new(160.0, 140.0, w, h),
+        },
+    };
+    match monitor {
+        Some(m) => raw.clamp_within(m.logical_bounds),
+        None => raw,
+    }
+}
+
+pub(crate) fn format_from_path(
+    path: &std::path::Path,
+    fallback: OutputImageFormat,
+) -> OutputImageFormat {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => OutputImageFormat::Png,
+        Some("jpg" | "jpeg") => OutputImageFormat::Jpeg,
+        Some("webp") => OutputImageFormat::WebP,
+        _ => fallback,
+    }
+}
+
+fn unix_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}

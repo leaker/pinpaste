@@ -1,0 +1,23 @@
+[package]
+name = "pinpaste-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+image.workspace = true
+pinpaste-core.workspace = true
+pinpaste-platform.workspace = true
+pinpaste-render.workspace = true
+raw-window-handle.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

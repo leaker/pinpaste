@@ -1,0 +1,18 @@
+[package]
+name = "pinpaste"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+pinpaste-core.workspace = true
+pinpaste-platform.workspace = true
+pinpaste-render.workspace = true
+pinpaste-ui.workspace = true
+single-instance.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
