@@ -8,7 +8,7 @@ use gpui::{
     MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, ScrollEvent,
     Styled, StyledImage, UTF16Selection, Window, canvas, div, img, point, px, rgb, rgba, size,
 };
-use pinpaste_core::annotation::{AnnotationStyle, AnnotationTool, ShapeFillMode};
+use pinpaste_core::annotation::{AnnotationStyle, AnnotationTool, MosaicEffect, ShapeFillMode};
 use pinpaste_core::geometry::{LogicalPoint, MonitorInfo};
 use pinpaste_core::snip::{BgraFrame, ResizeHandle, SnipDragMode, SnipPhase, SnipSession};
 
@@ -25,7 +25,7 @@ use crate::gpui_compat;
 use crate::scrubber::{
     ScrubKeyOutcome, ScrubPointerEnd, ScrubberSpec, ScrubberState, scroll_delta_y,
 };
-use crate::snip::canvas_layer::render_annotation_layers;
+use crate::snip::canvas_layer::{LiveRedactionPreview, render_annotation_layers};
 use crate::snip::magnifier::render_magnifier;
 use crate::snip::toolbar::{ColorTarget, SnipScrubberId, render_snip_toolbar};
 use crate::state::{AppServices, AppStore, SnipCommitMode, SnipCoordinator};
@@ -37,6 +37,7 @@ pub struct SnipOverlayView {
     monitor: MonitorInfo,
     source_frame: Arc<BgraFrame>,
     frozen_image: Option<Arc<RenderImage>>,
+    redaction_preview: LiveRedactionPreview,
     session: Entity<SnipSession>,
     focus_handle: FocusHandle,
     scrubber: ScrubberState<SnipScrubberId>,
@@ -65,6 +66,7 @@ impl SnipOverlayView {
             monitor,
             source_frame: Arc::new(frame),
             frozen_image,
+            redaction_preview: LiveRedactionPreview::default(),
             session,
             focus_handle,
             scrubber: ScrubberState::default(),
@@ -116,7 +118,7 @@ impl SnipOverlayView {
                     st.mosaic_block_size = val.round().clamp(3.0, 24.0) as u32;
                 }),
                 SnipScrubberId::BlurSigma => s.update_active_style(|st| {
-                    st.blur_sigma = val.clamp(2.0, 30.0);
+                    st.blur_sigma = val.clamp(1.0, 24.0);
                 }),
                 SnipScrubberId::StepNext => {
                     s.step_counter = val.round().clamp(1.0, 99.0) as u32;
@@ -664,7 +666,7 @@ impl EntityInputHandler for SnipOverlayView {
 }
 
 impl Render for SnipOverlayView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (
             phase,
             active_rect,
@@ -876,7 +878,12 @@ impl Render for SnipOverlayView {
                 this.select_tool(AnnotationTool::Mosaic, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectToolBlur, _, cx| {
-                this.select_tool(AnnotationTool::GaussianBlur, cx);
+                if this.session.read(cx).active_tool != Some(AnnotationTool::Mosaic) {
+                    this.select_tool(AnnotationTool::Mosaic, cx);
+                }
+                this.update_style_and_persist(cx, |st| {
+                    st.mosaic_effect = MosaicEffect::Blur;
+                });
             }))
             .on_action(cx.listener(|this, _: &SelectToolText, _, cx| {
                 this.select_tool(AnnotationTool::Text, cx);
@@ -903,11 +910,24 @@ impl Render for SnipOverlayView {
             );
         }
 
-        // Live vector/spotlight/mosaic/blur/step/text annotations inside the active selection.
+        // Live pixel-exact frosted Gaussian blur / pixelation redaction layer (1:1 with export).
+        if let Some(sel) = selection
+            && let Some(redaction_img) = self.redaction_preview.render_for_snip(
+                &self.source_frame,
+                &self.monitor,
+                sel,
+                &items,
+                draft.as_ref(),
+                window,
+            )
+        {
+            root = root.child(redaction_img);
+        }
+
+        // Live vector/spotlight/step/text annotations inside the active selection.
         if let Some(sel) = selection {
             for layer in render_annotation_layers(
                 &self.monitor,
-                &self.source_frame,
                 sel,
                 &items,
                 draft.as_ref(),

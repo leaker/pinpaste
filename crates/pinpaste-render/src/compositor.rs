@@ -1,10 +1,10 @@
 use std::sync::{Arc, OnceLock};
 
 use pinpaste_core::annotation::{
-    AnnotationGeometry, AnnotationItem, ArrowStyle, STEP_BADGE_FONT_BYTES, STEP_BADGE_FONT_FAMILY,
-    StrokeDash, TextBackground, adjusted_ellipse_for_align, adjusted_rect_for_align,
-    compute_arrow_head, compute_tapered_arrow_polygon, estimate_text_line_width,
-    point_in_rounded_rect, rounded_rect_points, step_badge_font_size,
+    AnnotationGeometry, AnnotationItem, ArrowStyle, MosaicEffect, STEP_BADGE_FONT_BYTES,
+    STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, adjusted_ellipse_for_align,
+    adjusted_rect_for_align, compute_arrow_head, compute_tapered_arrow_polygon,
+    estimate_text_line_width, point_in_rounded_rect, rounded_rect_points, step_badge_font_size,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, PhysicalRect, Vec2};
@@ -15,7 +15,39 @@ use tiny_skia::{
 };
 
 use crate::RenderError;
-use crate::filters::{generate_gaussian_blur, generate_mosaic};
+use crate::filters::{generate_gaussian_blur_sigma, generate_mosaic};
+
+/// Reusable per-crop filtered-frame cache so live GPU redaction preview never recomputes full
+/// Gaussian blur / pixelation across every pointer-move frame during a brush drag.
+#[derive(Default)]
+pub struct RedactionFilterCache {
+    blur: Option<(u32, BgraFrame)>,
+    mosaic: Option<(u32, BgraFrame)>,
+}
+
+impl RedactionFilterCache {
+    pub fn clear(&mut self) {
+        self.blur = None;
+        self.mosaic = None;
+    }
+
+    pub fn get_blur<'a>(&'a mut self, base: &BgraFrame, sigma: f32) -> &'a BgraFrame {
+        let clamped = sigma.clamp(0.5, 48.0);
+        let key = (clamped * 10.0).round() as u32;
+        if self.blur.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.blur = Some((key, generate_gaussian_blur_sigma(base, key as f32 / 10.0)));
+        }
+        &self.blur.as_ref().expect("populated above").1
+    }
+
+    pub fn get_mosaic<'a>(&'a mut self, base: &BgraFrame, block_size: u32) -> &'a BgraFrame {
+        let bs = block_size.max(2);
+        if self.mosaic.as_ref().is_none_or(|(k, _)| *k != bs) {
+            self.mosaic = Some((bs, generate_mosaic(base, bs)));
+        }
+        &self.mosaic.as_ref().expect("populated above").1
+    }
+}
 
 fn system_fontdb() -> &'static Arc<fontdb::Database> {
     static FONT_DB: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
@@ -197,6 +229,146 @@ impl OffscreenCompositor {
         })
     }
 
+    /// Render all redaction annotations (`GaussianBlur`, `Mosaic`, `RedactRect`) into a tight
+    /// physical bounding region blended smoothly over `base`.
+    ///
+    /// Shared 1:1 between GPUI live preview (`img(...)`) and `OffscreenCompositor::composite` so
+    /// on-screen frosted Gaussian blur / pixelation matches the exported PNG pixel-for-pixel.
+    pub fn build_redaction_overlay_region(
+        base: &BgraFrame,
+        annotations: &[AnnotationItem],
+        cache: &mut RedactionFilterCache,
+    ) -> Option<(PhysicalRect, BgraFrame)> {
+        if base.width == 0 || base.height == 0 {
+            return None;
+        }
+        let bw = base.width as i32;
+        let bh = base.height as i32;
+
+        // Compute tight integer union bounding box of every redaction item.
+        let mut bx0 = bw;
+        let mut by0 = bh;
+        let mut bx1 = 0i32;
+        let mut by1 = 0i32;
+        let mut has_any = false;
+
+        for item in annotations {
+            match &item.geometry {
+                AnnotationGeometry::GaussianBlur {
+                    strokes,
+                    brush_radius,
+                    ..
+                }
+                | AnnotationGeometry::Mosaic {
+                    strokes,
+                    brush_radius,
+                    ..
+                } => {
+                    if strokes.is_empty() {
+                        continue;
+                    }
+                    let pad = brush_radius.max(2.0).ceil() as i32 + 2;
+                    for pt in strokes {
+                        bx0 = bx0.min(pt.x.floor() as i32 - pad);
+                        by0 = by0.min(pt.y.floor() as i32 - pad);
+                        bx1 = bx1.max(pt.x.ceil() as i32 + pad);
+                        by1 = by1.max(pt.y.ceil() as i32 + pad);
+                    }
+                    has_any = true;
+                }
+                AnnotationGeometry::RedactRect { min, max, .. } => {
+                    let x0 = min.x.min(max.x).floor() as i32 - 1;
+                    let y0 = min.y.min(max.y).floor() as i32 - 1;
+                    let x1 = min.x.max(max.x).ceil() as i32 + 1;
+                    let y1 = min.y.max(max.y).ceil() as i32 + 1;
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    bx0 = bx0.min(x0);
+                    by0 = by0.min(y0);
+                    bx1 = bx1.max(x1);
+                    by1 = by1.max(y1);
+                    has_any = true;
+                }
+                _ => {}
+            }
+        }
+
+        if !has_any {
+            return None;
+        }
+        bx0 = bx0.clamp(0, bw);
+        by0 = by0.clamp(0, bh);
+        bx1 = bx1.clamp(0, bw);
+        by1 = by1.clamp(0, bh);
+        if bx1 <= bx0 || by1 <= by0 {
+            return None;
+        }
+
+        let rw = (bx1 - bx0) as u32;
+        let rh = (by1 - by0) as u32;
+        let mut out = vec![0u8; (rw * rh * 4) as usize];
+
+        // Seed tight region directly from `base` so feathered edges blend smoothly with zero dark fringe.
+        for row in 0..rh {
+            let src_off = ((by0 as u32 + row) * base.stride + (bx0 as u32) * 4) as usize;
+            let dst_off = (row * rw * 4) as usize;
+            let row_len = (rw * 4) as usize;
+            out[dst_off..dst_off + row_len]
+                .copy_from_slice(&base.pixels[src_off..src_off + row_len]);
+        }
+
+        for item in annotations {
+            match &item.geometry {
+                AnnotationGeometry::GaussianBlur {
+                    strokes,
+                    brush_radius,
+                    sigma,
+                } => {
+                    let filtered = cache.get_blur(base, *sigma);
+                    let r = brush_radius.max(2.0);
+                    let feather = (r * 0.22).clamp(1.2, 2.5);
+                    blend_stroke_into_region(
+                        &mut out, bx0, by0, rw, rh, filtered, strokes, r, feather,
+                    );
+                }
+                AnnotationGeometry::Mosaic {
+                    strokes,
+                    brush_radius,
+                    block_size,
+                } => {
+                    let filtered = cache.get_mosaic(base, *block_size);
+                    let r = brush_radius.max(2.0);
+                    blend_stroke_into_region(&mut out, bx0, by0, rw, rh, filtered, strokes, r, 1.0);
+                }
+                AnnotationGeometry::RedactRect {
+                    min,
+                    max,
+                    effect,
+                    block_size,
+                    sigma,
+                } => {
+                    let filtered = match effect {
+                        MosaicEffect::Blur => cache.get_blur(base, *sigma),
+                        MosaicEffect::Pixelate => cache.get_mosaic(base, *block_size),
+                    };
+                    blend_rect_into_region(&mut out, bx0, by0, rw, rh, filtered, *min, *max);
+                }
+                _ => {}
+            }
+        }
+
+        Some((
+            PhysicalRect::new(bx0, by0, rw, rh),
+            BgraFrame {
+                width: rw,
+                height: rh,
+                stride: rw * 4,
+                pixels: out.into(),
+            },
+        ))
+    }
+
     pub fn composite(
         base: &BgraFrame,
         annotations: &[AnnotationItem],
@@ -224,15 +396,41 @@ impl OffscreenCompositor {
             }
         }
 
-        // Pass 1: Unified spotlight dimming mask (all spotlight cutouts remain bright together,
+        // Pass 1: Unified pixel-accurate redaction layer (frosted Gaussian blur & pixelation),
+        // identical to GPUI's live preview overlay and rendered underneath vector overlays.
+        let mut redaction_cache = RedactionFilterCache::default();
+        if let Some((rect, region)) =
+            Self::build_redaction_overlay_region(base, annotations, &mut redaction_cache)
+        {
+            let dst = pixmap.data_mut();
+            let pw = base.width as usize;
+            let rx0 = rect.x.max(0) as usize;
+            let ry0 = rect.y.max(0) as usize;
+            for y in 0..region.height as usize {
+                let src_row = y * region.stride as usize;
+                let dst_row = (ry0 + y) * pw * 4;
+                for x in 0..region.width as usize {
+                    let s = src_row + x * 4;
+                    let d = dst_row + (rx0 + x) * 4;
+                    let b = region.pixels[s];
+                    let g = region.pixels[s + 1];
+                    let r = region.pixels[s + 2];
+                    let a = region.pixels[s + 3];
+                    let af = a as f32 / 255.0;
+                    dst[d] = (r as f32 * af).round() as u8;
+                    dst[d + 1] = (g as f32 * af).round() as u8;
+                    dst[d + 2] = (b as f32 * af).round() as u8;
+                    dst[d + 3] = a;
+                }
+            }
+        }
+
+        // Pass 2: Unified spotlight dimming mask (all spotlight cutouts remain bright together,
         // and annotations drawn afterward stay sharp above the dimmed surround).
         render_spotlights(&mut pixmap, annotations);
 
-        let mut mosaic_cache: Option<(u32, BgraFrame)> = None;
-        let mut blur_cache: Option<(u32, BgraFrame)> = None;
-
         for item in annotations {
-            render_annotation(&mut pixmap, base, item, &mut mosaic_cache, &mut blur_cache);
+            render_annotation(&mut pixmap, item);
         }
 
         // Convert premultiplied RGBA pixmap back to straight BGRA.
@@ -396,13 +594,7 @@ fn render_spotlights(pixmap: &mut Pixmap, annotations: &[AnnotationItem]) {
     }
 }
 
-fn render_annotation(
-    pixmap: &mut Pixmap,
-    base: &BgraFrame,
-    item: &AnnotationItem,
-    mosaic_cache: &mut Option<(u32, BgraFrame)>,
-    blur_cache: &mut Option<(u32, BgraFrame)>,
-) {
+fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
     let alpha = ((item.style.color.a as f32 / 255.0) * item.style.opacity).clamp(0.0, 1.0);
     let paint = make_paint(item.style.color, item.style.opacity);
     let fill_paint = make_paint(item.style.effective_fill_color(), item.style.opacity);
@@ -600,33 +792,10 @@ fn render_annotation(
         AnnotationGeometry::Spotlight { .. } => {
             // Rendered in the unified pass (`render_spotlights`) before foreground overlays.
         }
-        AnnotationGeometry::Mosaic {
-            strokes,
-            brush_radius,
-            block_size,
-        } => {
-            let bs = (*block_size).max(2);
-            let need_regen = mosaic_cache.as_ref().is_none_or(|(b, _)| *b != bs);
-            if need_regen {
-                *mosaic_cache = Some((bs, generate_mosaic(base, bs)));
-            }
-            if let Some((_, ref filtered)) = *mosaic_cache {
-                stamp_filtered_strokes(pixmap, filtered, strokes, *brush_radius);
-            }
-        }
-        AnnotationGeometry::GaussianBlur {
-            strokes,
-            brush_radius,
-            sigma,
-        } => {
-            let radius = sigma.round().clamp(2.0, 30.0) as u32;
-            let need_regen = blur_cache.as_ref().is_none_or(|(r, _)| *r != radius);
-            if need_regen {
-                *blur_cache = Some((radius, generate_gaussian_blur(base, radius)));
-            }
-            if let Some((_, ref filtered)) = *blur_cache {
-                stamp_filtered_strokes(pixmap, filtered, strokes, *brush_radius);
-            }
+        AnnotationGeometry::Mosaic { .. }
+        | AnnotationGeometry::GaussianBlur { .. }
+        | AnnotationGeometry::RedactRect { .. } => {
+            // Rendered in the unified pixel-accurate redaction pass before vector overlays.
         }
         AnnotationGeometry::Text {
             origin,
@@ -667,64 +836,184 @@ fn render_annotation(
     }
 }
 
-/// Stamp pixels from a pre-filtered BGRA frame (mosaic or blur) along circular brush strokes.
-fn stamp_filtered_strokes(
-    pixmap: &mut Pixmap,
+/// Blend a smooth capsule-distance brush stroke from `filtered` into an opaque BGRA sub-region
+/// using a continuous `smoothstep` feathered coverage mask (zero scalloped dab seams).
+#[allow(clippy::too_many_arguments)]
+fn blend_stroke_into_region(
+    out: &mut [u8],
+    rx0: i32,
+    ry0: i32,
+    rw: u32,
+    rh: u32,
     filtered: &BgraFrame,
     strokes: &[Vec2],
-    brush_radius: f32,
+    radius: f32,
+    feather: f32,
 ) {
-    if strokes.is_empty() {
+    if strokes.is_empty() || rw == 0 || rh == 0 {
         return;
     }
-    let r = brush_radius.max(2.0);
-    let r_sq = r * r;
-    let pw = pixmap.width();
-    let w = pw as i32;
-    let h = pixmap.height() as i32;
-    let dst = pixmap.data_mut();
+    let rx1 = rx0 + rw as i32;
+    let ry1 = ry0 + rh as i32;
+    let pad = radius.ceil() as i32 + 1;
 
-    // Interpolate along segments so fast brush movement never leaves gaps.
-    let mut centers: Vec<Vec2> = Vec::with_capacity(strokes.len() * 2);
-    centers.push(strokes[0]);
-    for seg in strokes.windows(2) {
-        let dx = seg[1].x - seg[0].x;
-        let dy = seg[1].y - seg[0].y;
-        let dist = dx.hypot(dy);
-        let step = (r * 0.4).max(2.0);
-        let steps = (dist / step).ceil().max(1.0) as usize;
-        for i in 1..=steps {
-            let t = i as f32 / steps as f32;
-            centers.push(Vec2::new(seg[0].x + dx * t, seg[0].y + dy * t));
+    let mut ix0 = rx1;
+    let mut iy0 = ry1;
+    let mut ix1 = rx0;
+    let mut iy1 = ry0;
+    for pt in strokes {
+        ix0 = ix0.min(pt.x.floor() as i32 - pad);
+        iy0 = iy0.min(pt.y.floor() as i32 - pad);
+        ix1 = ix1.max(pt.x.ceil() as i32 + pad);
+        iy1 = iy1.max(pt.y.ceil() as i32 + pad);
+    }
+    ix0 = ix0.clamp(rx0, rx1);
+    iy0 = iy0.clamp(ry0, ry1);
+    ix1 = ix1.clamp(rx0, rx1);
+    iy1 = iy1.clamp(ry0, ry1);
+    if ix1 <= ix0 || iy1 <= iy0 {
+        return;
+    }
+
+    let lw = (ix1 - ix0) as usize;
+    let lh = (iy1 - iy0) as usize;
+    let mut cov = vec![0.0_f32; lw * lh];
+    let inner_r = (radius - feather).max(0.0);
+    let inv_feather = if feather > 1e-3 { 1.0 / feather } else { 0.0 };
+
+    let mut stamp_segment = |a: Vec2, b: Vec2| {
+        let abx = b.x - a.x;
+        let aby = b.y - a.y;
+        let ab_len_sq = abx * abx + aby * aby;
+        let sx0 = (a.x.min(b.x) - radius - 1.0).floor() as i32;
+        let sy0 = (a.y.min(b.y) - radius - 1.0).floor() as i32;
+        let sx1 = (a.x.max(b.x) + radius + 1.0).ceil() as i32;
+        let sy1 = (a.y.max(b.y) + radius + 1.0).ceil() as i32;
+        let cx0 = sx0.clamp(ix0, ix1);
+        let cy0 = sy0.clamp(iy0, iy1);
+        let cx1 = sx1.clamp(ix0, ix1);
+        let cy1 = sy1.clamp(iy0, iy1);
+        let r_sq = radius * radius;
+
+        for y in cy0..cy1 {
+            let py = y as f32 + 0.5;
+            let row = (y - iy0) as usize * lw;
+            for x in cx0..cx1 {
+                let px = x as f32 + 0.5;
+                let dist_sq = if ab_len_sq < 1e-4 {
+                    let dx = px - a.x;
+                    let dy = py - a.y;
+                    dx * dx + dy * dy
+                } else {
+                    let t = (((px - a.x) * abx + (py - a.y) * aby) / ab_len_sq).clamp(0.0, 1.0);
+                    let dx = px - (a.x + abx * t);
+                    let dy = py - (a.y + aby * t);
+                    dx * dx + dy * dy
+                };
+                if dist_sq >= r_sq {
+                    continue;
+                }
+                let dist = dist_sq.sqrt();
+                let alpha = if dist <= inner_r || inv_feather == 0.0 {
+                    1.0
+                } else {
+                    let t = ((radius - dist) * inv_feather).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                };
+                let slot = &mut cov[row + (x - ix0) as usize];
+                if alpha > *slot {
+                    *slot = alpha;
+                }
+            }
+        }
+    };
+
+    if strokes.len() == 1 {
+        stamp_segment(strokes[0], strokes[0]);
+    } else {
+        for seg in strokes.windows(2) {
+            stamp_segment(seg[0], seg[1]);
         }
     }
 
-    for center in centers {
-        let min_x = (center.x - r).floor().max(0.0) as i32;
-        let max_x = (center.x + r).ceil().min((w - 1) as f32) as i32;
-        let min_y = (center.y - r).floor().max(0.0) as i32;
-        let max_y = (center.y + r).ceil().min((h - 1) as f32) as i32;
-
-        for y in min_y..=max_y {
-            let dy = y as f32 - center.y;
-            let src_row = (y as u32 * filtered.stride) as usize;
-            let dst_row = (y as u32 * pw * 4) as usize;
-            for x in min_x..=max_x {
-                let dx = x as f32 - center.x;
-                if dx * dx + dy * dy > r_sq {
-                    continue;
+    for y in iy0..iy1 {
+        let cov_row = (y - iy0) as usize * lw;
+        let src_row = (y as u32 * filtered.stride) as usize;
+        let dst_row = ((y - ry0) as u32 * rw * 4) as usize;
+        for x in ix0..ix1 {
+            let alpha = cov[cov_row + (x - ix0) as usize];
+            if alpha <= 0.001 {
+                continue;
+            }
+            let s = src_row + (x as usize) * 4;
+            let d = dst_row + ((x - rx0) as usize) * 4;
+            if alpha >= 0.999 {
+                out[d..d + 4].copy_from_slice(&filtered.pixels[s..s + 4]);
+            } else {
+                let inv = 1.0 - alpha;
+                for c in 0..4 {
+                    let blended = out[d + c] as f32 * inv + filtered.pixels[s + c] as f32 * alpha;
+                    out[d + c] = blended.round().clamp(0.0, 255.0) as u8;
                 }
-                let s = src_row + (x as usize) * 4;
-                let d = dst_row + (x as usize) * 4;
-                let b = filtered.pixels[s];
-                let g = filtered.pixels[s + 1];
-                let red = filtered.pixels[s + 2];
-                let a = filtered.pixels[s + 3];
-                let af = a as f32 / 255.0;
-                dst[d] = (red as f32 * af).round() as u8;
-                dst[d + 1] = (g as f32 * af).round() as u8;
-                dst[d + 2] = (b as f32 * af).round() as u8;
-                dst[d + 3] = a;
+            }
+        }
+    }
+}
+
+/// Blend an axis-aligned rectangular redaction from `filtered` into an opaque BGRA sub-region
+/// with exact sub-pixel edge coverage.
+#[allow(clippy::too_many_arguments)]
+fn blend_rect_into_region(
+    out: &mut [u8],
+    rx0: i32,
+    ry0: i32,
+    rw: u32,
+    rh: u32,
+    filtered: &BgraFrame,
+    min: Vec2,
+    max: Vec2,
+) {
+    let x0 = min.x.min(max.x);
+    let y0 = min.y.min(max.y);
+    let x1 = min.x.max(max.x);
+    let y1 = min.y.max(max.y);
+    if x1 - x0 < 0.5 || y1 - y0 < 0.5 {
+        return;
+    }
+    let rx1 = rx0 + rw as i32;
+    let ry1 = ry0 + rh as i32;
+    let cx0 = (x0.floor() as i32).clamp(rx0, rx1);
+    let cy0 = (y0.floor() as i32).clamp(ry0, ry1);
+    let cx1 = (x1.ceil() as i32).clamp(rx0, rx1);
+    let cy1 = (y1.ceil() as i32).clamp(ry0, ry1);
+
+    for y in cy0..cy1 {
+        let py0 = y as f32;
+        let py1 = py0 + 1.0;
+        let cov_y = (py1.min(y1) - py0.max(y0)).clamp(0.0, 1.0);
+        if cov_y <= 0.001 {
+            continue;
+        }
+        let src_row = (y as u32 * filtered.stride) as usize;
+        let dst_row = ((y - ry0) as u32 * rw * 4) as usize;
+        for x in cx0..cx1 {
+            let px0 = x as f32;
+            let px1 = px0 + 1.0;
+            let cov_x = (px1.min(x1) - px0.max(x0)).clamp(0.0, 1.0);
+            let alpha = cov_x * cov_y;
+            if alpha <= 0.001 {
+                continue;
+            }
+            let s = src_row + (x as usize) * 4;
+            let d = dst_row + ((x - rx0) as usize) * 4;
+            if alpha >= 0.999 {
+                out[d..d + 4].copy_from_slice(&filtered.pixels[s..s + 4]);
+            } else {
+                let inv = 1.0 - alpha;
+                for c in 0..4 {
+                    let blended = out[d + c] as f32 * inv + filtered.pixels[s + c] as f32 * alpha;
+                    out[d + c] = blended.round().clamp(0.0, 255.0) as u8;
+                }
             }
         }
     }
@@ -949,8 +1238,45 @@ mod tests {
             m_px.r > 80 && m_px.r < 180,
             "expected mid-gray mosaic pixel, got {m_px:?}"
         );
-        // Untouched corner stays original white
+        // Smooth Gaussian blur over checkerboard also averages cleanly to mid-gray
+        let b_px = out.pixel_at(24, 24).unwrap();
+        assert!(
+            b_px.r > 80 && b_px.r < 180,
+            "expected mid-gray blurred pixel, got {b_px:?}"
+        );
+        // Untouched corner stays original black
         assert_eq!(out.pixel_at(0, 31), Some(Rgba8::rgb(0, 0, 0)));
+
+        // RedactRect (Blur) + live overlay region match composite 1:1
+        let rect_item = AnnotationItem {
+            id: AnnotationId(3),
+            style: AnnotationStyle::default(),
+            geometry: AnnotationGeometry::RedactRect {
+                min: Vec2::new(4.0, 18.0),
+                max: Vec2::new(16.0, 28.0),
+                effect: MosaicEffect::Blur,
+                block_size: 5,
+                sigma: 3.5,
+            },
+            z_index: 2,
+        };
+        let mut cache = RedactionFilterCache::default();
+        let (ov_rect, ov_frame) = OffscreenCompositor::build_redaction_overlay_region(
+            &base,
+            std::slice::from_ref(&rect_item),
+            &mut cache,
+        )
+        .expect("overlay region");
+        let comp = OffscreenCompositor::composite(&base, &[rect_item]).unwrap();
+        for dy in 0..ov_frame.height {
+            for dx in 0..ov_frame.width {
+                assert_eq!(
+                    ov_frame.pixel_at(dx, dy),
+                    comp.pixel_at(ov_rect.x as u32 + dx, ov_rect.y as u32 + dy),
+                    "live overlay and composite must match bit-for-bit at ({dx},{dy})"
+                );
+            }
+        }
     }
 
     #[test]

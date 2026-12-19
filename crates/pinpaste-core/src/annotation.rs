@@ -121,6 +121,24 @@ pub enum TextBackground {
     Bordered,
 }
 
+/// Visual redaction style for the unified Mosaic tool (Snipaste-aligned: smooth Blur default).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MosaicEffect {
+    #[default]
+    Blur,
+    Pixelate,
+}
+
+/// Drawing shape for the unified Mosaic tool: freehand Brush or crisp Rectangle region.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MosaicShape {
+    #[default]
+    Brush,
+    Rect,
+}
+
 fn default_stroke_color() -> Rgba8 {
     Rgba8::rgb(239, 68, 68)
 }
@@ -146,7 +164,7 @@ fn default_mosaic_block_size() -> u32 {
 }
 
 fn default_blur_sigma() -> f32 {
-    8.0
+    4.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -183,6 +201,10 @@ pub struct AnnotationStyle {
     pub text_italic: bool,
     #[serde(default)]
     pub text_bg: TextBackground,
+    #[serde(default)]
+    pub mosaic_effect: MosaicEffect,
+    #[serde(default)]
+    pub mosaic_shape: MosaicShape,
     #[serde(default = "default_mosaic_block_size")]
     pub mosaic_block_size: u32,
     #[serde(default = "default_blur_sigma")]
@@ -206,6 +228,8 @@ impl Default for AnnotationStyle {
             text_bold: false,
             text_italic: false,
             text_bg: TextBackground::None,
+            mosaic_effect: MosaicEffect::Blur,
+            mosaic_shape: MosaicShape::Brush,
             mosaic_block_size: default_mosaic_block_size(),
             blur_sigma: default_blur_sigma(),
         }
@@ -274,14 +298,19 @@ impl AnnotationStyle {
                 ..Self::default()
             },
             AnnotationTool::Mosaic => Self {
-                // `stroke_width` directly represents mosaic brush diameter (~1 text line height).
-                stroke_width: 16.0,
+                // Snipaste-aligned default: silky-smooth Gaussian Blur brush sized to ~1 text line.
+                stroke_width: 18.0,
+                mosaic_effect: MosaicEffect::Blur,
+                mosaic_shape: MosaicShape::Brush,
+                blur_sigma: 4.0,
                 mosaic_block_size: 5,
                 ..Self::default()
             },
             AnnotationTool::GaussianBlur => Self {
-                stroke_width: 6.0,
-                blur_sigma: 8.0,
+                stroke_width: 18.0,
+                mosaic_effect: MosaicEffect::Blur,
+                mosaic_shape: MosaicShape::Brush,
+                blur_sigma: 4.0,
                 ..Self::default()
             },
             AnnotationTool::Select | AnnotationTool::Eraser => Self::default(),
@@ -379,6 +408,13 @@ pub enum AnnotationGeometry {
     GaussianBlur {
         strokes: Vec<Vec2>,
         brush_radius: f32,
+        sigma: f32,
+    },
+    RedactRect {
+        min: Vec2,
+        max: Vec2,
+        effect: MosaicEffect,
+        block_size: u32,
         sigma: f32,
     },
     AnnotationEraser {
@@ -914,6 +950,16 @@ pub fn text_annotation_box(origin: Vec2, content: &str, style: &AnnotationStyle)
 }
 
 impl AnnotationItem {
+    /// Whether this annotation modifies underlying screenshot pixels (Blur / Pixelate redaction).
+    pub fn is_redaction(&self) -> bool {
+        matches!(
+            self.geometry,
+            AnnotationGeometry::Mosaic { .. }
+                | AnnotationGeometry::GaussianBlur { .. }
+                | AnnotationGeometry::RedactRect { .. }
+        )
+    }
+
     /// Scale annotation geometry and stroke/font metrics from logical selection space into
     /// physical pixel space for 1:1 HiDPI export.
     pub fn scaled(&self, scale: f32) -> Self {
@@ -1017,6 +1063,19 @@ impl AnnotationItem {
                 brush_radius: brush_radius * scale,
                 sigma: sigma * scale,
             },
+            AnnotationGeometry::RedactRect {
+                min,
+                max,
+                effect,
+                block_size,
+                sigma,
+            } => AnnotationGeometry::RedactRect {
+                min: s(*min),
+                max: s(*max),
+                effect: *effect,
+                block_size: ((*block_size as f32) * scale).round().max(2.0) as u32,
+                sigma: sigma * scale,
+            },
             AnnotationGeometry::AnnotationEraser { points, radius } => {
                 AnnotationGeometry::AnnotationEraser {
                     points: points.iter().copied().map(s).collect(),
@@ -1113,6 +1172,13 @@ impl AnnotationItem {
                 let r = (*brush_radius).max(tol);
                 strokes.iter().any(|&p| point_distance(pt, p) <= r)
             }
+            AnnotationGeometry::RedactRect { min, max, .. } => {
+                let x0 = min.x.min(max.x);
+                let y0 = min.y.min(max.y);
+                let x1 = min.x.max(max.x);
+                let y1 = min.y.max(max.y);
+                pt.x >= x0 - tol && pt.x <= x1 + tol && pt.y >= y0 - tol && pt.y <= y1 + tol
+            }
             AnnotationGeometry::AnnotationEraser { .. } => false,
         }
     }
@@ -1125,7 +1191,8 @@ impl AnnotationItem {
         };
         match &mut self.geometry {
             AnnotationGeometry::Rect { min, max, .. }
-            | AnnotationGeometry::Spotlight { min, max, .. } => {
+            | AnnotationGeometry::Spotlight { min, max, .. }
+            | AnnotationGeometry::RedactRect { min, max, .. } => {
                 shift(min);
                 shift(max);
             }
@@ -1266,6 +1333,10 @@ impl AnnotationItem {
                 brush_radius,
                 ..
             } => bounds_of_points(strokes.iter().copied(), *brush_radius),
+            AnnotationGeometry::RedactRect { min, max, .. } => Some((
+                Vec2::new(min.x.min(max.x), min.y.min(max.y)),
+                Vec2::new(min.x.max(max.x), min.y.max(max.y)),
+            )),
             AnnotationGeometry::AnnotationEraser { .. } => None,
         }
     }

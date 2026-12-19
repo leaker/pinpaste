@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::annotation::{
     AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationLayer, AnnotationStyle,
-    AnnotationTool, StrokePoint, constrain_point_square, snap_point_45_deg,
+    AnnotationTool, MosaicEffect, MosaicShape, StrokePoint, constrain_point_square,
+    snap_point_45_deg,
 };
 use crate::color::{ColorFormat, Rgba8};
 use crate::geometry::{DisplayId, LogicalPoint, LogicalRect, MonitorInfo, PhysicalPoint, Vec2};
@@ -780,15 +781,33 @@ impl SnipSession {
                 }],
                 is_highlighter: true,
             },
-            AnnotationTool::Mosaic => AnnotationGeometry::Mosaic {
-                strokes: vec![local],
-                brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
-                block_size: style.mosaic_block_size.clamp(3, 32),
-            },
+            AnnotationTool::Mosaic => {
+                if style.mosaic_shape == MosaicShape::Rect {
+                    AnnotationGeometry::RedactRect {
+                        min: local,
+                        max: local,
+                        effect: style.mosaic_effect,
+                        block_size: style.mosaic_block_size.clamp(3, 32),
+                        sigma: style.blur_sigma.clamp(1.0, 30.0),
+                    }
+                } else if style.mosaic_effect == MosaicEffect::Blur {
+                    AnnotationGeometry::GaussianBlur {
+                        strokes: vec![local],
+                        brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
+                        sigma: style.blur_sigma.clamp(1.0, 30.0),
+                    }
+                } else {
+                    AnnotationGeometry::Mosaic {
+                        strokes: vec![local],
+                        brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
+                        block_size: style.mosaic_block_size.clamp(3, 32),
+                    }
+                }
+            }
             AnnotationTool::GaussianBlur => AnnotationGeometry::GaussianBlur {
                 strokes: vec![local],
-                brush_radius: (style.stroke_width * 4.0).max(14.0),
-                sigma: style.blur_sigma.clamp(2.0, 32.0),
+                brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
+                sigma: style.blur_sigma.clamp(1.0, 30.0),
             },
             AnnotationTool::Select
             | AnnotationTool::StepNumber
@@ -809,7 +828,8 @@ impl SnipSession {
         };
         match &mut draft.geometry {
             AnnotationGeometry::Rect { min, max, .. }
-            | AnnotationGeometry::Spotlight { min, max, .. } => {
+            | AnnotationGeometry::Spotlight { min, max, .. }
+            | AnnotationGeometry::RedactRect { min, max, .. } => {
                 *max = if shift_constrained {
                     constrain_point_square(*min, local)
                 } else {
@@ -929,7 +949,8 @@ fn apply_resize_handle(
 fn is_non_trivial_annotation(item: &AnnotationItem) -> bool {
     match &item.geometry {
         AnnotationGeometry::Rect { min, max, .. }
-        | AnnotationGeometry::Spotlight { min, max, .. } => {
+        | AnnotationGeometry::Spotlight { min, max, .. }
+        | AnnotationGeometry::RedactRect { min, max, .. } => {
             (max.x - min.x).abs() >= 2.0 || (max.y - min.y).abs() >= 2.0
         }
         AnnotationGeometry::Ellipse { radii, .. } => radii.x >= 2.0 || radii.y >= 2.0,
@@ -1134,5 +1155,50 @@ mod tests {
         let exported = session.export_tool_styles();
         assert_eq!(exported["rect"].color, Rgba8::rgb(59, 130, 246));
         assert_eq!(exported["brush"].color, Rgba8::rgb(34, 197, 94));
+    }
+
+    #[test]
+    fn mosaic_tool_defaults_to_smooth_blur_brush_and_supports_rect_and_pixelate() {
+        let mut session = SnipSession::new(1, Vec::new(), Vec::new());
+        session.selection = Some(LogicalRect::new(0.0, 0.0, 400.0, 300.0));
+        session.phase = SnipPhase::Editing;
+
+        // Default Mosaic tool uses smooth Gaussian Blur + 18px brush diameter
+        session.set_active_tool(Some(AnnotationTool::Mosaic));
+        assert_eq!(session.current_style.mosaic_effect, MosaicEffect::Blur);
+        assert_eq!(session.current_style.mosaic_shape, MosaicShape::Brush);
+        assert!((session.current_style.stroke_width - 18.0).abs() < 1e-4);
+
+        session.begin_drag(LogicalPoint::new(20.0, 40.0));
+        session.update_drag(LogicalPoint::new(120.0, 40.0));
+        session.finish_drag();
+        assert!(matches!(
+            session.annotations.items[0].geometry,
+            AnnotationGeometry::GaussianBlur { brush_radius, .. } if (brush_radius - 9.0).abs() < 1e-4
+        ));
+
+        // Switch to Rectangle shape + Shift square constraint -> drafts RedactRect
+        session.update_active_style(|st| st.mosaic_shape = MosaicShape::Rect);
+        session.begin_drag(LogicalPoint::new(50.0, 80.0));
+        session.update_drag_ex(LogicalPoint::new(130.0, 110.0), true);
+        session.finish_drag();
+        assert!(matches!(
+            session.annotations.items[1].geometry,
+            AnnotationGeometry::RedactRect { min, max, effect: MosaicEffect::Blur, .. }
+                if ((max.x - min.x) - 80.0).abs() < 1e-3 && ((max.y - min.y) - 80.0).abs() < 1e-3
+        ));
+
+        // Switch to Pixelate + Brush -> drafts Mosaic
+        session.update_active_style(|st| {
+            st.mosaic_effect = MosaicEffect::Pixelate;
+            st.mosaic_shape = MosaicShape::Brush;
+        });
+        session.begin_drag(LogicalPoint::new(20.0, 200.0));
+        session.update_drag(LogicalPoint::new(90.0, 200.0));
+        session.finish_drag();
+        assert!(matches!(
+            session.annotations.items[2].geometry,
+            AnnotationGeometry::Mosaic { block_size: 5, .. }
+        ));
     }
 }

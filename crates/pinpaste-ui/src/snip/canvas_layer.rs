@@ -1,18 +1,286 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Styled,
-    canvas, div, fill, point, px, rgb, rgba, size,
+    AnyElement, Bounds, FontWeight, Hsla, IntoElement, ObjectFit, ParentElement, PathBuilder,
+    Pixels, RenderImage, Styled, StyledImage, Window, canvas, div, fill, img, point, px, rgb, rgba,
+    size,
 };
 use pinpaste_core::annotation::{
-    AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationStyle, ArrowStyle,
+    AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationStyle, ArrowStyle, MosaicEffect,
     STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, adjusted_ellipse_for_align,
     adjusted_rect_for_align, compute_arrow_head, compute_tapered_arrow_polygon, dash_polyline,
     ellipse_points, rounded_rect_points, step_badge_font_size,
 };
 use pinpaste_core::color::Rgba8;
-use pinpaste_core::geometry::{LogicalRect, MonitorInfo, Vec2};
+use pinpaste_core::geometry::{LogicalRect, MonitorInfo, PhysicalRect, Vec2};
 use pinpaste_core::snip::{BgraFrame, TextDraft};
+use pinpaste_render::compositor::{OffscreenCompositor, RedactionFilterCache};
+
+use crate::gpui_compat;
+
+/// Cached real-time GPU redaction preview shared by `SnipOverlayView` and `PinWindowView`.
+///
+/// Uses `OffscreenCompositor::build_redaction_overlay_region` so live frosted Gaussian blur &
+/// pixelation are 100% pixel-identical to PNG export, while dropping stale `RenderImage` handles
+/// from the GPU atlas on every update to keep VRAM strictly bounded.
+#[derive(Default)]
+pub struct LiveRedactionPreview {
+    source_ptr: usize,
+    crop_rect: Option<PhysicalRect>,
+    crop_frame: Option<BgraFrame>,
+    filter_cache: RedactionFilterCache,
+    last_signature: u64,
+    overlay_logical: Option<LogicalRect>,
+    overlay_image: Option<Arc<RenderImage>>,
+}
+
+impl LiveRedactionPreview {
+    fn clear_overlay(&mut self, window: &mut Window) {
+        if let Some(old) = self.overlay_image.take() {
+            let _ = window.drop_image(old);
+        }
+        self.overlay_logical = None;
+        self.last_signature = 0;
+    }
+
+    /// Synchronize the live GPU redaction layer for one monitor's `SnipOverlayView`.
+    pub fn render_for_snip(
+        &mut self,
+        source_frame: &Arc<BgraFrame>,
+        monitor: &MonitorInfo,
+        selection: LogicalRect,
+        items: &[AnnotationItem],
+        draft: Option<&AnnotationItem>,
+        window: &mut Window,
+    ) -> Option<AnyElement> {
+        let has_redactions = items.iter().any(AnnotationItem::is_redaction)
+            || draft.is_some_and(AnnotationItem::is_redaction);
+        if !has_redactions {
+            self.clear_overlay(window);
+            return None;
+        }
+        let local_sel = selection.intersect(monitor.logical_bounds)?;
+        let phys_crop = monitor.logical_rect_to_local_physical(local_sel)?;
+        let src_ptr = Arc::as_ptr(source_frame) as usize;
+        let shift_x = selection.x - local_sel.x;
+        let shift_y = selection.y - local_sel.y;
+        let scale = monitor.scale_factor.max(0.25);
+
+        let sig = hash_redactions(src_ptr, phys_crop, shift_x, shift_y, scale, items, draft);
+        if self.source_ptr == src_ptr
+            && self.crop_rect == Some(phys_crop)
+            && self.last_signature == sig
+        {
+            return self.make_img_element();
+        }
+
+        if self.source_ptr != src_ptr || self.crop_rect != Some(phys_crop) {
+            let cropped = OffscreenCompositor::crop_frame(source_frame, phys_crop).ok()?;
+            self.source_ptr = src_ptr;
+            self.crop_rect = Some(phys_crop);
+            self.crop_frame = Some(cropped);
+            self.filter_cache.clear();
+        }
+
+        let crop_ref = self.crop_frame.as_ref()?;
+        let phys_items = collect_scaled_redactions(items, draft, shift_x, shift_y, scale);
+
+        if let Some((reg_rect, reg_frame)) = OffscreenCompositor::build_redaction_overlay_region(
+            crop_ref,
+            &phys_items,
+            &mut self.filter_cache,
+        ) && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&reg_frame)
+        {
+            if let Some(old) = self.overlay_image.replace(new_img) {
+                let _ = window.drop_image(old);
+            }
+            let x = (local_sel.x - monitor.logical_bounds.x) + reg_rect.x as f32 / scale;
+            let y = (local_sel.y - monitor.logical_bounds.y) + reg_rect.y as f32 / scale;
+            let w = reg_rect.width as f32 / scale;
+            let h = reg_rect.height as f32 / scale;
+            self.overlay_logical = Some(LogicalRect::new(x, y, w, h));
+            self.last_signature = sig;
+            return self.make_img_element();
+        }
+
+        self.clear_overlay(window);
+        None
+    }
+
+    /// Synchronize the live GPU redaction layer for an image `PinWindowView`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_for_pin(
+        &mut self,
+        source_frame: &Arc<BgraFrame>,
+        base_w: f32,
+        vp_w: f32,
+        vp_h: f32,
+        items: &[AnnotationItem],
+        draft: Option<&AnnotationItem>,
+        window: &mut Window,
+    ) -> Option<AnyElement> {
+        let has_redactions = items.iter().any(AnnotationItem::is_redaction)
+            || draft.is_some_and(AnnotationItem::is_redaction);
+        if !has_redactions || source_frame.width == 0 || source_frame.height == 0 {
+            self.clear_overlay(window);
+            return None;
+        }
+        let src_ptr = Arc::as_ptr(source_frame) as usize;
+        let full_rect = PhysicalRect::new(0, 0, source_frame.width, source_frame.height);
+        let export_scale = (source_frame.width as f32 / base_w.max(1.0)).max(0.25);
+
+        let sig = hash_redactions(src_ptr, full_rect, 0.0, 0.0, export_scale, items, draft);
+        let mut h = DefaultHasher::new();
+        sig.hash(&mut h);
+        vp_w.to_bits().hash(&mut h);
+        vp_h.to_bits().hash(&mut h);
+        let vp_sig = h.finish();
+
+        if self.source_ptr == src_ptr
+            && self.crop_rect == Some(full_rect)
+            && self.last_signature == vp_sig
+        {
+            return self.make_img_element();
+        }
+
+        if self.source_ptr != src_ptr || self.crop_rect != Some(full_rect) {
+            self.source_ptr = src_ptr;
+            self.crop_rect = Some(full_rect);
+            self.crop_frame = None;
+            self.filter_cache.clear();
+        }
+
+        let phys_items = collect_scaled_redactions(items, draft, 0.0, 0.0, export_scale);
+        if let Some((reg_rect, reg_frame)) = OffscreenCompositor::build_redaction_overlay_region(
+            source_frame,
+            &phys_items,
+            &mut self.filter_cache,
+        ) && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&reg_frame)
+        {
+            if let Some(old) = self.overlay_image.replace(new_img) {
+                let _ = window.drop_image(old);
+            }
+            let sx = vp_w / source_frame.width as f32;
+            let sy = vp_h / source_frame.height as f32;
+            self.overlay_logical = Some(LogicalRect::new(
+                reg_rect.x as f32 * sx,
+                reg_rect.y as f32 * sy,
+                reg_rect.width as f32 * sx,
+                reg_rect.height as f32 * sy,
+            ));
+            self.last_signature = vp_sig;
+            return self.make_img_element();
+        }
+
+        self.clear_overlay(window);
+        None
+    }
+
+    fn make_img_element(&self) -> Option<AnyElement> {
+        let image = self.overlay_image.clone()?;
+        let rect = self.overlay_logical?;
+        Some(
+            img(image)
+                .object_fit(ObjectFit::Fill)
+                .absolute()
+                .left(px(rect.x))
+                .top(px(rect.y))
+                .w(px(rect.width))
+                .h(px(rect.height))
+                .into_any_element(),
+        )
+    }
+}
+
+fn collect_scaled_redactions(
+    items: &[AnnotationItem],
+    draft: Option<&AnnotationItem>,
+    shift_x: f32,
+    shift_y: f32,
+    scale: f32,
+) -> Vec<AnnotationItem> {
+    let mut out = Vec::new();
+    for item in items.iter().chain(draft) {
+        if !item.is_redaction() {
+            continue;
+        }
+        let mut adjusted = item.clone();
+        if shift_x.abs() > 1e-4 || shift_y.abs() > 1e-4 {
+            adjusted.translate(shift_x, shift_y);
+        }
+        out.push(adjusted.scaled(scale));
+    }
+    out
+}
+
+fn hash_redactions(
+    src_ptr: usize,
+    crop_rect: PhysicalRect,
+    shift_x: f32,
+    shift_y: f32,
+    scale: f32,
+    items: &[AnnotationItem],
+    draft: Option<&AnnotationItem>,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    src_ptr.hash(&mut h);
+    (crop_rect.x, crop_rect.y, crop_rect.width, crop_rect.height).hash(&mut h);
+    shift_x.to_bits().hash(&mut h);
+    shift_y.to_bits().hash(&mut h);
+    scale.to_bits().hash(&mut h);
+    for item in items.iter().chain(draft) {
+        match &item.geometry {
+            AnnotationGeometry::GaussianBlur {
+                strokes,
+                brush_radius,
+                sigma,
+            } => {
+                1u8.hash(&mut h);
+                brush_radius.to_bits().hash(&mut h);
+                sigma.to_bits().hash(&mut h);
+                strokes.len().hash(&mut h);
+                for pt in strokes {
+                    pt.x.to_bits().hash(&mut h);
+                    pt.y.to_bits().hash(&mut h);
+                }
+            }
+            AnnotationGeometry::Mosaic {
+                strokes,
+                brush_radius,
+                block_size,
+            } => {
+                2u8.hash(&mut h);
+                brush_radius.to_bits().hash(&mut h);
+                block_size.hash(&mut h);
+                strokes.len().hash(&mut h);
+                for pt in strokes {
+                    pt.x.to_bits().hash(&mut h);
+                    pt.y.to_bits().hash(&mut h);
+                }
+            }
+            AnnotationGeometry::RedactRect {
+                min,
+                max,
+                effect,
+                block_size,
+                sigma,
+            } => {
+                3u8.hash(&mut h);
+                min.x.to_bits().hash(&mut h);
+                min.y.to_bits().hash(&mut h);
+                max.x.to_bits().hash(&mut h);
+                max.y.to_bits().hash(&mut h);
+                (*effect == MosaicEffect::Blur).hash(&mut h);
+                block_size.hash(&mut h);
+                sigma.to_bits().hash(&mut h);
+            }
+            _ => {}
+        }
+    }
+    h.finish()
+}
 
 fn rgba8_to_hsla(c: Rgba8, opacity: f32) -> Hsla {
     let a = ((c.a as f32 / 255.0) * opacity).clamp(0.0, 1.0);
@@ -27,7 +295,6 @@ fn rgba8_to_hsla(c: Rgba8, opacity: f32) -> Hsla {
 #[allow(clippy::too_many_arguments)]
 pub fn render_annotation_layers(
     monitor: &MonitorInfo,
-    source_frame: &Arc<BgraFrame>,
     selection: LogicalRect,
     items: &[AnnotationItem],
     draft: Option<&AnnotationItem>,
@@ -38,13 +305,8 @@ pub fn render_annotation_layers(
 ) -> Vec<AnyElement> {
     let offset_x = selection.x - monitor.logical_bounds.x;
     let offset_y = selection.y - monitor.logical_bounds.y;
-    let scale = monitor.scale_factor.max(0.25);
 
     let mut elements = render_items_internal(
-        source_frame,
-        scale,
-        monitor.logical_bounds.width,
-        monitor.logical_bounds.height,
         offset_x,
         offset_y,
         selection.width,
@@ -135,7 +397,6 @@ pub fn render_annotation_layers(
 /// smoothly to the live floating pin viewport `(vp_w, vp_h)`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_pin_annotation_layers(
-    source_frame: &Arc<BgraFrame>,
     base_w: f32,
     vp_w: f32,
     vp_h: f32,
@@ -149,13 +410,8 @@ pub fn render_pin_annotation_layers(
     let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
     let scaled_items: Vec<AnnotationItem> = items.iter().map(|i| i.scaled(display_scale)).collect();
     let scaled_draft = draft.map(|d| d.scaled(display_scale));
-    let frame_scale = (source_frame.width as f32 / vp_w.max(1.0)).max(0.25);
 
     render_items_internal(
-        source_frame,
-        frame_scale,
-        vp_w,
-        vp_h,
         0.0,
         0.0,
         vp_w,
@@ -168,10 +424,6 @@ pub fn render_pin_annotation_layers(
 
 #[allow(clippy::too_many_arguments)]
 fn render_items_internal(
-    source_frame: &Arc<BgraFrame>,
-    frame_scale: f32,
-    viewport_w: f32,
-    viewport_h: f32,
     offset_x: f32,
     offset_y: f32,
     sel_w: f32,
@@ -182,12 +434,15 @@ fn render_items_internal(
 ) -> Vec<AnyElement> {
     let mut elements: Vec<AnyElement> = Vec::new();
     let mut all_items: Vec<AnnotationItem> = items.to_vec();
+    let draft_redact_rect = draft.and_then(|d| match d.geometry {
+        AnnotationGeometry::RedactRect { min, max, .. } => Some((min, max)),
+        _ => None,
+    });
     if let Some(d) = draft {
         all_items.push(d.clone());
     }
 
     if !all_items.is_empty() {
-        let frame_clone = Arc::clone(source_frame);
         let paint_items = all_items.clone();
 
         let vec_canvas = canvas(
@@ -196,18 +451,30 @@ fn render_items_internal(
                 // Pass 1: Unified spotlight dimming overlay inside selection bounds.
                 paint_spotlights(window, offset_x, offset_y, sel_w, sel_h, &paint_items);
 
-                // Pass 2: Foreground vector/mosaic/blur/step annotations.
+                // Pass 2: Foreground vector/step annotations (redactions are rendered via GPU image).
                 for item in &paint_items {
-                    paint_single_annotation(
-                        window,
-                        &frame_clone,
-                        frame_scale,
-                        viewport_w,
-                        viewport_h,
-                        offset_x,
-                        offset_y,
-                        item,
-                    );
+                    paint_single_annotation(window, offset_x, offset_y, item);
+                }
+
+                // Subtle dashed hairline guide ONLY while actively dragging a RedactRect draft.
+                if let Some((min, max)) = draft_redact_rect {
+                    let x0 = min.x.min(max.x);
+                    let y0 = min.y.min(max.y);
+                    let x1 = min.x.max(max.x);
+                    let y1 = min.y.max(max.y);
+                    if x1 - x0 >= 2.0 && y1 - y0 >= 2.0 {
+                        let pts = rounded_rect_points(x0, y0, x1, y1, 0.0, 4);
+                        stroke_polyline(
+                            window,
+                            &pts,
+                            true,
+                            offset_x,
+                            offset_y,
+                            1.25,
+                            StrokeDash::Dashed,
+                            rgba8_to_hsla(Rgba8::rgb(244, 244, 245), 0.72),
+                        );
+                    }
                 }
             },
         )
@@ -589,17 +856,7 @@ fn stroke_polyline(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_single_annotation(
-    window: &mut gpui::Window,
-    source_frame: &BgraFrame,
-    scale: f32,
-    mon_w: f32,
-    mon_h: f32,
-    ox: f32,
-    oy: f32,
-    item: &AnnotationItem,
-) {
+fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &AnnotationItem) {
     let color = rgba8_to_hsla(item.style.color, item.style.opacity);
     let fill_color = rgba8_to_hsla(item.style.effective_fill_color(), item.style.opacity);
     let sw_f = item.style.stroke_width.max(1.0);
@@ -801,216 +1058,10 @@ fn paint_single_annotation(
                 window.paint_path(path, rgba(0xFFFFFF00 | u32::from(ring_alpha)));
             }
         }
-        AnnotationGeometry::Mosaic {
-            strokes,
-            brush_radius,
-            block_size,
-        } => {
-            paint_mosaic_preview(
-                window,
-                source_frame,
-                scale,
-                mon_w,
-                mon_h,
-                ox,
-                oy,
-                strokes,
-                *brush_radius,
-                (*block_size).max(3) as f32,
-            );
-        }
-        AnnotationGeometry::GaussianBlur {
-            strokes,
-            brush_radius,
-            ..
-        } => {
-            paint_blur_preview(
-                window,
-                source_frame,
-                scale,
-                mon_w,
-                mon_h,
-                ox,
-                oy,
-                strokes,
-                *brush_radius,
-            );
-        }
-        AnnotationGeometry::Text { .. } | AnnotationGeometry::AnnotationEraser { .. } => {}
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_mosaic_preview(
-    window: &mut gpui::Window,
-    source_frame: &BgraFrame,
-    scale: f32,
-    mon_w: f32,
-    mon_h: f32,
-    ox: f32,
-    oy: f32,
-    strokes: &[Vec2],
-    brush_radius: f32,
-    block: f32,
-) {
-    if strokes.is_empty() || source_frame.width == 0 || source_frame.height == 0 {
-        return;
-    }
-    let r = brush_radius.max(2.0);
-    let r_sq = r * r;
-
-    // Interpolate along stroke segments so fast brush movement stays continuous like offscreen export.
-    let mut centers: Vec<Vec2> = Vec::with_capacity(strokes.len() * 2);
-    centers.push(strokes[0]);
-    for seg in strokes.windows(2) {
-        let dx = seg[1].x - seg[0].x;
-        let dy = seg[1].y - seg[0].y;
-        let dist = dx.hypot(dy);
-        let step = (r * 0.4).max(2.0);
-        let steps = (dist / step).ceil().max(1.0) as usize;
-        for i in 1..=steps {
-            let t = i as f32 / steps as f32;
-            centers.push(Vec2::new(seg[0].x + dx * t, seg[0].y + dy * t));
-        }
-    }
-
-    let max_px_x = source_frame.width.saturating_sub(1);
-    let max_px_y = source_frame.height.saturating_sub(1);
-    let mut painted = std::collections::HashSet::<(i32, i32)>::new();
-
-    for pt in centers {
-        let cx = ox + pt.x;
-        let cy = oy + pt.y;
-        let gx0 = ((cx - r) / block).floor() as i32;
-        let gx1 = ((cx + r) / block).ceil() as i32;
-        let gy0 = ((cy - r) / block).floor() as i32;
-        let gy1 = ((cy + r) / block).ceil() as i32;
-        for gy in gy0..=gy1 {
-            for gx in gx0..=gx1 {
-                let bx = gx as f32 * block;
-                let by = gy as f32 * block;
-                let b_cx = bx + block * 0.5;
-                let b_cy = by + block * 0.5;
-                let d_x = b_cx - cx;
-                let d_y = b_cy - cy;
-                // Strict circular brush boundary matching OffscreenCompositor 1:1.
-                if d_x * d_x + d_y * d_y > r_sq {
-                    continue;
-                }
-                if !painted.insert((gx, gy)) {
-                    continue;
-                }
-                if bx + block < 0.0 || by + block < 0.0 || bx > mon_w || by > mon_h {
-                    continue;
-                }
-                // True area average inside the block so text silhouettes stay crisp & smooth.
-                let px0 = ((bx * scale).floor().max(0.0) as u32).min(max_px_x);
-                let py0 = ((by * scale).floor().max(0.0) as u32).min(max_px_y);
-                let px1 = (((bx + block) * scale).ceil().max(0.0) as u32)
-                    .min(source_frame.width)
-                    .max(px0 + 1);
-                let py1 = (((by + block) * scale).ceil().max(0.0) as u32)
-                    .min(source_frame.height)
-                    .max(py0 + 1);
-                let step_x = ((px1 - px0) / 4).max(1);
-                let step_y = ((py1 - py0) / 4).max(1);
-                let mut sr = 0u32;
-                let mut sg = 0u32;
-                let mut sb = 0u32;
-                let mut cnt = 0u32;
-                let mut sy = py0;
-                while sy < py1 {
-                    let mut sx = px0;
-                    while sx < px1 {
-                        if let Some(c) = source_frame.pixel_at(sx, sy) {
-                            sr += u32::from(c.r);
-                            sg += u32::from(c.g);
-                            sb += u32::from(c.b);
-                            cnt += 1;
-                        }
-                        sx += step_x;
-                    }
-                    sy += step_y;
-                }
-                if let (Some(ar), Some(ag), Some(ab)) = (
-                    sr.checked_div(cnt),
-                    sg.checked_div(cnt),
-                    sb.checked_div(cnt),
-                ) {
-                    let avg = Rgba8::rgb(ar as u8, ag as u8, ab as u8);
-                    window.paint_quad(fill(
-                        Bounds::new(point(px(bx), px(by)), size(px(block), px(block))),
-                        rgba8_to_hsla(avg, 1.0),
-                    ));
-                }
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_blur_preview(
-    window: &mut gpui::Window,
-    source_frame: &BgraFrame,
-    scale: f32,
-    mon_w: f32,
-    mon_h: f32,
-    ox: f32,
-    oy: f32,
-    strokes: &[Vec2],
-    brush_radius: f32,
-) {
-    let block = 10.0_f32;
-    let r = brush_radius.max(8.0);
-    let mut painted = std::collections::HashSet::<(i32, i32)>::new();
-    for pt in strokes {
-        let cx = ox + pt.x;
-        let cy = oy + pt.y;
-        let gx0 = ((cx - r) / block).floor() as i32;
-        let gx1 = ((cx + r) / block).ceil() as i32;
-        let gy0 = ((cy - r) / block).floor() as i32;
-        let gy1 = ((cy + r) / block).ceil() as i32;
-        for gy in gy0..=gy1 {
-            for gx in gx0..=gx1 {
-                if !painted.insert((gx, gy)) {
-                    continue;
-                }
-                let bx = gx as f32 * block;
-                let by = gy as f32 * block;
-                if bx + block < 0.0 || by + block < 0.0 || bx > mon_w || by > mon_h {
-                    continue;
-                }
-                let mut sum_r = 0u32;
-                let mut sum_g = 0u32;
-                let mut sum_b = 0u32;
-                let mut cnt = 0u32;
-                for (dx, dy) in [(0.0, 0.0), (-8.0, 0.0), (8.0, 0.0), (0.0, -8.0), (0.0, 8.0)] {
-                    let sx = (((bx + block * 0.5 + dx) * scale).round().max(0.0) as u32)
-                        .min(source_frame.width.saturating_sub(1));
-                    let sy = (((by + block * 0.5 + dy) * scale).round().max(0.0) as u32)
-                        .min(source_frame.height.saturating_sub(1));
-                    if let Some(c) = source_frame.pixel_at(sx, sy) {
-                        sum_r += c.r as u32;
-                        sum_g += c.g as u32;
-                        sum_b += c.b as u32;
-                        cnt += 1;
-                    }
-                }
-                if let (Some(r), Some(g), Some(b)) = (
-                    sum_r.checked_div(cnt),
-                    sum_g.checked_div(cnt),
-                    sum_b.checked_div(cnt),
-                ) {
-                    let avg = Rgba8::rgb(r as u8, g as u8, b as u8);
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(px(bx), px(by)),
-                            size(px(block + 1.0), px(block + 1.0)),
-                        ),
-                        rgba8_to_hsla(avg, 0.92),
-                    ));
-                }
-            }
-        }
+        AnnotationGeometry::Mosaic { .. }
+        | AnnotationGeometry::GaussianBlur { .. }
+        | AnnotationGeometry::RedactRect { .. }
+        | AnnotationGeometry::Text { .. }
+        | AnnotationGeometry::AnnotationEraser { .. } => {}
     }
 }

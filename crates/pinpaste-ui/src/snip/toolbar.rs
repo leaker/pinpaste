@@ -5,7 +5,8 @@ use gpui::{
     ParentElement, Rgba, StatefulInteractiveElement, Styled, div, px, rgb, rgba,
 };
 use pinpaste_core::annotation::{
-    AnnotationTool, ArrowStyle, ShapeFillMode, StrokeAlign, StrokeDash, TextBackground,
+    AnnotationTool, ArrowStyle, MosaicEffect, MosaicShape, ShapeFillMode, StrokeAlign, StrokeDash,
+    TextBackground,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo};
@@ -56,7 +57,7 @@ pub const SPEC_FONT_SIZE: ScrubberSpec = ScrubberSpec::new(10.0, 96.0, 1.0, 3.0,
 pub const SPEC_OPACITY_PCT: ScrubberSpec = ScrubberSpec::new(10.0, 100.0, 5.0, 4.0, "%");
 pub const SPEC_CORNER_RADIUS: ScrubberSpec = ScrubberSpec::new(0.0, 48.0, 1.0, 4.0, "px");
 pub const SPEC_MOSAIC_BLOCK: ScrubberSpec = ScrubberSpec::new(3.0, 24.0, 1.0, 4.0, "px");
-pub const SPEC_BLUR_SIGMA: ScrubberSpec = ScrubberSpec::new(2.0, 30.0, 1.0, 4.0, "");
+pub const SPEC_BLUR_SIGMA: ScrubberSpec = ScrubberSpec::new(1.0, 24.0, 1.0, 4.0, "");
 pub const SPEC_STEP_NEXT: ScrubberSpec = ScrubberSpec::new(1.0, 99.0, 1.0, 6.0, "");
 
 fn color_to_rgba(c: Rgba8) -> Rgba {
@@ -732,8 +733,9 @@ pub fn render_snip_toolbar(
         }
 
         // 3. Curated Quick Size Presets + Photoshop Scrubbable Numeric Pill
+        // (Mosaic renders its own Snipaste-style mode/shape/brush/strength bar in section 5.)
         let is_font_tool = matches!(tool, AnnotationTool::Text | AnnotationTool::StepNumber);
-        if tool != AnnotationTool::Spotlight {
+        if !matches!(tool, AnnotationTool::Spotlight | AnnotationTool::Mosaic) {
             if uses_color {
                 style_row =
                     style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
@@ -816,13 +818,6 @@ pub fn render_snip_toolbar(
                         (tb.stroke_thick.clone(), 20.0, 9.5),
                         (tb.stroke_heavy.clone(), 28.0, 12.0),
                     ]
-                } else if tool == AnnotationTool::Mosaic {
-                    [
-                        (tb.stroke_thin.clone(), 10.0, 4.5),
-                        (tb.stroke_medium.clone(), 16.0, 7.0),
-                        (tb.stroke_thick.clone(), 24.0, 9.5),
-                        (tb.stroke_heavy.clone(), 36.0, 12.0),
-                    ]
                 } else {
                     [
                         (tb.stroke_thin.clone(), 2.0, 4.0),
@@ -881,18 +876,13 @@ pub fn render_snip_toolbar(
                             )),
                     );
                 }
-                let width_spec = if tool == AnnotationTool::Mosaic {
-                    SPEC_MOSAIC_WIDTH
-                } else {
-                    SPEC_STROKE_WIDTH
-                };
                 style_row = style_row.child(dot_group).child(make_scrubber(
                     "snip-scrub-width",
                     SnipScrubberId::StrokeWidth,
                     None,
                     None,
                     current_style.stroke_width,
-                    width_spec,
+                    SPEC_STROKE_WIDTH,
                     46.0,
                     tb.stroke_width.clone(),
                     cx,
@@ -1271,9 +1261,160 @@ pub fn render_snip_toolbar(
             }
 
             AnnotationTool::Mosaic => {
+                let eff = current_style.mosaic_effect;
+                let shp = current_style.mosaic_shape;
+
+                // Effect selector: Smooth Gaussian Blur (Snipaste default) vs Pixelate Grid
                 style_row = style_row
-                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
-                    .child(make_scrubber(
+                    .child(
+                        seg_box()
+                            .child(make_icon_seg_btn(
+                                ("snip-meff", 0),
+                                Icon::Blur,
+                                eff == MosaicEffect::Blur,
+                                tb.mosaic_blur.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.mosaic_effect = MosaicEffect::Blur;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-meff", 1),
+                                Icon::Mosaic,
+                                eff == MosaicEffect::Pixelate,
+                                tb.mosaic_pixelate.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.mosaic_effect = MosaicEffect::Pixelate;
+                                    });
+                                }),
+                            )),
+                    )
+                    // Drawing shape selector: Freehand Brush vs Rectangle Region
+                    .child(
+                        seg_box()
+                            .child(make_icon_seg_btn(
+                                ("snip-mshp", 0),
+                                Icon::Brush,
+                                shp == MosaicShape::Brush,
+                                tb.mosaic_brush.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.mosaic_shape = MosaicShape::Brush;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-mshp", 1),
+                                Icon::Rect,
+                                shp == MosaicShape::Rect,
+                                tb.mosaic_rect.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.mosaic_shape = MosaicShape::Rect;
+                                    });
+                                }),
+                            )),
+                    );
+
+                // Brush size presets + scrubber (shown only in freehand Brush mode)
+                if shp == MosaicShape::Brush {
+                    let mosaic_presets: [(String, f32, f32); 4] = [
+                        (tb.stroke_thin.clone(), 12.0, 4.5),
+                        (tb.stroke_medium.clone(), 18.0, 7.0),
+                        (tb.stroke_thick.clone(), 26.0, 9.5),
+                        (tb.stroke_heavy.clone(), 36.0, 12.0),
+                    ];
+                    let mut dot_group = div().flex().items_center().gap_0p5();
+                    for (s_idx, (label, sw, dot_px)) in mosaic_presets.into_iter().enumerate() {
+                        let is_active = (current_style.stroke_width - sw).abs() <= 0.6;
+                        let tip = format!("{label} ({sw:.0}px)");
+                        dot_group = dot_group.child(
+                            div()
+                                .id(("snip-mstroke", s_idx))
+                                .w(px(20.0))
+                                .h(px(24.0))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(if is_active {
+                                    palette.control_active_border
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .bg(if is_active {
+                                    palette.control_active
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .hover(move |s| {
+                                    if is_active {
+                                        s.bg(palette.control_active)
+                                    } else {
+                                        s.bg(palette.surface_hover)
+                                    }
+                                })
+                                .tooltip_show_delay(TOOLTIP_DELAY)
+                                .tooltip(build_tooltip(tip, None, palette))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.update_style_and_persist(cx, |st| {
+                                            st.stroke_width = sw;
+                                        });
+                                    }),
+                                )
+                                .child(div().w(px(dot_px)).h(px(dot_px)).rounded_full().bg(
+                                    if is_active {
+                                        palette.control_active_text
+                                    } else {
+                                        palette.text_primary
+                                    },
+                                )),
+                        );
+                    }
+                    style_row = style_row
+                        .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                        .child(dot_group)
+                        .child(make_scrubber(
+                            "snip-scrub-width",
+                            SnipScrubberId::StrokeWidth,
+                            None,
+                            None,
+                            current_style.stroke_width,
+                            SPEC_MOSAIC_WIDTH,
+                            46.0,
+                            tb.stroke_width.clone(),
+                            cx,
+                        ));
+                }
+
+                // Strength scrubber tailored to active effect (Blur sigma vs Pixelate block size)
+                style_row =
+                    style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
+                if eff == MosaicEffect::Blur {
+                    style_row = style_row.child(make_scrubber(
+                        "snip-scrub-blur",
+                        SnipScrubberId::BlurSigma,
+                        Some(Icon::Blur),
+                        None,
+                        current_style.blur_sigma,
+                        SPEC_BLUR_SIGMA,
+                        46.0,
+                        tb.blur_strength.clone(),
+                        cx,
+                    ));
+                } else {
+                    style_row = style_row.child(make_scrubber(
                         "snip-scrub-mosaic",
                         SnipScrubberId::MosaicBlock,
                         Some(Icon::Mosaic),
@@ -1284,6 +1425,7 @@ pub fn render_snip_toolbar(
                         tb.mosaic_size.clone(),
                         cx,
                     ));
+                }
             }
 
             AnnotationTool::GaussianBlur => {

@@ -8,7 +8,8 @@ use std::time::Duration;
 use gpui::{App, AppContext, AsyncApp, BorrowAppContext};
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationLayer, AnnotationStyle,
-    AnnotationTool, ArrowStyle, ShapeFillMode, StrokeAlign, StrokeDash, TextBackground,
+    AnnotationTool, ArrowStyle, MosaicEffect, ShapeFillMode, StrokeAlign, StrokeDash,
+    TextBackground,
 };
 use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{AppConfig, AppPaths, Locale, OutputImageFormat, ThemeMode};
@@ -529,22 +530,44 @@ async fn capture_all(
         });
     });
 
-    // 2f. Dedicated visual check: StepNumber badges 1..11 (embedded PinPasteDigits) + refined 1-line Mosaic!
+    // 2f. Dedicated visual check: StepNumber badges 1..11 (embedded PinPasteDigits) + Snipaste-style frosted Gaussian Blur!
     cx.update(|cx| {
         let sess = snip.read(cx).active_session().expect("session");
         sess.update(cx, |s, cx| {
             s.annotations.clear();
             let mosaic_style = AnnotationStyle::default_for_tool(AnnotationTool::Mosaic);
-            // Drag default 16px-tall, 5px-block mosaic stroke across live screen text
+            // Drag default 18px-tall frosted Gaussian Blur strokes across real live desktop UI text
             s.annotations.push_item(AnnotationItem {
                 id: AnnotationId(0),
                 style: mosaic_style,
-                geometry: AnnotationGeometry::Mosaic {
-                    strokes: vec![Vec2::new(40.0, 56.0), Vec2::new(360.0, 56.0)],
+                geometry: AnnotationGeometry::GaussianBlur {
+                    strokes: vec![Vec2::new(6.0, 74.0), Vec2::new(165.0, 74.0)],
                     brush_radius: mosaic_style.stroke_width * 0.5,
-                    block_size: mosaic_style.mosaic_block_size,
+                    sigma: mosaic_style.blur_sigma,
                 },
                 z_index: 0,
+            });
+            s.annotations.push_item(AnnotationItem {
+                id: AnnotationId(0),
+                style: mosaic_style,
+                geometry: AnnotationGeometry::GaussianBlur {
+                    strokes: vec![Vec2::new(395.0, 22.0), Vec2::new(530.0, 22.0)],
+                    brush_radius: mosaic_style.stroke_width * 0.5,
+                    sigma: mosaic_style.blur_sigma,
+                },
+                z_index: 1,
+            });
+            s.annotations.push_item(AnnotationItem {
+                id: AnnotationId(0),
+                style: mosaic_style,
+                geometry: AnnotationGeometry::RedactRect {
+                    min: Vec2::new(398.0, 215.0),
+                    max: Vec2::new(535.0, 255.0),
+                    effect: MosaicEffect::Blur,
+                    block_size: mosaic_style.mosaic_block_size,
+                    sigma: mosaic_style.blur_sigma,
+                },
+                z_index: 2,
             });
             // Place badges 1..=11 across two rows to inspect exact horizontal & vertical centering
             for n in 1..=11u32 {
@@ -606,8 +629,8 @@ async fn capture_all(
         std::fs::write(&path, png).map_err(|e| format!("write badge export: {e}"))?;
         println!("CAPTURED: {}", path.display());
 
-        // Also render 3 lines of 15px UI text and redact ONLY the middle line with default Mosaic (16px brush, 5px blocks)
-        let text_bg = BgraFrame::from_rgba(360, 110, &[28, 28, 30, 255].repeat(360 * 110));
+        // Render 6 lines of 15px UI text comparing Default Frosted Blur Brush, Blur Rect, and Pixelate
+        let text_bg = BgraFrame::from_rgba(440, 175, &[28, 28, 30, 255].repeat(440 * 175));
         let lines_rendered = OffscreenCompositor::composite(
             &text_bg,
             &[AnnotationItem {
@@ -620,8 +643,15 @@ async fn capture_all(
                 },
                 geometry: AnnotationGeometry::Text {
                     origin: Vec2::new(20.0, 16.0),
-                    content: "Public header line stays untouched\nSecret API Key: sk-live-9876543210\nFooter line stays crisp and clear"
-                        .into(),
+                    content: concat!(
+                        "1. Untouched header: PinPaste Screenshot Tool\n",
+                        "2. Default Blur Brush: sk-live-9876543210 机密密钥\n",
+                        "3. Untouched middle line stays crisp and sharp\n",
+                        "4. Blur Rectangle: admin@example.com / 138-0013-8000\n",
+                        "5. Untouched separator line stays crisp and sharp\n",
+                        "6. Optional Pixelate: token_abc123_xyz789 内部账号"
+                    )
+                    .into(),
                     max_width: None,
                     bold: false,
                 },
@@ -632,16 +662,43 @@ async fn capture_all(
         let mosaic_style = AnnotationStyle::default_for_tool(AnnotationTool::Mosaic);
         let redacted = OffscreenCompositor::composite(
             &lines_rendered,
-            &[AnnotationItem {
-                id: AnnotationId(2),
-                style: mosaic_style,
-                geometry: AnnotationGeometry::Mosaic {
-                    strokes: vec![Vec2::new(20.0, 48.0), Vec2::new(300.0, 48.0)],
-                    brush_radius: mosaic_style.stroke_width * 0.5,
-                    block_size: mosaic_style.mosaic_block_size,
+            &[
+                // Line 2: Default Snipaste-style frosted Gaussian Blur brush (18px diameter, sigma=4.0)
+                AnnotationItem {
+                    id: AnnotationId(2),
+                    style: mosaic_style,
+                    geometry: AnnotationGeometry::GaussianBlur {
+                        strokes: vec![Vec2::new(176.0, 45.0), Vec2::new(408.0, 45.0)],
+                        brush_radius: mosaic_style.stroke_width * 0.5,
+                        sigma: mosaic_style.blur_sigma,
+                    },
+                    z_index: 1,
                 },
-                z_index: 1,
-            }],
+                // Line 4: Frosted Gaussian Blur Rectangle
+                AnnotationItem {
+                    id: AnnotationId(3),
+                    style: mosaic_style,
+                    geometry: AnnotationGeometry::RedactRect {
+                        min: Vec2::new(148.0, 76.0),
+                        max: Vec2::new(432.0, 97.0),
+                        effect: MosaicEffect::Blur,
+                        block_size: mosaic_style.mosaic_block_size,
+                        sigma: mosaic_style.blur_sigma,
+                    },
+                    z_index: 2,
+                },
+                // Line 6: Optional Pixelate brush (5px blocks)
+                AnnotationItem {
+                    id: AnnotationId(4),
+                    style: mosaic_style,
+                    geometry: AnnotationGeometry::Mosaic {
+                        strokes: vec![Vec2::new(170.0, 126.0), Vec2::new(408.0, 126.0)],
+                        brush_radius: mosaic_style.stroke_width * 0.5,
+                        block_size: mosaic_style.mosaic_block_size,
+                    },
+                    z_index: 3,
+                },
+            ],
         )
         .map_err(|e| format!("mosaic demo redact: {e}"))?;
         let mosaic_png = encode_frame(&redacted, OutputImageFormat::Png, 95)

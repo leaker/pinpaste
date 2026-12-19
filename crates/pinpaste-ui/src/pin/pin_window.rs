@@ -8,8 +8,8 @@ use gpui::{
     Styled, StyledImage, WeakEntity, Window, div, img, px, rgb, rgba,
 };
 use pinpaste_core::annotation::{
-    AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationStyle, AnnotationTool, StrokePoint,
-    constrain_point_square, snap_point_45_deg,
+    AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationStyle, AnnotationTool,
+    MosaicEffect, MosaicShape, StrokePoint, constrain_point_square, snap_point_45_deg,
 };
 use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{
@@ -31,7 +31,7 @@ use crate::actions::{
 };
 use crate::gpui_compat;
 use crate::icons::{Icon, build_tooltip};
-use crate::snip::canvas_layer::render_pin_annotation_layers;
+use crate::snip::canvas_layer::{LiveRedactionPreview, render_pin_annotation_layers};
 use crate::state::{AppServices, AppStore, PinManager, format_from_path};
 use crate::theme::ThemePalette;
 use crate::toast::{ToastManager, truncate_preview};
@@ -52,6 +52,7 @@ pub struct PinWindowView {
     manager: WeakEntity<PinManager>,
     cached_frame: Option<Arc<BgraFrame>>,
     cached_image: Option<Arc<RenderImage>>,
+    redaction_preview: LiveRedactionPreview,
     hover_local: Option<(f32, f32)>,
     hud_message: Option<String>,
     hud_generation: u64,
@@ -88,6 +89,7 @@ impl PinWindowView {
             manager,
             cached_frame,
             cached_image,
+            redaction_preview: LiveRedactionPreview::default(),
             hover_local: None,
             hud_message: None,
             hud_generation: 0,
@@ -294,15 +296,33 @@ impl PinWindowView {
                         }],
                         is_highlighter: true,
                     },
-                    AnnotationTool::Mosaic => AnnotationGeometry::Mosaic {
-                        strokes: vec![local],
-                        brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
-                        block_size: style.mosaic_block_size.clamp(3, 32),
-                    },
+                    AnnotationTool::Mosaic => {
+                        if style.mosaic_shape == MosaicShape::Rect {
+                            AnnotationGeometry::RedactRect {
+                                min: local,
+                                max: local,
+                                effect: style.mosaic_effect,
+                                block_size: style.mosaic_block_size.clamp(3, 32),
+                                sigma: style.blur_sigma.clamp(1.0, 30.0),
+                            }
+                        } else if style.mosaic_effect == MosaicEffect::Blur {
+                            AnnotationGeometry::GaussianBlur {
+                                strokes: vec![local],
+                                brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
+                                sigma: style.blur_sigma.clamp(1.0, 30.0),
+                            }
+                        } else {
+                            AnnotationGeometry::Mosaic {
+                                strokes: vec![local],
+                                brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
+                                block_size: style.mosaic_block_size.clamp(3, 32),
+                            }
+                        }
+                    }
                     AnnotationTool::GaussianBlur => AnnotationGeometry::GaussianBlur {
                         strokes: vec![local],
-                        brush_radius: (style.stroke_width * 4.0).max(14.0),
-                        sigma: style.blur_sigma.clamp(2.0, 32.0),
+                        brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
+                        sigma: style.blur_sigma.clamp(1.0, 30.0),
                     },
                     AnnotationTool::Select
                     | AnnotationTool::StepNumber
@@ -351,7 +371,8 @@ impl PinWindowView {
                     if let Some(ref mut draft) = p.annotations.draft {
                         match &mut draft.geometry {
                             AnnotationGeometry::Rect { min, max, .. }
-                            | AnnotationGeometry::Spotlight { min, max, .. } => {
+                            | AnnotationGeometry::Spotlight { min, max, .. }
+                            | AnnotationGeometry::RedactRect { min, max, .. } => {
                                 let end = if shift {
                                     constrain_point_square(anchor, local)
                                 } else {
@@ -1442,7 +1463,8 @@ impl PinWindowView {
 fn is_non_trivial_pin_annotation(item: &AnnotationItem) -> bool {
     match &item.geometry {
         AnnotationGeometry::Rect { min, max, .. }
-        | AnnotationGeometry::Spotlight { min, max, .. } => {
+        | AnnotationGeometry::Spotlight { min, max, .. }
+        | AnnotationGeometry::RedactRect { min, max, .. } => {
             (max.x - min.x).abs() >= 3.0 || (max.y - min.y).abs() >= 3.0
         }
         AnnotationGeometry::Ellipse { radii, .. } => radii.x.abs() >= 2.0 || radii.y.abs() >= 2.0,
@@ -1832,8 +1854,18 @@ impl Render for PinWindowView {
             let vp = window.viewport_size();
             let vp_w = f32::from(vp.width);
             let vp_h = f32::from(vp.height);
-            for layer in render_pin_annotation_layers(
+            if let Some(redaction_img) = self.redaction_preview.render_for_pin(
                 frame_arc,
+                eff_base_w,
+                vp_w,
+                vp_h,
+                &pin_ann_items,
+                pin_ann_draft.as_ref(),
+                window,
+            ) {
+                container = container.child(redaction_img);
+            }
+            for layer in render_pin_annotation_layers(
                 eff_base_w,
                 vp_w,
                 vp_h,
