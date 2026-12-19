@@ -101,7 +101,7 @@ impl SnipOverlayView {
         self.session.update(cx, |s, cx| {
             match id {
                 SnipScrubberId::StrokeWidth => s.update_active_style(|st| {
-                    st.stroke_width = val.clamp(1.0, 48.0);
+                    st.stroke_width = val.clamp(1.0, 64.0);
                 }),
                 SnipScrubberId::FontSize => s.update_active_style(|st| {
                     st.font_size = val.clamp(10.0, 96.0);
@@ -113,7 +113,7 @@ impl SnipOverlayView {
                     st.corner_radius = val.clamp(0.0, 48.0);
                 }),
                 SnipScrubberId::MosaicBlock => s.update_active_style(|st| {
-                    st.mosaic_block_size = val.round().clamp(4.0, 40.0) as u32;
+                    st.mosaic_block_size = val.round().clamp(3.0, 24.0) as u32;
                 }),
                 SnipScrubberId::BlurSigma => s.update_active_style(|st| {
                     st.blur_sigma = val.clamp(2.0, 30.0);

@@ -144,8 +144,7 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("h", SelectToolSpotlight, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("n", SelectToolStepNumber, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("7", SelectToolMosaic, Some(CTX_SNIP_OVERLAY)),
-        KeyBinding::new("8", SelectToolBlur, Some(CTX_SNIP_OVERLAY)),
-        KeyBinding::new("9", SelectToolText, Some(CTX_SNIP_OVERLAY)),
+        KeyBinding::new("8", SelectToolText, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("0", SelectToolEraser, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new(
             "backspace",

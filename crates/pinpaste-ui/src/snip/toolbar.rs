@@ -51,10 +51,11 @@ pub enum ColorTarget {
 }
 
 pub const SPEC_STROKE_WIDTH: ScrubberSpec = ScrubberSpec::new(1.0, 48.0, 1.0, 4.0, "px");
+pub const SPEC_MOSAIC_WIDTH: ScrubberSpec = ScrubberSpec::new(6.0, 64.0, 2.0, 4.0, "px");
 pub const SPEC_FONT_SIZE: ScrubberSpec = ScrubberSpec::new(10.0, 96.0, 1.0, 3.0, "px");
 pub const SPEC_OPACITY_PCT: ScrubberSpec = ScrubberSpec::new(10.0, 100.0, 5.0, 4.0, "%");
 pub const SPEC_CORNER_RADIUS: ScrubberSpec = ScrubberSpec::new(0.0, 48.0, 1.0, 4.0, "px");
-pub const SPEC_MOSAIC_BLOCK: ScrubberSpec = ScrubberSpec::new(4.0, 40.0, 1.0, 4.0, "px");
+pub const SPEC_MOSAIC_BLOCK: ScrubberSpec = ScrubberSpec::new(3.0, 24.0, 1.0, 4.0, "px");
 pub const SPEC_BLUR_SIGMA: ScrubberSpec = ScrubberSpec::new(2.0, 30.0, 1.0, 4.0, "");
 pub const SPEC_STEP_NEXT: ScrubberSpec = ScrubberSpec::new(1.0, 99.0, 1.0, 6.0, "");
 
@@ -112,7 +113,7 @@ pub fn render_snip_toolbar(
         )
     };
 
-    const PRIMARY_W: f32 = 668.0;
+    const PRIMARY_W: f32 = 638.0;
     let est_w = match active_tool {
         Some(AnnotationTool::Rect) => 768.0,
         Some(AnnotationTool::Ellipse) => 706.0,
@@ -152,7 +153,7 @@ pub fn render_snip_toolbar(
         "Enter",
     );
 
-    let tools: [(AnnotationTool, Icon, String, &'static str); 13] = [
+    let tools: [(AnnotationTool, Icon, String, &'static str); 12] = [
         (AnnotationTool::Select, Icon::Select, tb.select.clone(), "V"),
         (AnnotationTool::Rect, Icon::Rect, tb.rect.clone(), "1"),
         (
@@ -188,13 +189,7 @@ pub fn render_snip_toolbar(
             "N",
         ),
         (AnnotationTool::Mosaic, Icon::Mosaic, tb.mosaic.clone(), "7"),
-        (
-            AnnotationTool::GaussianBlur,
-            Icon::Blur,
-            tb.blur.clone(),
-            "8",
-        ),
-        (AnnotationTool::Text, Icon::Text, tb.text.clone(), "9"),
+        (AnnotationTool::Text, Icon::Text, tb.text.clone(), "8"),
         (AnnotationTool::Eraser, Icon::Eraser, tb.eraser.clone(), "0"),
     ];
 
@@ -821,6 +816,13 @@ pub fn render_snip_toolbar(
                         (tb.stroke_thick.clone(), 20.0, 9.5),
                         (tb.stroke_heavy.clone(), 28.0, 12.0),
                     ]
+                } else if tool == AnnotationTool::Mosaic {
+                    [
+                        (tb.stroke_thin.clone(), 10.0, 4.5),
+                        (tb.stroke_medium.clone(), 16.0, 7.0),
+                        (tb.stroke_thick.clone(), 24.0, 9.5),
+                        (tb.stroke_heavy.clone(), 36.0, 12.0),
+                    ]
                 } else {
                     [
                         (tb.stroke_thin.clone(), 2.0, 4.0),
@@ -879,13 +881,18 @@ pub fn render_snip_toolbar(
                             )),
                     );
                 }
+                let width_spec = if tool == AnnotationTool::Mosaic {
+                    SPEC_MOSAIC_WIDTH
+                } else {
+                    SPEC_STROKE_WIDTH
+                };
                 style_row = style_row.child(dot_group).child(make_scrubber(
                     "snip-scrub-width",
                     SnipScrubberId::StrokeWidth,
                     None,
                     None,
                     current_style.stroke_width,
-                    SPEC_STROKE_WIDTH,
+                    width_spec,
                     46.0,
                     tb.stroke_width.clone(),
                     cx,

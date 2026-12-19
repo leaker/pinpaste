@@ -296,8 +296,8 @@ impl PinWindowView {
                     },
                     AnnotationTool::Mosaic => AnnotationGeometry::Mosaic {
                         strokes: vec![local],
-                        brush_radius: (style.stroke_width * 3.5).max(12.0),
-                        block_size: style.mosaic_block_size.clamp(4, 48),
+                        brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
+                        block_size: style.mosaic_block_size.clamp(3, 32),
                     },
                     AnnotationTool::GaussianBlur => AnnotationGeometry::GaussianBlur {
                         strokes: vec![local],
@@ -399,7 +399,7 @@ impl PinWindowView {
                             AnnotationGeometry::Mosaic { strokes, .. }
                             | AnnotationGeometry::GaussianBlur { strokes, .. } => {
                                 let far = strokes.last().is_none_or(|prev| {
-                                    (prev.x - local.x).hypot(prev.y - local.y) >= 4.0
+                                    (prev.x - local.x).hypot(prev.y - local.y) >= 2.0
                                 });
                                 if far {
                                     strokes.push(local);

@@ -48,7 +48,7 @@ PinPaste runs quietly in the system tray / menu bar with no Dock or taskbar clut
 ### Core Workflow
 
 1. **Snip (`F1`)**: Freezes all monitors, auto-snaps to windows and UI elements on hover, or drag to select any region.
-2. **Annotate**: Pick a tool from the floating toolbar (`1`–`9`, `H`, `N`, `0`, `V`).
+2. **Annotate**: Pick a tool from the floating toolbar (`1`–`8`, `H`, `N`, `0`, `V`).
    - Hold `Shift` while dragging for squares, circles, or 45° lines/arrows.
    - All numeric pills (stroke width, font size, opacity, corner radius, mosaic/blur strength, step counter, and Preferences numeric fields) support **quick presets**, **drag up/down or left/right to scrub**, **mouse wheel**, and **click to type exact digits**.
    - Every tool remembers its own style independently across restarts.
@@ -71,7 +71,7 @@ PinPaste runs quietly in the system tray / menu bar with no Dock or taskbar clut
 | Snipping | `C` / `Shift` | Copy pixel color / cycle HEX, RGB, HSL |
 | Snipping | `WASD` or Arrow keys (`+Shift`) | Nudge selection by 1px (10px with `Shift`) |
 | Snipping | `,` / `.` | Previous / next screenshot history |
-| Snipping | `V` / `1`–`9` / `H` / `N` / `0` | Select / Rect..Text / Spotlight (`H`) / Step (`N`) / Eraser |
+| Snipping | `V` / `1`–`8` / `H` / `N` / `0` | Select / Rect..Text / Spotlight (`H`) / Step (`N`) / Eraser |
 | Snipping | `Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z` / `Del` | Undo / Redo / Delete selected annotation |
 | Snipping | `Esc` / Right-click | Step back or cancel |
 | Pin Window | Scroll / `Cmd/Ctrl+Scroll` / `-` `=` | Zoom around cursor / adjust opacity |

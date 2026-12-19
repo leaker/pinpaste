@@ -782,8 +782,8 @@ impl SnipSession {
             },
             AnnotationTool::Mosaic => AnnotationGeometry::Mosaic {
                 strokes: vec![local],
-                brush_radius: (style.stroke_width * 3.5).max(12.0),
-                block_size: style.mosaic_block_size.clamp(4, 48),
+                brush_radius: (style.stroke_width * 0.5).clamp(3.0, 48.0),
+                block_size: style.mosaic_block_size.clamp(3, 32),
             },
             AnnotationTool::GaussianBlur => AnnotationGeometry::GaussianBlur {
                 strokes: vec![local],
@@ -861,7 +861,7 @@ impl SnipSession {
             | AnnotationGeometry::GaussianBlur { strokes, .. } => {
                 let should_push = strokes
                     .last()
-                    .is_none_or(|p| (p.x - local.x).hypot(p.y - local.y) >= 4.0);
+                    .is_none_or(|p| (p.x - local.x).hypot(p.y - local.y) >= 2.0);
                 if should_push {
                     strokes.push(local);
                 }
