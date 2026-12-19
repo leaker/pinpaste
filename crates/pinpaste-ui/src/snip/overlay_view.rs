@@ -25,7 +25,9 @@ use crate::gpui_compat;
 use crate::scrubber::{
     ScrubKeyOutcome, ScrubPointerEnd, ScrubberSpec, ScrubberState, scroll_delta_y,
 };
-use crate::snip::canvas_layer::{LiveRedactionPreview, render_annotation_layers};
+use crate::snip::canvas_layer::{
+    LiveRedactionPreview, LiveTextEffectsCache, render_annotation_layers,
+};
 use crate::snip::magnifier::render_magnifier;
 use crate::snip::toolbar::{ColorTarget, SnipScrubberId, render_snip_toolbar};
 use crate::state::{AppServices, AppStore, SnipCommitMode, SnipCoordinator};
@@ -38,6 +40,7 @@ pub struct SnipOverlayView {
     source_frame: Arc<BgraFrame>,
     frozen_image: Option<Arc<RenderImage>>,
     redaction_preview: LiveRedactionPreview,
+    text_fx_cache: LiveTextEffectsCache,
     session: Entity<SnipSession>,
     focus_handle: FocusHandle,
     scrubber: ScrubberState<SnipScrubberId>,
@@ -67,6 +70,7 @@ impl SnipOverlayView {
             source_frame: Arc::new(frame),
             frozen_image,
             redaction_preview: LiveRedactionPreview::default(),
+            text_fx_cache: LiveTextEffectsCache::default(),
             session,
             focus_handle,
             scrubber: ScrubberState::default(),
@@ -106,7 +110,7 @@ impl SnipOverlayView {
                     st.stroke_width = val.clamp(1.0, 64.0);
                 }),
                 SnipScrubberId::FontSize => s.update_active_style(|st| {
-                    st.font_size = val.clamp(10.0, 96.0);
+                    st.font_size = val.clamp(10.0, 120.0);
                 }),
                 SnipScrubberId::Opacity => s.update_active_style(|st| {
                     st.opacity = (val / 100.0).clamp(0.1, 1.0);
@@ -114,6 +118,12 @@ impl SnipOverlayView {
                 SnipScrubberId::CornerRadius => s.update_active_style(|st| {
                     st.corner_radius = val.clamp(0.0, 48.0);
                 }),
+                SnipScrubberId::OutlineWidth => s.update_active_style(|st| {
+                    st.outline_width = val.clamp(0.0, 16.0);
+                }),
+                SnipScrubberId::RotationDeg => {
+                    s.set_selected_rotation_deg(val);
+                }
                 SnipScrubberId::MosaicBlock => s.update_active_style(|st| {
                     st.mosaic_block_size = val.round().clamp(3.0, 24.0) as u32;
                 }),
@@ -121,12 +131,19 @@ impl SnipOverlayView {
                     st.blur_sigma = val.clamp(1.0, 24.0);
                 }),
                 SnipScrubberId::StepNext => {
-                    s.step_counter = val.round().clamp(1.0, 99.0) as u32;
+                    let num = val.round().clamp(1.0, 99.0) as u32;
+                    if s.active_tool == Some(AnnotationTool::Select)
+                        && s.annotations.selected_id.is_some()
+                    {
+                        s.set_selected_step_number(num);
+                    } else {
+                        s.step_counter = num;
+                    }
                 }
             }
             cx.notify();
         });
-        if persist && id != SnipScrubberId::StepNext {
+        if persist && !matches!(id, SnipScrubberId::StepNext | SnipScrubberId::RotationDeg) {
             SnipCoordinator::persist_tool_styles(&self.session, cx);
         }
     }
@@ -158,7 +175,7 @@ impl SnipOverlayView {
                 true
             }
             ScrubPointerEnd::FinishedDrag(id) => {
-                if id != SnipScrubberId::StepNext {
+                if !matches!(id, SnipScrubberId::StepNext | SnipScrubberId::RotationDeg) {
                     SnipCoordinator::persist_tool_styles(&self.session, cx);
                 }
                 cx.notify();
@@ -263,12 +280,14 @@ impl SnipOverlayView {
 
         let global = self.to_global_point(event.position);
 
-        // Double-click finishes a multi-vertex polyline, or (when no tool active) copies & exits.
+        // Double-click finishes a multi-vertex polyline, re-edits an existing Text annotation in
+        // Select mode, or (when no tool active) copies & exits.
         if event.click_count >= 2 && event.button == MouseButton::Left {
-            let (is_poly, should_commit) = {
+            let (is_poly, is_select_mode, should_commit) = {
                 let s = self.session.read(cx);
                 (
                     s.polyline_building,
+                    s.phase == SnipPhase::Editing && s.active_tool == Some(AnnotationTool::Select),
                     s.phase == SnipPhase::Editing
                         && s.active_tool.is_none()
                         && s.selection.is_some_and(|r| r.contains(global)),
@@ -280,6 +299,19 @@ impl SnipOverlayView {
                     cx.notify();
                 });
                 return;
+            }
+            if is_select_mode {
+                let opened = self.session.update(cx, |s, cx| {
+                    let ok = s.begin_edit_text_at(global);
+                    if ok {
+                        cx.notify();
+                    }
+                    ok
+                });
+                if opened {
+                    self.ensure_focused(window, cx);
+                    return;
+                }
             }
             if should_commit {
                 let coord = cx.global::<AppStore>().snip.clone();
@@ -319,10 +351,11 @@ impl SnipOverlayView {
 
         let global = self.to_global_point(event.position);
         let shift = event.modifiers.shift;
+        let alt = event.modifiers.alt;
         let mut should_probe_ui_element = false;
         self.session.update(cx, |session, cx| {
             if session.drag_anchor.is_some() {
-                session.update_drag_ex(global, shift);
+                session.update_drag_with_modifiers(global, shift, alt);
             } else {
                 session.update_hover(global);
                 should_probe_ui_element = session.phase == SnipPhase::HoverDetect;
@@ -910,21 +943,27 @@ impl Render for SnipOverlayView {
             );
         }
 
-        // Live pixel-exact frosted Gaussian blur / pixelation redaction layer (1:1 with export).
-        if let Some(sel) = selection
-            && let Some(redaction_img) = self.redaction_preview.render_for_snip(
+        // Live O(1)-incremental GPU redaction layers (committed + active draft, 1:1 with export).
+        if let Some(sel) = selection {
+            for redaction_img in self.redaction_preview.render_for_snip(
                 &self.source_frame,
                 &self.monitor,
                 sel,
                 &items,
                 draft.as_ref(),
                 window,
-            )
-        {
-            root = root.child(redaction_img);
+            ) {
+                root = root.child(redaction_img);
+            }
         }
 
-        // Live vector/spotlight/step/text annotations inside the active selection.
+        // Live vector/spotlight/step/text annotations + Photoshop transform handles inside selection.
+        let is_rotating = matches!(
+            drag_mode,
+            Some(SnipDragMode::TransformAnnotation(
+                pinpaste_core::annotation::AnnotationHandle::Rotate
+            ))
+        );
         if let Some(sel) = selection {
             for layer in render_annotation_layers(
                 &self.monitor,
@@ -935,6 +974,9 @@ impl Render for SnipOverlayView {
                 text_draft.as_ref(),
                 current_style,
                 &text_placeholder,
+                is_rotating,
+                &mut self.text_fx_cache,
+                window,
             ) {
                 root = root.child(layer);
             }

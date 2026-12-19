@@ -1005,6 +1005,7 @@ async fn run_all_passes(
                         corner_radius: 0.0,
                     },
                     z_index: 0,
+                    rotation_rad: 0.0,
                 });
                 p.annotations.push_item(AnnotationItem {
                     id: AnnotationId(0),
@@ -1018,6 +1019,7 @@ async fn run_all_passes(
                         radius: 16.0,
                     },
                     z_index: 0,
+                    rotation_rad: 0.0,
                 });
                 cx.notify();
             });
@@ -1492,6 +1494,7 @@ async fn run_all_passes(
                 bold: true,
             },
             z_index: 1,
+            rotation_rad: 0.0,
         };
         let ocr_frame = OffscreenCompositor::composite(&ocr_base, &[ocr_item])
             .map_err(|e| format!("S11 composite OCR test image: {e}"))?;

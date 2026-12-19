@@ -139,6 +139,69 @@ impl LogicalRect {
     }
 }
 
+/// 8-point corner & edge resize handle shared by snip selection boxes and annotation transform boxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResizeHandle {
+    North,
+    South,
+    East,
+    West,
+    NorthWest,
+    NorthEast,
+    SouthWest,
+    SouthEast,
+}
+
+impl ResizeHandle {
+    pub const ALL: [ResizeHandle; 8] = [
+        Self::NorthWest,
+        Self::North,
+        Self::NorthEast,
+        Self::East,
+        Self::SouthEast,
+        Self::South,
+        Self::SouthWest,
+        Self::West,
+    ];
+
+    pub fn anchor_point(self, rect: LogicalRect) -> LogicalPoint {
+        let mid_x = rect.x + rect.width * 0.5;
+        let mid_y = rect.y + rect.height * 0.5;
+        match self {
+            Self::NorthWest => LogicalPoint::new(rect.x, rect.y),
+            Self::North => LogicalPoint::new(mid_x, rect.y),
+            Self::NorthEast => LogicalPoint::new(rect.right(), rect.y),
+            Self::East => LogicalPoint::new(rect.right(), mid_y),
+            Self::SouthEast => LogicalPoint::new(rect.right(), rect.bottom()),
+            Self::South => LogicalPoint::new(mid_x, rect.bottom()),
+            Self::SouthWest => LogicalPoint::new(rect.x, rect.bottom()),
+            Self::West => LogicalPoint::new(rect.x, mid_y),
+        }
+    }
+
+    pub fn anchor_vec2(self, min: Vec2, max: Vec2) -> Vec2 {
+        let mid_x = (min.x + max.x) * 0.5;
+        let mid_y = (min.y + max.y) * 0.5;
+        match self {
+            Self::NorthWest => Vec2::new(min.x, min.y),
+            Self::North => Vec2::new(mid_x, min.y),
+            Self::NorthEast => Vec2::new(max.x, min.y),
+            Self::East => Vec2::new(max.x, mid_y),
+            Self::SouthEast => Vec2::new(max.x, max.y),
+            Self::South => Vec2::new(mid_x, max.y),
+            Self::SouthWest => Vec2::new(min.x, max.y),
+            Self::West => Vec2::new(min.x, mid_y),
+        }
+    }
+
+    pub const fn is_corner(self) -> bool {
+        matches!(
+            self,
+            Self::NorthWest | Self::NorthEast | Self::SouthWest | Self::SouthEast
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonitorInfo {
     pub id: DisplayId,

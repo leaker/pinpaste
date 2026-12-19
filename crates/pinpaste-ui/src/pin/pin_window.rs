@@ -8,8 +8,9 @@ use gpui::{
     Styled, StyledImage, WeakEntity, Window, div, img, px, rgb, rgba,
 };
 use pinpaste_core::annotation::{
-    AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationStyle, AnnotationTool,
-    MosaicEffect, MosaicShape, StrokePoint, constrain_point_square, snap_point_45_deg,
+    AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationStyle,
+    AnnotationTool, MosaicEffect, MosaicShape, StrokePoint, constrain_point_square,
+    snap_point_45_deg,
 };
 use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{
@@ -31,7 +32,9 @@ use crate::actions::{
 };
 use crate::gpui_compat;
 use crate::icons::{Icon, build_tooltip};
-use crate::snip::canvas_layer::{LiveRedactionPreview, render_pin_annotation_layers};
+use crate::snip::canvas_layer::{
+    LiveRedactionPreview, LiveTextEffectsCache, render_pin_annotation_layers,
+};
 use crate::state::{AppServices, AppStore, PinManager, format_from_path};
 use crate::theme::ThemePalette;
 use crate::toast::{ToastManager, truncate_preview};
@@ -53,6 +56,7 @@ pub struct PinWindowView {
     cached_frame: Option<Arc<BgraFrame>>,
     cached_image: Option<Arc<RenderImage>>,
     redaction_preview: LiveRedactionPreview,
+    text_fx_cache: LiveTextEffectsCache,
     hover_local: Option<(f32, f32)>,
     hud_message: Option<String>,
     hud_generation: u64,
@@ -61,6 +65,7 @@ pub struct PinWindowView {
     annotate_style: AnnotationStyle,
     annotate_drag_start: Option<Vec2>,
     moving_before: Option<AnnotationItem>,
+    transform_handle: Option<AnnotationHandle>,
     focus_handle: FocusHandle,
 }
 
@@ -90,6 +95,7 @@ impl PinWindowView {
             cached_frame,
             cached_image,
             redaction_preview: LiveRedactionPreview::default(),
+            text_fx_cache: LiveTextEffectsCache::default(),
             hover_local: None,
             hud_message: None,
             hud_generation: 0,
@@ -98,6 +104,7 @@ impl PinWindowView {
             annotate_style: initial_style,
             annotate_drag_start: None,
             moving_before: None,
+            transform_handle: None,
             focus_handle,
         }
     }
@@ -180,6 +187,7 @@ impl PinWindowView {
         self.annotating = entering;
         self.annotate_drag_start = None;
         self.moving_before = None;
+        self.transform_handle = None;
         self.pin.update(cx, |p, cx| {
             p.annotations.draft = None;
             p.annotations.selected_id = None;
@@ -214,6 +222,27 @@ impl PinWindowView {
 
         match tool {
             AnnotationTool::Select => {
+                // Check transform handles on the currently selected pin annotation first.
+                let selected_handle = self.pin.read(cx).annotations.selected_id.and_then(|sid| {
+                    let item = self
+                        .pin
+                        .read(cx)
+                        .annotations
+                        .items
+                        .iter()
+                        .find(|i| i.id == sid)?
+                        .clone();
+                    let h = item.hit_test_handle(local, 10.0)?;
+                    Some((item, h))
+                });
+                if let Some((item, handle)) = selected_handle {
+                    self.moving_before = Some(item);
+                    self.transform_handle = Some(handle);
+                    self.annotate_drag_start = Some(local);
+                    return;
+                }
+                self.transform_handle = None;
+
                 let hit = self.pin.update(cx, |p, cx| {
                     let found = p
                         .annotations
@@ -247,6 +276,7 @@ impl PinWindowView {
                             radius,
                         },
                         z_index: 0,
+                        rotation_rad: 0.0,
                     });
                     cx.notify();
                 });
@@ -336,6 +366,7 @@ impl PinWindowView {
                         style,
                         geometry: geom,
                         z_index: 0,
+                        rotation_rad: 0.0,
                     });
                     cx.notify();
                 });
@@ -343,21 +374,44 @@ impl PinWindowView {
         }
     }
 
-    fn update_pin_annotation(&mut self, local: Vec2, shift: bool, cx: &mut Context<Self>) {
+    fn update_pin_annotation(
+        &mut self,
+        local: Vec2,
+        shift: bool,
+        alt: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(anchor) = self.annotate_drag_start else {
             return;
         };
         match self.active_tool {
             AnnotationTool::Select => {
                 if let Some(ref before) = self.moving_before {
-                    let dx = local.x - anchor.x;
-                    let dy = local.y - anchor.y;
-                    let mut moved = before.clone();
-                    moved.translate(dx, dy);
+                    let next_item = if let Some(handle) = self.transform_handle {
+                        match handle {
+                            AnnotationHandle::Box(rh) => {
+                                AnnotationItem::resize_with_handle(before, rh, local, shift, alt)
+                            }
+                            AnnotationHandle::Rotate => {
+                                AnnotationItem::rotate_toward(before, local, shift)
+                            }
+                            AnnotationHandle::ArrowStart
+                            | AnnotationHandle::ArrowEnd
+                            | AnnotationHandle::PolylineVertex(_) => {
+                                AnnotationItem::move_endpoint_handle(before, handle, local, shift)
+                            }
+                        }
+                    } else {
+                        let dx = local.x - anchor.x;
+                        let dy = local.y - anchor.y;
+                        let mut moved = before.clone();
+                        moved.translate(dx, dy);
+                        moved
+                    };
                     let id = before.id;
                     self.pin.update(cx, |p, cx| {
                         if let Some(item) = p.annotations.items.iter_mut().find(|i| i.id == id) {
-                            *item = moved;
+                            *item = next_item;
                             cx.notify();
                         }
                     });
@@ -436,6 +490,7 @@ impl PinWindowView {
     }
 
     fn finish_pin_annotation(&mut self, cx: &mut Context<Self>) {
+        self.transform_handle = None;
         if self.annotate_drag_start.take().is_none() {
             return;
         }
@@ -522,7 +577,7 @@ impl PinWindowView {
         self.hover_local = Some((f32::from(event.position.x), f32::from(event.position.y)));
         if self.annotating && self.annotate_drag_start.is_some() {
             let local = self.viewport_to_base(event.position, window, cx);
-            self.update_pin_annotation(local, event.modifiers.shift, cx);
+            self.update_pin_annotation(local, event.modifiers.shift, event.modifiers.alt, cx);
             return;
         }
         if self.pin.read(cx).color_picker_active {
@@ -1854,7 +1909,7 @@ impl Render for PinWindowView {
             let vp = window.viewport_size();
             let vp_w = f32::from(vp.width);
             let vp_h = f32::from(vp.height);
-            if let Some(redaction_img) = self.redaction_preview.render_for_pin(
+            for redaction_img in self.redaction_preview.render_for_pin(
                 frame_arc,
                 eff_base_w,
                 vp_w,
@@ -1865,6 +1920,7 @@ impl Render for PinWindowView {
             ) {
                 container = container.child(redaction_img);
             }
+            let is_rotating = matches!(self.transform_handle, Some(AnnotationHandle::Rotate));
             for layer in render_pin_annotation_layers(
                 eff_base_w,
                 vp_w,
@@ -1876,6 +1932,9 @@ impl Render for PinWindowView {
                 } else {
                     None
                 },
+                is_rotating,
+                &mut self.text_fx_cache,
+                window,
             ) {
                 container = container.child(layer);
             }

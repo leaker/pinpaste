@@ -5,11 +5,12 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::annotation::{
-    AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationLayer, AnnotationStyle,
-    AnnotationTool, MosaicEffect, MosaicShape, StrokePoint, constrain_point_square,
-    snap_point_45_deg,
+    AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationLayer,
+    AnnotationStyle, AnnotationTool, MosaicEffect, MosaicShape, StrokePoint,
+    constrain_point_square, snap_point_45_deg,
 };
 use crate::color::{ColorFormat, Rgba8};
+pub use crate::geometry::ResizeHandle;
 use crate::geometry::{DisplayId, LogicalPoint, LogicalRect, MonitorInfo, PhysicalPoint, Vec2};
 
 /// Raw BGRA8 pixel frame matching GPUI RenderImage byte order to avoid extra swizzles.
@@ -105,46 +106,6 @@ pub enum SnipPhase {
     Committing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResizeHandle {
-    North,
-    South,
-    East,
-    West,
-    NorthWest,
-    NorthEast,
-    SouthWest,
-    SouthEast,
-}
-
-impl ResizeHandle {
-    pub const ALL: [ResizeHandle; 8] = [
-        Self::NorthWest,
-        Self::North,
-        Self::NorthEast,
-        Self::East,
-        Self::SouthEast,
-        Self::South,
-        Self::SouthWest,
-        Self::West,
-    ];
-
-    pub fn anchor_point(self, rect: LogicalRect) -> LogicalPoint {
-        let mid_x = rect.x + rect.width * 0.5;
-        let mid_y = rect.y + rect.height * 0.5;
-        match self {
-            Self::NorthWest => LogicalPoint::new(rect.x, rect.y),
-            Self::North => LogicalPoint::new(mid_x, rect.y),
-            Self::NorthEast => LogicalPoint::new(rect.right(), rect.y),
-            Self::East => LogicalPoint::new(rect.right(), mid_y),
-            Self::SouthEast => LogicalPoint::new(rect.right(), rect.bottom()),
-            Self::South => LogicalPoint::new(mid_x, rect.bottom()),
-            Self::SouthWest => LogicalPoint::new(rect.x, rect.bottom()),
-            Self::West => LogicalPoint::new(rect.x, mid_y),
-        }
-    }
-}
-
 /// Hit test the 8 resize handles (4 corners first, then 4 edges) of an active selection rect.
 pub fn hit_test_resize_handle(
     rect: LogicalRect,
@@ -192,6 +153,7 @@ pub enum SnipDragMode {
     ResizeSelection(ResizeHandle),
     DrawAnnotation,
     MoveAnnotation,
+    TransformAnnotation(AnnotationHandle),
     EraseAnnotation,
 }
 
@@ -204,6 +166,8 @@ pub struct TextDraft {
     pub marked_text: Option<String>,
     pub bold: bool,
     pub italic: bool,
+    /// When re-editing an existing `Text` annotation in place, tracks its `AnnotationId` and snapshot.
+    pub editing_item: Option<AnnotationItem>,
 }
 
 #[derive(Debug, Clone)]
@@ -381,16 +345,93 @@ impl SnipSession {
         }
     }
 
-    /// Restyle the currently selected annotation (e.g., changing color/stroke/opacity in Select mode).
+    /// Restyle the currently selected annotation (syncing geometry-backed properties like corner
+    /// radius, arrow head size, step radius, and live Blur <-> Pixelate conversion).
     pub fn restyle_selected_annotation(&mut self, f: impl FnOnce(&mut AnnotationStyle)) {
         let Some(id) = self.annotations.selected_id else {
             return;
         };
         if let Some(before) = self.annotations.items.iter().find(|i| i.id == id).cloned() {
             let mut after = before.clone();
-            f(&mut after.style);
+            let mut next_style = after.style;
+            f(&mut next_style);
+            after.apply_style_sync(next_style);
             self.annotations.commit_modify(id, before, after);
         }
+    }
+
+    /// Set the selected annotation's rotation angle in degrees (undoable via Cmd/Ctrl+Z).
+    pub fn set_selected_rotation_deg(&mut self, deg: f32) {
+        let Some(id) = self.annotations.selected_id else {
+            return;
+        };
+        if let Some(before) = self.annotations.items.iter().find(|i| i.id == id).cloned() {
+            if !before.supports_rotation() {
+                return;
+            }
+            let mut after = before.clone();
+            after.rotation_rad = deg.rem_euclid(360.0).to_radians();
+            self.annotations.commit_modify(id, before, after);
+        }
+    }
+
+    /// Update the numeric badge value of a selected `StepNumber` annotation (undoable).
+    pub fn set_selected_step_number(&mut self, num: u32) {
+        let Some(id) = self.annotations.selected_id else {
+            return;
+        };
+        if let Some(before) = self.annotations.items.iter().find(|i| i.id == id).cloned() {
+            let mut after = before.clone();
+            if let AnnotationGeometry::StepNumber { ref mut number, .. } = after.geometry {
+                *number = num.clamp(1, 99);
+                self.annotations.commit_modify(id, before, after);
+            }
+        }
+    }
+
+    /// Re-open an existing `Text` annotation at `global` for live inline re-editing (Photoshop-style).
+    pub fn begin_edit_text_at(&mut self, global: LogicalPoint) -> bool {
+        let Some(sel) = self.selection else {
+            return false;
+        };
+        if !sel.contains(global) {
+            return false;
+        }
+        let local = Vec2::new(global.x - sel.x, global.y - sel.y);
+        let found = self
+            .annotations
+            .items
+            .iter()
+            .rev()
+            .find(|item| {
+                matches!(item.geometry, AnnotationGeometry::Text { .. })
+                    && item.hit_test(local, 10.0)
+            })
+            .cloned();
+        let Some(existing) = found else {
+            return false;
+        };
+        if let AnnotationGeometry::Text {
+            origin,
+            ref content,
+            bold,
+            ..
+        } = existing.geometry
+        {
+            self.annotations.selected_id = Some(existing.id);
+            self.current_style = existing.style;
+            self.text_bold = existing.style.text_bold || bold;
+            self.text_draft = Some(TextDraft {
+                origin,
+                content: content.clone(),
+                marked_text: None,
+                bold: existing.style.text_bold || bold,
+                italic: existing.style.text_italic,
+                editing_item: Some(existing),
+            });
+            return true;
+        }
+        false
     }
 
     pub fn commit_text_draft(&mut self) {
@@ -399,7 +440,24 @@ impl SnipSession {
                 draft.content.push_str(&marked);
             }
             let trimmed = draft.content.trim_end();
-            if !trimmed.is_empty() {
+            if let Some(before) = draft.editing_item {
+                if trimmed.is_empty() {
+                    self.annotations.remove_by_id(before.id);
+                } else {
+                    let mut after = before.clone();
+                    let mut style = self.current_style;
+                    style.text_bold = draft.bold;
+                    style.text_italic = draft.italic;
+                    after.style = style;
+                    after.geometry = AnnotationGeometry::Text {
+                        origin: draft.origin,
+                        content: trimmed.to_string(),
+                        max_width: None,
+                        bold: draft.bold,
+                    };
+                    self.annotations.commit_modify(before.id, before, after);
+                }
+            } else if !trimmed.is_empty() {
                 let mut style = self.current_style;
                 style.text_bold = draft.bold;
                 style.text_italic = draft.italic;
@@ -413,6 +471,7 @@ impl SnipSession {
                         bold: draft.bold,
                     },
                     z_index: 0,
+                    rotation_rad: 0.0,
                 };
                 self.annotations.push_item(item);
             }
@@ -463,6 +522,24 @@ impl SnipSession {
                     let local = Vec2::new(start.x - sel.x, start.y - sel.y);
                     match tool {
                         AnnotationTool::Select => {
+                            // Priority 1: Check transform handles (Arrow endpoints, Polyline vertices,
+                            // Rotate lollipop, or 8 oriented Box resize handles) on the selected item!
+                            if let Some(sel_id) = self.annotations.selected_id
+                                && let Some(selected_item) = self
+                                    .annotations
+                                    .items
+                                    .iter()
+                                    .find(|i| i.id == sel_id)
+                                    .cloned()
+                                && let Some(handle) = selected_item.hit_test_handle(local, 10.0)
+                            {
+                                self.moving_annotation_before = Some(selected_item);
+                                self.drag_anchor = Some(start);
+                                self.drag_mode = Some(SnipDragMode::TransformAnnotation(handle));
+                                return;
+                            }
+
+                            // Priority 2: Hit-test any annotation body in reverse z-order to select & move.
                             let hit = self
                                 .annotations
                                 .items
@@ -494,6 +571,7 @@ impl SnipSession {
                                     radius,
                                 },
                                 z_index: 0,
+                                rotation_rad: 0.0,
                             };
                             self.annotations.push_item(item);
                             return;
@@ -517,6 +595,7 @@ impl SnipSession {
                                 marked_text: None,
                                 bold: self.current_style.text_bold || self.text_bold,
                                 italic: self.current_style.text_italic,
+                                editing_item: None,
                             });
                             return;
                         }
@@ -532,6 +611,25 @@ impl SnipSession {
                             self.start_annotation_draft(tool, local);
                             return;
                         }
+                    }
+                }
+                // Even if clicking slightly outside selection bounds (e.g., Rotate handle sticking
+                // above a top-edge annotation!), check active selected item's transform handles first!
+                if tool == AnnotationTool::Select
+                    && let Some(sel_id) = self.annotations.selected_id
+                    && let Some(selected_item) = self
+                        .annotations
+                        .items
+                        .iter()
+                        .find(|i| i.id == sel_id)
+                        .cloned()
+                {
+                    let local = Vec2::new(start.x - sel.x, start.y - sel.y);
+                    if let Some(handle) = selected_item.hit_test_handle(local, 10.0) {
+                        self.moving_annotation_before = Some(selected_item);
+                        self.drag_anchor = Some(start);
+                        self.drag_mode = Some(SnipDragMode::TransformAnnotation(handle));
+                        return;
                     }
                 }
                 // Clicking outside the selection while an annotation tool is active must NOT
@@ -569,12 +667,22 @@ impl SnipSession {
     }
 
     pub fn update_drag(&mut self, current: LogicalPoint) {
-        self.update_drag_ex(current, false);
+        self.update_drag_with_modifiers(current, false, false);
     }
 
-    /// Update an active selection/annotation drag. When `shift_constrained` is true, shapes snap
-    /// to 1:1 Square/Circle and Arrows/Polylines snap to 45° angle increments.
+    /// Update an active selection/annotation drag with Shift constraint.
     pub fn update_drag_ex(&mut self, current: LogicalPoint, shift_constrained: bool) {
+        self.update_drag_with_modifiers(current, shift_constrained, false);
+    }
+
+    /// Full Photoshop-grade drag update supporting both `Shift` (aspect lock / 15° & 45° snap)
+    /// and `Alt/Option` (symmetric resize from center anchor).
+    pub fn update_drag_with_modifiers(
+        &mut self,
+        current: LogicalPoint,
+        shift_constrained: bool,
+        alt_from_center: bool,
+    ) {
         self.cursor_pos = current;
         let Some(anchor) = self.drag_anchor else {
             return;
@@ -611,6 +719,43 @@ impl SnipSession {
                         .find(|item| item.id == before.id)
                     {
                         *slot = moved;
+                    }
+                }
+            }
+            Some(SnipDragMode::TransformAnnotation(handle)) => {
+                if let (Some(before), Some(sel)) = (&self.moving_annotation_before, self.selection)
+                {
+                    let local = Vec2::new(current.x - sel.x, current.y - sel.y);
+                    let transformed = match handle {
+                        AnnotationHandle::Box(rh) => AnnotationItem::resize_with_handle(
+                            before,
+                            rh,
+                            local,
+                            shift_constrained,
+                            alt_from_center,
+                        ),
+                        AnnotationHandle::Rotate => {
+                            AnnotationItem::rotate_toward(before, local, shift_constrained)
+                        }
+                        AnnotationHandle::ArrowStart
+                        | AnnotationHandle::ArrowEnd
+                        | AnnotationHandle::PolylineVertex(_) => {
+                            AnnotationItem::move_endpoint_handle(
+                                before,
+                                handle,
+                                local,
+                                shift_constrained,
+                            )
+                        }
+                    };
+                    self.current_style = transformed.style;
+                    if let Some(slot) = self
+                        .annotations
+                        .items
+                        .iter_mut()
+                        .find(|item| item.id == before.id)
+                    {
+                        *slot = transformed;
                     }
                 }
             }
@@ -657,7 +802,7 @@ impl SnipSession {
                 }
                 self.phase = SnipPhase::Editing;
             }
-            Some(SnipDragMode::MoveAnnotation) => {
+            Some(SnipDragMode::MoveAnnotation) | Some(SnipDragMode::TransformAnnotation(_)) => {
                 if let Some(before) = self.moving_annotation_before.take()
                     && let Some(after) = self
                         .annotations
@@ -819,6 +964,7 @@ impl SnipSession {
             style,
             geometry,
             z_index: self.annotations.items.len() as u32,
+            rotation_rad: 0.0,
         });
     }
 
@@ -1158,27 +1304,32 @@ mod tests {
     }
 
     #[test]
-    fn mosaic_tool_defaults_to_smooth_blur_brush_and_supports_rect_and_pixelate() {
+    fn mosaic_tool_defaults_to_pixelate_26px_6px_and_supports_blur_and_rect() {
         let mut session = SnipSession::new(1, Vec::new(), Vec::new());
         session.selection = Some(LogicalRect::new(0.0, 0.0, 400.0, 300.0));
         session.phase = SnipPhase::Editing;
 
-        // Default Mosaic tool uses smooth Gaussian Blur + 18px brush diameter
+        // Default Mosaic tool matches 26px Pixelate Brush with 6px blocks
         session.set_active_tool(Some(AnnotationTool::Mosaic));
-        assert_eq!(session.current_style.mosaic_effect, MosaicEffect::Blur);
+        assert_eq!(session.current_style.mosaic_effect, MosaicEffect::Pixelate);
         assert_eq!(session.current_style.mosaic_shape, MosaicShape::Brush);
-        assert!((session.current_style.stroke_width - 18.0).abs() < 1e-4);
+        assert!((session.current_style.stroke_width - 26.0).abs() < 1e-4);
+        assert_eq!(session.current_style.mosaic_block_size, 6);
 
         session.begin_drag(LogicalPoint::new(20.0, 40.0));
         session.update_drag(LogicalPoint::new(120.0, 40.0));
         session.finish_drag();
         assert!(matches!(
             session.annotations.items[0].geometry,
-            AnnotationGeometry::GaussianBlur { brush_radius, .. } if (brush_radius - 9.0).abs() < 1e-4
+            AnnotationGeometry::Mosaic { brush_radius, block_size: 6, .. }
+                if (brush_radius - 13.0).abs() < 1e-4
         ));
 
-        // Switch to Rectangle shape + Shift square constraint -> drafts RedactRect
-        session.update_active_style(|st| st.mosaic_shape = MosaicShape::Rect);
+        // Switch to Blur + Rectangle shape + Shift square constraint -> drafts RedactRect(Blur)
+        session.update_active_style(|st| {
+            st.mosaic_effect = MosaicEffect::Blur;
+            st.mosaic_shape = MosaicShape::Rect;
+        });
         session.begin_drag(LogicalPoint::new(50.0, 80.0));
         session.update_drag_ex(LogicalPoint::new(130.0, 110.0), true);
         session.finish_drag();
@@ -1188,9 +1339,9 @@ mod tests {
                 if ((max.x - min.x) - 80.0).abs() < 1e-3 && ((max.y - min.y) - 80.0).abs() < 1e-3
         ));
 
-        // Switch to Pixelate + Brush -> drafts Mosaic
+        // Switch to Blur + Brush -> drafts GaussianBlur
         session.update_active_style(|st| {
-            st.mosaic_effect = MosaicEffect::Pixelate;
+            st.mosaic_effect = MosaicEffect::Blur;
             st.mosaic_shape = MosaicShape::Brush;
         });
         session.begin_drag(LogicalPoint::new(20.0, 200.0));
@@ -1198,7 +1349,60 @@ mod tests {
         session.finish_drag();
         assert!(matches!(
             session.annotations.items[2].geometry,
-            AnnotationGeometry::Mosaic { block_size: 5, .. }
+            AnnotationGeometry::GaussianBlur { .. }
+        ));
+    }
+
+    #[test]
+    fn select_handles_resize_rotate_arrow_endpoints_and_reedit_text_with_undo() {
+        let mut session = SnipSession::new(1, Vec::new(), Vec::new());
+        session.selection = Some(LogicalRect::new(0.0, 0.0, 500.0, 400.0));
+        session.phase = SnipPhase::Editing;
+
+        // Draw an arrow from (40, 60) -> (180, 60)
+        session.set_active_tool(Some(AnnotationTool::Arrow));
+        session.begin_drag(LogicalPoint::new(40.0, 60.0));
+        session.update_drag(LogicalPoint::new(180.0, 60.0));
+        session.finish_drag();
+
+        // Select the arrow, then drag its ArrowEnd handle down to (180, 180)
+        session.set_active_tool(Some(AnnotationTool::Select));
+        session.begin_drag(LogicalPoint::new(110.0, 60.0));
+        session.finish_drag();
+        assert!(session.annotations.selected_id.is_some());
+
+        session.begin_drag(LogicalPoint::new(180.0, 60.0));
+        session.update_drag_with_modifiers(LogicalPoint::new(180.0, 180.0), false, false);
+        session.finish_drag();
+        assert!(matches!(
+            session.annotations.items[0].geometry,
+            AnnotationGeometry::Arrow { start, end, .. }
+                if (start.x - 40.0).abs() < 1.0 && (end.y - 180.0).abs() < 1.0
+        ));
+
+        // Undo reverts arrow endpoint cleanly
+        assert!(session.annotations.undo());
+        assert!(matches!(
+            session.annotations.items[0].geometry,
+            AnnotationGeometry::Arrow { end, .. } if (end.y - 60.0).abs() < 1.0
+        ));
+
+        // Add text annotation and double-click to edit its content in place
+        session.set_active_tool(Some(AnnotationTool::Text));
+        session.begin_drag(LogicalPoint::new(50.0, 220.0));
+        if let Some(ref mut td) = session.text_draft {
+            td.content = "Before".into();
+        }
+        session.commit_text_draft();
+        session.set_active_tool(Some(AnnotationTool::Select));
+        assert!(session.begin_edit_text_at(LogicalPoint::new(70.0, 232.0)));
+        if let Some(ref mut td) = session.text_draft {
+            td.content = "After Edited".into();
+        }
+        session.commit_text_draft();
+        assert!(matches!(
+            &session.annotations.items[1].geometry,
+            AnnotationGeometry::Text { content, .. } if content == "After Edited"
         ));
     }
 }

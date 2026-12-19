@@ -1,7 +1,44 @@
 use serde::{Deserialize, Serialize};
 
 use crate::color::Rgba8;
+pub use crate::geometry::ResizeHandle;
 use crate::geometry::Vec2;
+
+/// Distance (logical pixels) above the top-center edge where the circular rotation handle sits.
+pub const ROTATE_HANDLE_OFFSET: f32 = 24.0;
+
+/// Rotate `pt` clockwise by `rad` radians around `pivot` (screen Y-down coordinate space).
+#[inline]
+pub fn rotate_vec2(pt: Vec2, pivot: Vec2, rad: f32) -> Vec2 {
+    if rad.abs() < 1e-6 {
+        return pt;
+    }
+    let (s, c) = rad.sin_cos();
+    let dx = pt.x - pivot.x;
+    let dy = pt.y - pivot.y;
+    Vec2::new(pivot.x + dx * c - dy * s, pivot.y + dx * s + dy * c)
+}
+
+/// Inverse-rotate `pt` by `-rad` radians around `pivot`.
+#[inline]
+pub fn inv_rotate_vec2(pt: Vec2, pivot: Vec2, rad: f32) -> Vec2 {
+    rotate_vec2(pt, pivot, -rad)
+}
+
+/// Interactive Photoshop-style direct-manipulation handle on a selected annotation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotationHandle {
+    /// 8-point bounding-box corner & edge resize handles (oriented with the annotation).
+    Box(ResizeHandle),
+    /// Circular lollipop rotation knob above the top-center edge.
+    Rotate,
+    /// Arrow tail endpoint (freely changes start position, length, and angle).
+    ArrowStart,
+    /// Arrow tip endpoint (freely changes tip position, length, and angle).
+    ArrowEnd,
+    /// Individual vertex handle along a multi-segment Polyline.
+    PolylineVertex(usize),
+}
 
 /// Family name of the embedded digits-only (`0`-`9`) symmetric monospace font used for step badges.
 pub const STEP_BADGE_FONT_FAMILY: &str = "PinPasteDigits";
@@ -70,6 +107,21 @@ impl AnnotationTool {
     pub const fn supports_dual_color(self) -> bool {
         matches!(self, Self::Rect | Self::Ellipse | Self::Text)
     }
+
+    /// Whether this tool supports an outer border / contour outline (`outline_width` + `outline_color`).
+    pub const fn supports_outline(self) -> bool {
+        matches!(
+            self,
+            Self::Rect
+                | Self::Ellipse
+                | Self::Polyline
+                | Self::Arrow
+                | Self::Brush
+                | Self::Highlighter
+                | Self::StepNumber
+                | Self::Text
+        )
+    }
 }
 
 /// How a shape's stroke sits relative to its bounding contour.
@@ -121,12 +173,28 @@ pub enum TextBackground {
     Bordered,
 }
 
-/// Visual redaction style for the unified Mosaic tool (Snipaste-aligned: smooth Blur default).
+/// Artistic text glyph effects rendered 1:1 in live preview and exported PNG.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextEffect {
+    #[default]
+    None,
+    /// Crisp outer contour border hugging every glyph (`outline_color` + `outline_width`).
+    Outline,
+    /// Soft elevated drop shadow behind glyphs for contrast on any background.
+    Shadow,
+    /// Soft luminous outer neon/halo glow around glyph edges (`outline_color`).
+    Glow,
+    /// Bold 3D offset hard shadow paired with a crisp outer contour (`outline_color`).
+    Emboss3d,
+}
+
+/// Visual redaction style for the unified Mosaic tool (Pixelate default, Blur 1-click switchable).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MosaicEffect {
-    #[default]
     Blur,
+    #[default]
     Pixelate,
 }
 
@@ -147,6 +215,10 @@ fn default_fill_color() -> Rgba8 {
     Rgba8::new(239, 68, 68, 255)
 }
 
+fn default_outline_color() -> Rgba8 {
+    Rgba8::rgb(255, 255, 255)
+}
+
 fn default_stroke_width() -> f32 {
     3.0
 }
@@ -160,7 +232,7 @@ fn default_font_size() -> f32 {
 }
 
 fn default_mosaic_block_size() -> u32 {
-    5
+    6
 }
 
 fn default_blur_sigma() -> f32 {
@@ -176,6 +248,12 @@ pub struct AnnotationStyle {
     /// Independent fill / text pill background color.
     #[serde(default = "default_fill_color")]
     pub fill_color: Rgba8,
+    /// Optional outer contour / text effect color (border, glow, 3D outline).
+    #[serde(default = "default_outline_color")]
+    pub outline_color: Rgba8,
+    /// Optional outer contour border thickness in logical pixels (`0.0` = disabled).
+    #[serde(default)]
+    pub outline_width: f32,
     #[serde(default = "default_stroke_width")]
     pub stroke_width: f32,
     #[serde(default = "default_opacity")]
@@ -202,6 +280,8 @@ pub struct AnnotationStyle {
     #[serde(default)]
     pub text_bg: TextBackground,
     #[serde(default)]
+    pub text_effect: TextEffect,
+    #[serde(default)]
     pub mosaic_effect: MosaicEffect,
     #[serde(default)]
     pub mosaic_shape: MosaicShape,
@@ -216,6 +296,8 @@ impl Default for AnnotationStyle {
         Self {
             color: default_stroke_color(),
             fill_color: default_fill_color(),
+            outline_color: default_outline_color(),
+            outline_width: 0.0,
             stroke_width: default_stroke_width(),
             opacity: default_opacity(),
             filled: false,
@@ -228,7 +310,8 @@ impl Default for AnnotationStyle {
             text_bold: false,
             text_italic: false,
             text_bg: TextBackground::None,
-            mosaic_effect: MosaicEffect::Blur,
+            text_effect: TextEffect::None,
+            mosaic_effect: MosaicEffect::Pixelate,
             mosaic_shape: MosaicShape::Brush,
             mosaic_block_size: default_mosaic_block_size(),
             blur_sigma: default_blur_sigma(),
@@ -292,25 +375,29 @@ impl AnnotationStyle {
             AnnotationTool::Text => Self {
                 color: Rgba8::rgb(248, 250, 252),
                 fill_color: Rgba8::rgb(239, 68, 68),
+                outline_color: Rgba8::rgb(24, 24, 27),
+                outline_width: 0.0,
                 font_size: 18.0,
                 text_bold: true,
                 text_bg: TextBackground::Filled,
+                text_effect: TextEffect::None,
                 ..Self::default()
             },
             AnnotationTool::Mosaic => Self {
-                // Snipaste-aligned default: silky-smooth Gaussian Blur brush sized to ~1 text line.
-                stroke_width: 18.0,
-                mosaic_effect: MosaicEffect::Blur,
+                // Default tuned to crisp 26px pixelate brush with 6px blocks; Blur & Rect 1-click away.
+                stroke_width: 26.0,
+                mosaic_effect: MosaicEffect::Pixelate,
                 mosaic_shape: MosaicShape::Brush,
                 blur_sigma: 4.0,
-                mosaic_block_size: 5,
+                mosaic_block_size: 6,
                 ..Self::default()
             },
             AnnotationTool::GaussianBlur => Self {
-                stroke_width: 18.0,
+                stroke_width: 26.0,
                 mosaic_effect: MosaicEffect::Blur,
                 mosaic_shape: MosaicShape::Brush,
                 blur_sigma: 4.0,
+                mosaic_block_size: 6,
                 ..Self::default()
             },
             AnnotationTool::Select | AnnotationTool::Eraser => Self::default(),
@@ -429,6 +516,9 @@ pub struct AnnotationItem {
     pub style: AnnotationStyle,
     pub geometry: AnnotationGeometry,
     pub z_index: u32,
+    /// Per-instance clockwise rotation angle in radians around `self.pivot()`.
+    #[serde(default)]
+    pub rotation_rad: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -949,7 +1039,56 @@ pub fn text_annotation_box(origin: Vec2, content: &str, style: &AnnotationStyle)
     (origin, Vec2::new(origin.x + box_w, origin.y + box_h))
 }
 
+/// Snap an endpoint relative to `start` onto the nearest `step_deg`-degree ray (e.g., 15° or 45°).
+pub fn snap_point_angle_deg(start: Vec2, current: Vec2, step_deg: f32) -> Vec2 {
+    let dx = current.x - start.x;
+    let dy = current.y - start.y;
+    let len = dx.hypot(dy);
+    if len < 1e-3 {
+        return current;
+    }
+    let angle = dy.atan2(dx);
+    let step = step_deg.to_radians();
+    let snapped = (angle / step).round() * step;
+    Vec2::new(start.x + len * snapped.cos(), start.y + len * snapped.sin())
+}
+
 impl AnnotationItem {
+    /// Construct a fresh unrotated annotation item.
+    pub fn new(style: AnnotationStyle, geometry: AnnotationGeometry) -> Self {
+        Self {
+            id: AnnotationId(0),
+            style,
+            geometry,
+            z_index: 0,
+            rotation_rad: 0.0,
+        }
+    }
+
+    /// Return the owning `AnnotationTool` so `Select` mode shows the complete inspector for any item.
+    pub fn tool_kind(&self) -> AnnotationTool {
+        match &self.geometry {
+            AnnotationGeometry::Rect { .. } => AnnotationTool::Rect,
+            AnnotationGeometry::Ellipse { .. } => AnnotationTool::Ellipse,
+            AnnotationGeometry::Polyline { .. } => AnnotationTool::Polyline,
+            AnnotationGeometry::Arrow { .. } => AnnotationTool::Arrow,
+            AnnotationGeometry::Freehand { is_highlighter, .. } => {
+                if *is_highlighter {
+                    AnnotationTool::Highlighter
+                } else {
+                    AnnotationTool::Brush
+                }
+            }
+            AnnotationGeometry::Spotlight { .. } => AnnotationTool::Spotlight,
+            AnnotationGeometry::Text { .. } => AnnotationTool::Text,
+            AnnotationGeometry::StepNumber { .. } => AnnotationTool::StepNumber,
+            AnnotationGeometry::Mosaic { .. }
+            | AnnotationGeometry::GaussianBlur { .. }
+            | AnnotationGeometry::RedactRect { .. } => AnnotationTool::Mosaic,
+            AnnotationGeometry::AnnotationEraser { .. } => AnnotationTool::Eraser,
+        }
+    }
+
     /// Whether this annotation modifies underlying screenshot pixels (Blur / Pixelate redaction).
     pub fn is_redaction(&self) -> bool {
         matches!(
@@ -958,6 +1097,514 @@ impl AnnotationItem {
                 | AnnotationGeometry::GaussianBlur { .. }
                 | AnnotationGeometry::RedactRect { .. }
         )
+    }
+
+    /// Whether this annotation uses a free-rotation lollipop handle (Arrows rotate directly via endpoints).
+    pub fn supports_rotation(&self) -> bool {
+        !matches!(
+            self.geometry,
+            AnnotationGeometry::Arrow { .. }
+                | AnnotationGeometry::Polyline { .. }
+                | AnnotationGeometry::AnnotationEraser { .. }
+        )
+    }
+
+    /// Whether this annotation needs the bitmap SVG renderer in live preview (effects, outline, or rotation).
+    pub fn needs_rich_text_bitmap(&self) -> bool {
+        matches!(self.geometry, AnnotationGeometry::Text { .. })
+            && (self.style.text_effect != TextEffect::None
+                || self.style.outline_width > 0.5
+                || self.rotation_rad.abs() > 1e-4)
+    }
+
+    /// Rotation angle normalized into `[0, 360)` degrees.
+    pub fn rotation_degrees(&self) -> f32 {
+        self.rotation_rad.to_degrees().rem_euclid(360.0)
+    }
+
+    /// Geometric center of this annotation before rotation (its rotation pivot).
+    pub fn pivot(&self) -> Option<Vec2> {
+        let (bmin, bmax) = self.unrotated_bounds()?;
+        Some(Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5))
+    }
+
+    /// Four oriented selection-box corners `[TL, TR, BR, BL]` expanded by `halo` in world coordinates.
+    pub fn oriented_corners(&self, halo: f32) -> Option<[Vec2; 4]> {
+        let (bmin, bmax) = self.unrotated_bounds()?;
+        let pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+        let x0 = bmin.x - halo;
+        let y0 = bmin.y - halo;
+        let x1 = bmax.x + halo;
+        let y1 = bmax.y + halo;
+        let raw = [
+            Vec2::new(x0, y0),
+            Vec2::new(x1, y0),
+            Vec2::new(x1, y1),
+            Vec2::new(x0, y1),
+        ];
+        Some(raw.map(|p| rotate_vec2(p, pivot, self.rotation_rad)))
+    }
+
+    /// World position of the circular rotation lollipop handle above top-center.
+    pub fn rotate_handle_pos(&self, halo: f32) -> Option<Vec2> {
+        if !self.supports_rotation() {
+            return None;
+        }
+        let (bmin, bmax) = self.unrotated_bounds()?;
+        let pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+        let top_stem = Vec2::new(pivot.x, bmin.y - halo - ROTATE_HANDLE_OFFSET);
+        Some(rotate_vec2(top_stem, pivot, self.rotation_rad))
+    }
+
+    /// Hit-test direct-manipulation handles (`ArrowStart`/`ArrowEnd`, `PolylineVertex`, `Rotate`,
+    /// or 8 oriented `Box(ResizeHandle)` dots) for a currently selected annotation.
+    pub fn hit_test_handle(&self, pt: Vec2, tol: f32) -> Option<AnnotationHandle> {
+        let hit_r = tol.max(8.0);
+        match &self.geometry {
+            AnnotationGeometry::Arrow { start, end, .. } => {
+                if point_distance(pt, *end) <= hit_r {
+                    return Some(AnnotationHandle::ArrowEnd);
+                }
+                if point_distance(pt, *start) <= hit_r {
+                    return Some(AnnotationHandle::ArrowStart);
+                }
+                return None;
+            }
+            AnnotationGeometry::Polyline { points } => {
+                for (idx, &v) in points.iter().enumerate() {
+                    if point_distance(pt, v) <= hit_r {
+                        return Some(AnnotationHandle::PolylineVertex(idx));
+                    }
+                }
+                return None;
+            }
+            _ => {}
+        }
+
+        const HALO: f32 = 4.0;
+        if let Some(rot_pt) = self.rotate_handle_pos(HALO)
+            && point_distance(pt, rot_pt) <= hit_r + 2.0
+        {
+            return Some(AnnotationHandle::Rotate);
+        }
+
+        let (bmin, bmax) = self.unrotated_bounds()?;
+        let pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+        let hmin = Vec2::new(bmin.x - HALO, bmin.y - HALO);
+        let hmax = Vec2::new(bmax.x + HALO, bmax.y + HALO);
+
+        // Test 4 corners first (higher priority than edge midpoints on compact items).
+        for handle in [
+            ResizeHandle::NorthWest,
+            ResizeHandle::NorthEast,
+            ResizeHandle::SouthWest,
+            ResizeHandle::SouthEast,
+            ResizeHandle::North,
+            ResizeHandle::South,
+            ResizeHandle::West,
+            ResizeHandle::East,
+        ] {
+            let world = rotate_vec2(handle.anchor_vec2(hmin, hmax), pivot, self.rotation_rad);
+            if point_distance(pt, world) <= hit_r {
+                return Some(AnnotationHandle::Box(handle));
+            }
+        }
+        None
+    }
+
+    /// Apply a style change to this annotation AND keep geometry-backed properties in sync
+    /// (corner radius, arrow head size, step badge radius, text bold, blur/pixelate live conversion).
+    pub fn apply_style_sync(&mut self, style: AnnotationStyle) {
+        self.style = style;
+        match &mut self.geometry {
+            AnnotationGeometry::Rect { corner_radius, .. }
+            | AnnotationGeometry::Spotlight { corner_radius, .. } => {
+                *corner_radius = style.corner_radius.max(0.0);
+            }
+            AnnotationGeometry::Arrow { head_size, .. } => {
+                *head_size = (style.stroke_width * 4.2).max(14.0);
+            }
+            AnnotationGeometry::Text { bold, .. } => {
+                *bold = style.text_bold;
+            }
+            AnnotationGeometry::StepNumber { radius, .. } => {
+                *radius = (style.font_size * 0.78).clamp(11.0, 48.0);
+            }
+            AnnotationGeometry::RedactRect {
+                effect,
+                block_size,
+                sigma,
+                ..
+            } => {
+                *effect = style.mosaic_effect;
+                *block_size = style.mosaic_block_size.clamp(3, 32);
+                *sigma = style.blur_sigma.clamp(1.0, 30.0);
+            }
+            AnnotationGeometry::Mosaic {
+                strokes,
+                brush_radius,
+                block_size,
+            } => {
+                let new_r = (style.stroke_width * 0.5).clamp(3.0, 48.0);
+                if style.mosaic_effect == MosaicEffect::Blur {
+                    let pts = std::mem::take(strokes);
+                    self.geometry = AnnotationGeometry::GaussianBlur {
+                        strokes: pts,
+                        brush_radius: new_r,
+                        sigma: style.blur_sigma.clamp(1.0, 30.0),
+                    };
+                } else {
+                    *brush_radius = new_r;
+                    *block_size = style.mosaic_block_size.clamp(3, 32);
+                }
+            }
+            AnnotationGeometry::GaussianBlur {
+                strokes,
+                brush_radius,
+                sigma,
+            } => {
+                let new_r = (style.stroke_width * 0.5).clamp(3.0, 48.0);
+                if style.mosaic_effect == MosaicEffect::Pixelate {
+                    let pts = std::mem::take(strokes);
+                    self.geometry = AnnotationGeometry::Mosaic {
+                        strokes: pts,
+                        brush_radius: new_r,
+                        block_size: style.mosaic_block_size.clamp(3, 32),
+                    };
+                } else {
+                    *brush_radius = new_r;
+                    *sigma = style.blur_sigma.clamp(1.0, 30.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Photoshop-grade box resize supporting rotated frames, `Shift` proportional aspect lock,
+    /// and `Alt/Option` symmetric center-anchor scaling while keeping the opposite anchor pinned.
+    pub fn resize_with_handle(
+        before: &Self,
+        handle: ResizeHandle,
+        cursor_world: Vec2,
+        keep_aspect: bool,
+        from_center: bool,
+    ) -> Self {
+        let Some((bmin, bmax)) = before.unrotated_bounds() else {
+            return before.clone();
+        };
+        let old_w = (bmax.x - bmin.x).max(4.0);
+        let old_h = (bmax.y - bmin.y).max(4.0);
+        let old_pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+        let theta = before.rotation_rad;
+        let local = inv_rotate_vec2(cursor_world, old_pivot, theta);
+
+        let mut x0 = bmin.x;
+        let mut y0 = bmin.y;
+        let mut x1 = bmax.x;
+        let mut y1 = bmax.y;
+
+        let moves_w = matches!(
+            handle,
+            ResizeHandle::West | ResizeHandle::NorthWest | ResizeHandle::SouthWest
+        );
+        let moves_e = matches!(
+            handle,
+            ResizeHandle::East | ResizeHandle::NorthEast | ResizeHandle::SouthEast
+        );
+        let moves_n = matches!(
+            handle,
+            ResizeHandle::North | ResizeHandle::NorthWest | ResizeHandle::NorthEast
+        );
+        let moves_s = matches!(
+            handle,
+            ResizeHandle::South | ResizeHandle::SouthWest | ResizeHandle::SouthEast
+        );
+
+        const MIN_DIM: f32 = 10.0;
+
+        if from_center {
+            if moves_w || moves_e {
+                let half_w = (local.x - old_pivot.x).abs().max(MIN_DIM * 0.5);
+                x0 = old_pivot.x - half_w;
+                x1 = old_pivot.x + half_w;
+            }
+            if moves_n || moves_s {
+                let half_h = (local.y - old_pivot.y).abs().max(MIN_DIM * 0.5);
+                y0 = old_pivot.y - half_h;
+                y1 = old_pivot.y + half_h;
+            }
+        } else {
+            if moves_w {
+                x0 = local.x.min(bmax.x - MIN_DIM);
+            }
+            if moves_e {
+                x1 = local.x.max(bmin.x + MIN_DIM);
+            }
+            if moves_n {
+                y0 = local.y.min(bmax.y - MIN_DIM);
+            }
+            if moves_s {
+                y1 = local.y.max(bmin.y + MIN_DIM);
+            }
+        }
+
+        let force_aspect = keep_aspect
+            || matches!(
+                before.geometry,
+                AnnotationGeometry::Text { .. } | AnnotationGeometry::StepNumber { .. }
+            );
+        if force_aspect {
+            let aspect = (old_w / old_h).max(0.05);
+            let cur_w = (x1 - x0).max(MIN_DIM);
+            let cur_h = (y1 - y0).max(MIN_DIM);
+            let (target_w, target_h) = if handle.is_corner() {
+                let sx = cur_w / old_w;
+                let sy = cur_h / old_h;
+                let s = if (sx - 1.0).abs() >= (sy - 1.0).abs() {
+                    sx
+                } else {
+                    sy
+                };
+                ((old_w * s).max(MIN_DIM), (old_h * s).max(MIN_DIM))
+            } else if moves_w || moves_e {
+                (cur_w, (cur_w / aspect).max(MIN_DIM))
+            } else {
+                ((cur_h * aspect).max(MIN_DIM), cur_h)
+            };
+
+            if from_center {
+                x0 = old_pivot.x - target_w * 0.5;
+                x1 = old_pivot.x + target_w * 0.5;
+                y0 = old_pivot.y - target_h * 0.5;
+                y1 = old_pivot.y + target_h * 0.5;
+            } else {
+                if moves_w {
+                    x0 = bmax.x - target_w;
+                } else if moves_e {
+                    x1 = bmin.x + target_w;
+                } else {
+                    x0 = old_pivot.x - target_w * 0.5;
+                    x1 = old_pivot.x + target_w * 0.5;
+                }
+                if moves_n {
+                    y0 = bmax.y - target_h;
+                } else if moves_s {
+                    y1 = bmin.y + target_h;
+                } else {
+                    y0 = old_pivot.y - target_h * 0.5;
+                    y1 = old_pivot.y + target_h * 0.5;
+                }
+            }
+        }
+
+        let new_pivot = Vec2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        // Compensate pivot shift in world coordinates so the opposite anchor corner never drifts when rotated.
+        let local_shift = Vec2::new(new_pivot.x - old_pivot.x, new_pivot.y - old_pivot.y);
+        let world_delta = if theta.abs() > 1e-6 {
+            let (s, c) = theta.sin_cos();
+            let rot_shift = Vec2::new(
+                local_shift.x * c - local_shift.y * s,
+                local_shift.x * s + local_shift.y * c,
+            );
+            Vec2::new(rot_shift.x - local_shift.x, rot_shift.y - local_shift.y)
+        } else {
+            Vec2::new(0.0, 0.0)
+        };
+
+        let rx0 = x0 + world_delta.x;
+        let ry0 = y0 + world_delta.y;
+        let rx1 = x1 + world_delta.x;
+        let ry1 = y1 + world_delta.y;
+        let new_w = (rx1 - rx0).max(MIN_DIM);
+        let new_h = (ry1 - ry0).max(MIN_DIM);
+
+        let mut after = before.clone();
+        let sw = before.style.stroke_width.max(1.0);
+        let shape_outset = if !before.style.has_stroke() {
+            0.0
+        } else {
+            match before.style.stroke_align {
+                StrokeAlign::Inside => 0.0,
+                StrokeAlign::Center => sw * 0.5,
+                StrokeAlign::Outside => sw,
+            }
+        } + before.style.outline_width.max(0.0);
+
+        match &mut after.geometry {
+            AnnotationGeometry::Rect { min, max, .. } => {
+                let inset = shape_outset
+                    .min((new_w * 0.5 - 2.0).max(0.0))
+                    .min((new_h * 0.5 - 2.0).max(0.0));
+                *min = Vec2::new(rx0 + inset, ry0 + inset);
+                *max = Vec2::new(rx1 - inset, ry1 - inset);
+            }
+            AnnotationGeometry::Spotlight { min, max, .. } => {
+                *min = Vec2::new(rx0 + 0.75, ry0 + 0.75);
+                *max = Vec2::new(rx1 - 0.75, ry1 - 0.75);
+            }
+            AnnotationGeometry::RedactRect { min, max, .. } => {
+                *min = Vec2::new(rx0, ry0);
+                *max = Vec2::new(rx1, ry1);
+            }
+            AnnotationGeometry::Ellipse { center, radii } => {
+                let inset = shape_outset
+                    .min((new_w * 0.5 - 2.0).max(0.0))
+                    .min((new_h * 0.5 - 2.0).max(0.0));
+                *center = Vec2::new((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5);
+                *radii = Vec2::new(
+                    (new_w * 0.5 - inset).max(2.0),
+                    (new_h * 0.5 - inset).max(2.0),
+                );
+            }
+            AnnotationGeometry::Text { origin, .. } => {
+                let scale = ((new_w / old_w) + (new_h / old_h)) * 0.5;
+                after.style.font_size = (before.style.font_size * scale).clamp(10.0, 160.0);
+                *origin = Vec2::new(rx0, ry0);
+            }
+            AnnotationGeometry::StepNumber { center, radius, .. } => {
+                let new_r = (new_w.min(new_h) * 0.5).clamp(10.0, 64.0);
+                *center = Vec2::new((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5);
+                *radius = new_r;
+                after.style.font_size = (new_r / 0.78).clamp(10.0, 96.0);
+            }
+            AnnotationGeometry::Freehand { points, .. } => {
+                let map_pt = |p: Vec2| {
+                    let tx = if old_w > 1e-3 {
+                        (p.x - bmin.x) / old_w
+                    } else {
+                        0.5
+                    };
+                    let ty = if old_h > 1e-3 {
+                        (p.y - bmin.y) / old_h
+                    } else {
+                        0.5
+                    };
+                    Vec2::new(rx0 + tx * new_w, ry0 + ty * new_h)
+                };
+                for sp in points {
+                    sp.pos = map_pt(sp.pos);
+                }
+            }
+            AnnotationGeometry::Mosaic {
+                strokes,
+                brush_radius,
+                ..
+            }
+            | AnnotationGeometry::GaussianBlur {
+                strokes,
+                brush_radius,
+                ..
+            } => {
+                let pad = *brush_radius;
+                let inner_old_w = (old_w - pad * 2.0).max(1.0);
+                let inner_old_h = (old_h - pad * 2.0).max(1.0);
+                let scale = ((new_w / old_w) + (new_h / old_h)) * 0.5;
+                let new_pad = (pad * scale).clamp(3.0, 64.0);
+                let inner_new_w = (new_w - new_pad * 2.0).max(1.0);
+                let inner_new_h = (new_h - new_pad * 2.0).max(1.0);
+                for p in strokes {
+                    let tx = ((p.x - (bmin.x + pad)) / inner_old_w).clamp(0.0, 1.0);
+                    let ty = ((p.y - (bmin.y + pad)) / inner_old_h).clamp(0.0, 1.0);
+                    *p = Vec2::new(
+                        rx0 + new_pad + tx * inner_new_w,
+                        ry0 + new_pad + ty * inner_new_h,
+                    );
+                }
+                *brush_radius = new_pad;
+                after.style.stroke_width = (new_pad * 2.0).clamp(6.0, 96.0);
+            }
+            AnnotationGeometry::Polyline { points } => {
+                for p in points {
+                    let tx = if old_w > 1e-3 {
+                        (p.x - bmin.x) / old_w
+                    } else {
+                        0.5
+                    };
+                    let ty = if old_h > 1e-3 {
+                        (p.y - bmin.y) / old_h
+                    } else {
+                        0.5
+                    };
+                    *p = Vec2::new(rx0 + tx * new_w, ry0 + ty * new_h);
+                }
+            }
+            AnnotationGeometry::Arrow { start, end, .. } => {
+                let map_pt = |p: Vec2| {
+                    let tx = (p.x - bmin.x) / old_w;
+                    let ty = (p.y - bmin.y) / old_h;
+                    Vec2::new(rx0 + tx * new_w, ry0 + ty * new_h)
+                };
+                *start = map_pt(*start);
+                *end = map_pt(*end);
+            }
+            AnnotationGeometry::AnnotationEraser { .. } => {}
+        }
+
+        after
+    }
+
+    /// Move an Arrow endpoint (`ArrowStart`/`ArrowEnd`) or Polyline vertex freely (`Shift` snaps angle).
+    pub fn move_endpoint_handle(
+        before: &Self,
+        handle: AnnotationHandle,
+        cursor: Vec2,
+        shift_snap: bool,
+    ) -> Self {
+        let mut after = before.clone();
+        match (&mut after.geometry, handle) {
+            (AnnotationGeometry::Arrow { start, end, .. }, AnnotationHandle::ArrowStart) => {
+                *start = if shift_snap {
+                    snap_point_angle_deg(*end, cursor, 15.0)
+                } else {
+                    cursor
+                };
+            }
+            (AnnotationGeometry::Arrow { start, end, .. }, AnnotationHandle::ArrowEnd) => {
+                *end = if shift_snap {
+                    snap_point_angle_deg(*start, cursor, 15.0)
+                } else {
+                    cursor
+                };
+            }
+            (AnnotationGeometry::Polyline { points }, AnnotationHandle::PolylineVertex(idx))
+                if idx < points.len() =>
+            {
+                let anchor = if idx > 0 {
+                    Some(points[idx - 1])
+                } else if points.len() > 1 {
+                    Some(points[1])
+                } else {
+                    None
+                };
+                points[idx] = match (shift_snap, anchor) {
+                    (true, Some(a)) => snap_point_angle_deg(a, cursor, 45.0),
+                    _ => cursor,
+                };
+            }
+            _ => {}
+        }
+        after
+    }
+
+    /// Rotate an annotation freely around its center toward `cursor` (`Shift` snaps to 15° steps).
+    pub fn rotate_toward(before: &Self, cursor: Vec2, shift_snap_15: bool) -> Self {
+        let Some(pivot) = before.pivot() else {
+            return before.clone();
+        };
+        let dx = cursor.x - pivot.x;
+        let dy = cursor.y - pivot.y;
+        if dx.hypot(dy) < 2.0 {
+            return before.clone();
+        }
+        // Top-center rotate handle sits at -Y (angle = -PI/2), so +FRAC_PI_2 yields 0° at top.
+        let mut angle = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
+        if shift_snap_15 {
+            let step = 15.0_f32.to_radians();
+            angle = (angle / step).round() * step;
+        }
+        let mut after = before.clone();
+        after.rotation_rad = angle.rem_euclid(std::f32::consts::TAU);
+        after
     }
 
     /// Scale annotation geometry and stroke/font metrics from logical selection space into
@@ -969,6 +1616,7 @@ impl AnnotationItem {
         let s = |v: Vec2| Vec2::new(v.x * scale, v.y * scale);
         let style = AnnotationStyle {
             stroke_width: self.style.stroke_width * scale,
+            outline_width: self.style.outline_width * scale,
             font_size: self.style.font_size * scale,
             corner_radius: self.style.corner_radius * scale,
             mosaic_block_size: ((self.style.mosaic_block_size as f32) * scale)
@@ -1088,12 +1736,22 @@ impl AnnotationItem {
             style,
             geometry,
             z_index: self.z_index,
+            rotation_rad: self.rotation_rad,
         }
     }
 
-    /// Hit test an annotation in logical selection coordinates for eraser/selection tools.
+    /// Hit test an annotation in logical selection coordinates (automatically honors `rotation_rad`).
     pub fn hit_test(&self, pt: Vec2, tolerance: f32) -> bool {
-        let tol = tolerance.max(self.style.stroke_width * 0.75).max(6.0);
+        let pt = if self.rotation_rad.abs() > 1e-5
+            && let Some(pivot) = self.pivot()
+        {
+            inv_rotate_vec2(pt, pivot, self.rotation_rad)
+        } else {
+            pt
+        };
+        let tol = tolerance
+            .max(self.style.stroke_width * 0.75 + self.style.outline_width)
+            .max(6.0);
         match &self.geometry {
             AnnotationGeometry::Rect { min, max, .. } => {
                 let x0 = min.x.min(max.x);
@@ -1170,7 +1828,13 @@ impl AnnotationItem {
                 ..
             } => {
                 let r = (*brush_radius).max(tol);
-                strokes.iter().any(|&p| point_distance(pt, p) <= r)
+                if strokes.len() == 1 {
+                    point_distance(pt, strokes[0]) <= r
+                } else {
+                    strokes
+                        .windows(2)
+                        .any(|w| point_to_segment_distance(pt, w[0], w[1]) <= r)
+                }
             }
             AnnotationGeometry::RedactRect { min, max, .. } => {
                 let x0 = min.x.min(max.x);
@@ -1227,16 +1891,17 @@ impl AnnotationItem {
         }
     }
 
-    /// Compute the exact outer visual bounding box `(min, max)` matching painted pixels 1:1.
-    pub fn bounding_box(&self) -> Option<(Vec2, Vec2)> {
+    /// Exact local (unrotated) visual bounding box `(min, max)` matching painted pixels 1:1.
+    pub fn unrotated_bounds(&self) -> Option<(Vec2, Vec2)> {
         let sw = self.style.stroke_width.max(1.0);
+        let ow = self.style.outline_width.max(0.0);
         let shape_outset = if !self.style.has_stroke() {
-            0.0
+            ow
         } else {
             match self.style.stroke_align {
-                StrokeAlign::Inside => 0.0,
-                StrokeAlign::Center => sw * 0.5,
-                StrokeAlign::Outside => sw,
+                StrokeAlign::Inside => ow,
+                StrokeAlign::Center => sw * 0.5 + ow,
+                StrokeAlign::Outside => sw + ow,
             }
         };
         match &self.geometry {
@@ -1265,7 +1930,7 @@ impl AnnotationItem {
                 ),
             )),
             AnnotationGeometry::Polyline { points } => {
-                bounds_of_points(points.iter().copied(), sw * 0.5)
+                bounds_of_points(points.iter().copied(), sw * 0.5 + ow)
             }
             AnnotationGeometry::Arrow {
                 start,
@@ -1275,9 +1940,9 @@ impl AnnotationItem {
                 ArrowStyle::Tapered => {
                     if let Some(poly) = compute_tapered_arrow_polygon(*start, *end, sw, *head_size)
                     {
-                        bounds_of_points(poly.into_iter(), 0.5)
+                        bounds_of_points(poly.into_iter(), 0.5 + ow)
                     } else {
-                        bounds_of_points([*start, *end].into_iter(), sw * 0.5)
+                        bounds_of_points([*start, *end].into_iter(), sw * 0.5 + ow)
                     }
                 }
                 ArrowStyle::Single | ArrowStyle::Double => {
@@ -1290,7 +1955,7 @@ impl AnnotationItem {
                     {
                         pts.extend(head);
                     }
-                    bounds_of_points(pts.into_iter(), sw * 0.5)
+                    bounds_of_points(pts.into_iter(), sw * 0.5 + ow)
                 }
             },
             AnnotationGeometry::Freehand {
@@ -1298,9 +1963,9 @@ impl AnnotationItem {
                 is_highlighter,
             } => {
                 let half = if *is_highlighter {
-                    sw.max(4.0) * 0.5
+                    sw.max(4.0) * 0.5 + ow
                 } else {
-                    sw * 0.5
+                    sw * 0.5 + ow
                 };
                 bounds_of_points(points.iter().map(|p| p.pos), half)
             }
@@ -1316,8 +1981,12 @@ impl AnnotationItem {
             }
             AnnotationGeometry::StepNumber { center, radius, .. } => {
                 let base_r = radius.max(8.0);
-                let ring_half = (base_r * 0.14).max(1.8) * 0.5;
-                let r = base_r + ring_half;
+                let ring_w = if ow > 0.5 {
+                    ow
+                } else {
+                    (base_r * 0.14).max(1.8)
+                };
+                let r = base_r + ring_w * 0.5;
                 Some((
                     Vec2::new(center.x - r, center.y - r),
                     Vec2::new(center.x + r, center.y + r),
@@ -1339,6 +2008,15 @@ impl AnnotationItem {
             )),
             AnnotationGeometry::AnnotationEraser { .. } => None,
         }
+    }
+
+    /// World-space axis-aligned bounding box (accounts for `rotation_rad` when non-zero).
+    pub fn bounding_box(&self) -> Option<(Vec2, Vec2)> {
+        if self.rotation_rad.abs() <= 1e-5 {
+            return self.unrotated_bounds();
+        }
+        let corners = self.oriented_corners(0.0)?;
+        bounds_of_points(corners.into_iter(), 0.0)
     }
 }
 
@@ -1392,6 +2070,7 @@ mod tests {
                 corner_radius: 0.0,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
 
         layer.push_item(rect);
@@ -1489,6 +2168,7 @@ mod tests {
                 bold: true,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let (bmin, bmax) = item.bounding_box().unwrap();
         // Top-left must align strictly with `origin` (never shifted up-left!)
@@ -1514,10 +2194,105 @@ mod tests {
                 corner_radius: 0.0,
             },
             z_index: 1,
+            rotation_rad: 0.0,
         };
         assert_eq!(
             rect.bounding_box(),
             Some((Vec2::new(20.0, 30.0), Vec2::new(120.0, 90.0)))
         );
+    }
+
+    #[test]
+    fn rotated_resize_pins_opposite_corner_and_arrow_endpoints_transform_cleanly() {
+        let mut rect = AnnotationItem::new(
+            AnnotationStyle {
+                stroke_align: StrokeAlign::Inside,
+                stroke_width: 4.0,
+                ..Default::default()
+            },
+            AnnotationGeometry::Rect {
+                min: Vec2::new(100.0, 100.0),
+                max: Vec2::new(200.0, 160.0),
+                corner_radius: 0.0,
+            },
+        );
+        rect.rotation_rad = 30.0_f32.to_radians();
+        let before_tl = rect.oriented_corners(0.0).unwrap()[0];
+        let before_se = rect.oriented_corners(0.0).unwrap()[2];
+
+        // Drag SE corner outward by +30 along rotated local axes -> TL corner must stay pinned!
+        let target = Vec2::new(before_se.x + 30.0, before_se.y + 20.0);
+        let resized = AnnotationItem::resize_with_handle(
+            &rect,
+            ResizeHandle::SouthEast,
+            target,
+            false,
+            false,
+        );
+        let after_tl = resized.oriented_corners(0.0).unwrap()[0];
+        assert!(
+            (after_tl.x - before_tl.x).hypot(after_tl.y - before_tl.y) < 0.05,
+            "opposite TL corner drifted during rotated resize: before={before_tl:?}, after={after_tl:?}"
+        );
+
+        // Alt center-anchor resize keeps pivot fixed
+        let centered =
+            AnnotationItem::resize_with_handle(&rect, ResizeHandle::SouthEast, target, true, true);
+        let p0 = rect.pivot().unwrap();
+        let p1 = centered.pivot().unwrap();
+        assert!((p0.x - p1.x).hypot(p0.y - p1.y) < 0.05);
+
+        // Rotate with Shift snaps cleanly to 15° steps
+        let pivot = rect.pivot().unwrap();
+        let rotated =
+            AnnotationItem::rotate_toward(&rect, Vec2::new(pivot.x + 100.0, pivot.y), true);
+        assert!((rotated.rotation_degrees() - 90.0).abs() < 0.1);
+
+        // Arrow exposes draggable ArrowStart & ArrowEnd endpoint handles
+        let arrow = AnnotationItem::new(
+            AnnotationStyle::default(),
+            AnnotationGeometry::Arrow {
+                start: Vec2::new(20.0, 40.0),
+                end: Vec2::new(120.0, 40.0),
+                head_size: 16.0,
+            },
+        );
+        assert_eq!(
+            arrow.hit_test_handle(Vec2::new(120.0, 40.0), 8.0),
+            Some(AnnotationHandle::ArrowEnd)
+        );
+        assert_eq!(
+            arrow.hit_test_handle(Vec2::new(20.0, 40.0), 8.0),
+            Some(AnnotationHandle::ArrowStart)
+        );
+        let moved_tip = AnnotationItem::move_endpoint_handle(
+            &arrow,
+            AnnotationHandle::ArrowEnd,
+            Vec2::new(120.0, 140.0),
+            true,
+        );
+        assert!(matches!(
+            moved_tip.geometry,
+            AnnotationGeometry::Arrow { start, end, .. }
+                if start == Vec2::new(20.0, 40.0) && (end.y - 140.0).abs() < 1.0
+        ));
+
+        // Live style sync converts Mosaic Pixelate <-> GaussianBlur in place
+        let mut red = AnnotationItem::new(
+            AnnotationStyle::default_for_tool(AnnotationTool::Mosaic),
+            AnnotationGeometry::Mosaic {
+                strokes: vec![Vec2::new(10.0, 10.0), Vec2::new(60.0, 10.0)],
+                brush_radius: 13.0,
+                block_size: 6,
+            },
+        );
+        let mut st = red.style;
+        st.mosaic_effect = MosaicEffect::Blur;
+        st.blur_sigma = 5.0;
+        red.apply_style_sync(st);
+        assert!(matches!(
+            red.geometry,
+            AnnotationGeometry::GaussianBlur { sigma, .. } if (sigma - 5.0).abs() < 1e-4
+        ));
     }
 }

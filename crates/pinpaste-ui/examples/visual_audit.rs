@@ -9,7 +9,7 @@ use gpui::{App, AppContext, AsyncApp, BorrowAppContext};
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationLayer, AnnotationStyle,
     AnnotationTool, ArrowStyle, MosaicEffect, ShapeFillMode, StrokeAlign, StrokeDash,
-    TextBackground,
+    TextBackground, TextEffect,
 };
 use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{AppConfig, AppPaths, Locale, OutputImageFormat, ThemeMode};
@@ -319,11 +319,14 @@ async fn capture_all(
                     corner_radius: 10.0,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
             // Dual-color Inside Stroke+Fill rounded rect
             let mut dual_style = AnnotationStyle {
                 color: Rgba8::rgb(239, 68, 68),
                 fill_color: Rgba8::rgb(24, 24, 27),
+                outline_color: Rgba8::rgb(255, 255, 255),
+                outline_width: 2.0,
                 stroke_width: 4.0,
                 opacity: 0.85,
                 stroke_align: StrokeAlign::Inside,
@@ -340,12 +343,15 @@ async fn capture_all(
                     corner_radius: 8.0,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
-            // Tapered emphasis arrow
+            // Tapered emphasis arrow with crisp white outer border
             s.annotations.push_item(AnnotationItem {
                 id: AnnotationId(0),
                 style: AnnotationStyle {
                     color: Rgba8::rgb(249, 115, 22),
+                    outline_color: Rgba8::rgb(255, 255, 255),
+                    outline_width: 2.0,
                     stroke_width: 4.0,
                     arrow_style: ArrowStyle::Tapered,
                     ..Default::default()
@@ -356,6 +362,7 @@ async fn capture_all(
                     head_size: 18.0,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
             // Double measurement arrow
             s.annotations.push_item(AnnotationItem {
@@ -373,6 +380,7 @@ async fn capture_all(
                     head_size: 14.0,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
             // Bold+Italic filled pill text badge
             s.annotations.push_item(AnnotationItem {
@@ -393,6 +401,7 @@ async fn capture_all(
                     bold: true,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
             // Step badges
             s.annotations.push_item(AnnotationItem {
@@ -407,6 +416,7 @@ async fn capture_all(
                     radius: 16.0,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
             s.annotations.push_item(AnnotationItem {
                 id: AnnotationId(0),
@@ -420,6 +430,7 @@ async fn capture_all(
                     radius: 16.0,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
             cx.notify();
         });
@@ -430,33 +441,33 @@ async fn capture_all(
     sleep_ms(cx, 200).await;
     capture_region_png(
         platform,
-        LogicalRect::new(240.0, 210.0, 880.0, 520.0),
+        LogicalRect::new(240.0, 210.0, 880.0, 550.0),
         &out_dir.join("10_snip_icon_toolbar_dark.png"),
     )?;
 
-    // 2c. Arrow style bar (Single / Double / Tapered + Solid / Dashed + Width & Opacity scrubbers)
+    // 2c. Arrow style bar (Single / Double / Tapered + Solid / Dashed + Outline + Width & Opacity)
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(SelectToolArrow), cx);
     });
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(310.0, 620.0, 790.0, 105.0),
+        LogicalRect::new(310.0, 620.0, 790.0, 135.0),
         &out_dir.join("10b_snip_arrow_stylebar_dark.png"),
     )?;
 
-    // 2d. Text style bar (Dual color target + Font Size scrubber + Bold/Italic + TextBg segmented)
+    // 2d. Text style bar (Triple color target + Font Size + Bold/Italic + TextBg + 5 Text Art Effects + Outline)
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(SelectToolText), cx);
     });
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(310.0, 620.0, 790.0, 105.0),
+        LogicalRect::new(310.0, 620.0, 790.0, 135.0),
         &out_dir.join("10c_snip_text_stylebar_dark.png"),
     )?;
 
-    // 2e. Selection alignment check: CJK bordered text pill + Outside Rect + Tapered Arrow
+    // 2e. Selection alignment check: CJK bordered text pill + Rotated Rect + Arrow endpoint handles
     cx.update(|cx| {
         let sess = snip.read(cx).active_session().expect("session");
         sess.update(cx, |s, cx| {
@@ -478,6 +489,7 @@ async fn capture_all(
                     bold: true,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
             let txt_id = s.annotations.items.last().unwrap().id;
             s.annotations.selected_id = Some(txt_id);
@@ -487,15 +499,16 @@ async fn capture_all(
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(680.0, 410.0, 220.0, 120.0),
+        LogicalRect::new(680.0, 395.0, 220.0, 145.0),
         &out_dir.join("10e_snip_select_text_aligned.png"),
     )?;
 
-    // Select the dashed outside-bordered rect and verify exact corner alignment
+    // Select a rotated (18°) outlined rect + verify oriented 8-point box, Rotate knob & FULL Select inspector!
     cx.update(|cx| {
         let sess = snip.read(cx).active_session().expect("session");
         sess.update(cx, |s, cx| {
-            let rect_id = s.annotations.items[0].id;
+            s.annotations.items[1].rotation_rad = 18.0_f32.to_radians();
+            let rect_id = s.annotations.items[1].id;
             s.annotations.selected_id = Some(rect_id);
             cx.notify();
         });
@@ -503,11 +516,11 @@ async fn capture_all(
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(280.0, 260.0, 220.0, 160.0),
+        LogicalRect::new(260.0, 220.0, 840.0, 540.0),
         &out_dir.join("10f_snip_select_rect_aligned.png"),
     )?;
 
-    // Select the tapered arrow and verify tight aligned selection box
+    // Select the outlined tapered arrow and verify draggable ArrowStart & ArrowEnd endpoint handles!
     cx.update(|cx| {
         let sess = snip.read(cx).active_session().expect("session");
         sess.update(cx, |s, cx| {
@@ -536,26 +549,28 @@ async fn capture_all(
         sess.update(cx, |s, cx| {
             s.annotations.clear();
             let mosaic_style = AnnotationStyle::default_for_tool(AnnotationTool::Mosaic);
-            // Drag default 18px-tall frosted Gaussian Blur strokes across real live desktop UI text
+            // Drag default 26px Pixelate (6px block) + optional Blur strokes across live UI text
             s.annotations.push_item(AnnotationItem {
                 id: AnnotationId(0),
                 style: mosaic_style,
-                geometry: AnnotationGeometry::GaussianBlur {
+                geometry: AnnotationGeometry::Mosaic {
                     strokes: vec![Vec2::new(6.0, 74.0), Vec2::new(165.0, 74.0)],
                     brush_radius: mosaic_style.stroke_width * 0.5,
-                    sigma: mosaic_style.blur_sigma,
+                    block_size: mosaic_style.mosaic_block_size,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
             s.annotations.push_item(AnnotationItem {
                 id: AnnotationId(0),
                 style: mosaic_style,
                 geometry: AnnotationGeometry::GaussianBlur {
                     strokes: vec![Vec2::new(395.0, 22.0), Vec2::new(530.0, 22.0)],
-                    brush_radius: mosaic_style.stroke_width * 0.5,
+                    brush_radius: 9.0,
                     sigma: mosaic_style.blur_sigma,
                 },
                 z_index: 1,
+                rotation_rad: 0.0,
             });
             s.annotations.push_item(AnnotationItem {
                 id: AnnotationId(0),
@@ -568,6 +583,7 @@ async fn capture_all(
                     sigma: mosaic_style.blur_sigma,
                 },
                 z_index: 2,
+                rotation_rad: 0.0,
             });
             // Place badges 1..=11 across two rows to inspect exact horizontal & vertical centering
             for n in 1..=11u32 {
@@ -585,6 +601,7 @@ async fn capture_all(
                         radius: 15.0,
                     },
                     z_index: n,
+                    rotation_rad: 0.0,
                 });
             }
             cx.notify();
@@ -600,7 +617,7 @@ async fn capture_all(
         &out_dir.join("10h_snip_badges_and_mosaic.png"),
     )?;
 
-    // Also render badges 1..=11 through OffscreenCompositor (resvg + PinPasteDigits) to verify 1:1 export!
+    // Also render badges 1..=11, mosaic modes, AND artistic text effects + outlines via OffscreenCompositor!
     {
         let bg = BgraFrame::from_rgba(400, 140, &[24, 24, 27, 255].repeat(400 * 140));
         let mut badge_items = Vec::new();
@@ -619,6 +636,7 @@ async fn capture_all(
                     radius: 15.0,
                 },
                 z_index: n,
+                rotation_rad: 0.0,
             });
         }
         let exported = OffscreenCompositor::composite(&bg, &badge_items)
@@ -629,7 +647,7 @@ async fn capture_all(
         std::fs::write(&path, png).map_err(|e| format!("write badge export: {e}"))?;
         println!("CAPTURED: {}", path.display());
 
-        // Render 6 lines of 15px UI text comparing Default Frosted Blur Brush, Blur Rect, and Pixelate
+        // Render 6 lines of 15px UI text comparing Default Pixelate (26px/6px), Blur Brush, and Blur Rect
         let text_bg = BgraFrame::from_rgba(440, 175, &[28, 28, 30, 255].repeat(440 * 175));
         let lines_rendered = OffscreenCompositor::composite(
             &text_bg,
@@ -645,17 +663,18 @@ async fn capture_all(
                     origin: Vec2::new(20.0, 16.0),
                     content: concat!(
                         "1. Untouched header: PinPaste Screenshot Tool\n",
-                        "2. Default Blur Brush: sk-live-9876543210 机密密钥\n",
+                        "2. Default Pixelate: sk-live-9876543210 机密密钥\n",
                         "3. Untouched middle line stays crisp and sharp\n",
                         "4. Blur Rectangle: admin@example.com / 138-0013-8000\n",
                         "5. Untouched separator line stays crisp and sharp\n",
-                        "6. Optional Pixelate: token_abc123_xyz789 内部账号"
+                        "6. Soft Blur Brush: token_abc123_xyz789 内部账号"
                     )
                     .into(),
                     max_width: None,
                     bold: false,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             }],
         )
         .map_err(|e| format!("mosaic demo base: {e}"))?;
@@ -663,18 +682,17 @@ async fn capture_all(
         let redacted = OffscreenCompositor::composite(
             &lines_rendered,
             &[
-                // Line 2: Default Snipaste-style frosted Gaussian Blur brush (18px diameter, sigma=4.0)
                 AnnotationItem {
                     id: AnnotationId(2),
                     style: mosaic_style,
-                    geometry: AnnotationGeometry::GaussianBlur {
-                        strokes: vec![Vec2::new(176.0, 45.0), Vec2::new(408.0, 45.0)],
+                    geometry: AnnotationGeometry::Mosaic {
+                        strokes: vec![Vec2::new(168.0, 45.0), Vec2::new(408.0, 45.0)],
                         brush_radius: mosaic_style.stroke_width * 0.5,
-                        sigma: mosaic_style.blur_sigma,
+                        block_size: mosaic_style.mosaic_block_size,
                     },
                     z_index: 1,
+                    rotation_rad: 0.0,
                 },
-                // Line 4: Frosted Gaussian Blur Rectangle
                 AnnotationItem {
                     id: AnnotationId(3),
                     style: mosaic_style,
@@ -686,17 +704,18 @@ async fn capture_all(
                         sigma: mosaic_style.blur_sigma,
                     },
                     z_index: 2,
+                    rotation_rad: 0.0,
                 },
-                // Line 6: Optional Pixelate brush (5px blocks)
                 AnnotationItem {
                     id: AnnotationId(4),
                     style: mosaic_style,
-                    geometry: AnnotationGeometry::Mosaic {
-                        strokes: vec![Vec2::new(170.0, 126.0), Vec2::new(408.0, 126.0)],
-                        brush_radius: mosaic_style.stroke_width * 0.5,
-                        block_size: mosaic_style.mosaic_block_size,
+                    geometry: AnnotationGeometry::GaussianBlur {
+                        strokes: vec![Vec2::new(164.0, 126.0), Vec2::new(408.0, 126.0)],
+                        brush_radius: 9.0,
+                        sigma: mosaic_style.blur_sigma,
                     },
                     z_index: 3,
+                    rotation_rad: 0.0,
                 },
             ],
         )
@@ -706,6 +725,136 @@ async fn capture_all(
         let mosaic_path = out_dir.join("17b_offscreen_mosaic_demo.png");
         std::fs::write(&mosaic_path, mosaic_png).map_err(|e| format!("write mosaic demo: {e}"))?;
         println!("CAPTURED: {}", mosaic_path.display());
+
+        // Showcase all 4 artistic Text Effects + Rotated Text + Outlined Arrow & Rotated Outlined Rect!
+        let fx_bg = BgraFrame::from_rgba(560, 260, &[34, 34, 38, 255].repeat(560 * 260));
+        let mut rot_rect = AnnotationItem::new(
+            AnnotationStyle {
+                color: Rgba8::rgb(239, 68, 68),
+                outline_color: Rgba8::rgb(255, 255, 255),
+                outline_width: 3.0,
+                stroke_width: 4.0,
+                corner_radius: 8.0,
+                ..Default::default()
+            },
+            AnnotationGeometry::Rect {
+                min: Vec2::new(360.0, 34.0),
+                max: Vec2::new(515.0, 110.0),
+                corner_radius: 8.0,
+            },
+        );
+        rot_rect.rotation_rad = (-10.0_f32).to_radians();
+        let mut rot_txt = AnnotationItem::new(
+            AnnotationStyle {
+                color: Rgba8::rgb(255, 255, 255),
+                outline_color: Rgba8::rgb(239, 68, 68),
+                outline_width: 3.0,
+                font_size: 24.0,
+                text_bold: true,
+                text_effect: TextEffect::Outline,
+                ..Default::default()
+            },
+            AnnotationGeometry::Text {
+                origin: Vec2::new(372.0, 152.0),
+                content: "旋转文字 12°".into(),
+                max_width: None,
+                bold: true,
+            },
+        );
+        rot_txt.rotation_rad = 12.0_f32.to_radians();
+
+        let fx_items = vec![
+            AnnotationItem::new(
+                AnnotationStyle {
+                    color: Rgba8::rgb(255, 255, 255),
+                    outline_color: Rgba8::rgb(15, 23, 42),
+                    outline_width: 3.0,
+                    font_size: 26.0,
+                    text_bold: true,
+                    text_effect: TextEffect::Outline,
+                    ..Default::default()
+                },
+                AnnotationGeometry::Text {
+                    origin: Vec2::new(24.0, 18.0),
+                    content: "Outline 文字外描边".into(),
+                    max_width: None,
+                    bold: true,
+                },
+            ),
+            AnnotationItem::new(
+                AnnotationStyle {
+                    color: Rgba8::rgb(248, 250, 252),
+                    font_size: 26.0,
+                    text_bold: true,
+                    text_effect: TextEffect::Shadow,
+                    ..Default::default()
+                },
+                AnnotationGeometry::Text {
+                    origin: Vec2::new(24.0, 74.0),
+                    content: "Shadow 柔和投影".into(),
+                    max_width: None,
+                    bold: true,
+                },
+            ),
+            AnnotationItem::new(
+                AnnotationStyle {
+                    color: Rgba8::rgb(255, 255, 255),
+                    outline_color: Rgba8::rgb(6, 182, 212),
+                    outline_width: 2.0,
+                    font_size: 26.0,
+                    text_bold: true,
+                    text_effect: TextEffect::Glow,
+                    ..Default::default()
+                },
+                AnnotationGeometry::Text {
+                    origin: Vec2::new(24.0, 130.0),
+                    content: "Neon Glow 外发光".into(),
+                    max_width: None,
+                    bold: true,
+                },
+            ),
+            AnnotationItem::new(
+                AnnotationStyle {
+                    color: Rgba8::rgb(250, 204, 21),
+                    outline_color: Rgba8::rgb(24, 24, 27),
+                    outline_width: 3.0,
+                    font_size: 26.0,
+                    text_bold: true,
+                    text_effect: TextEffect::Emboss3d,
+                    ..Default::default()
+                },
+                AnnotationGeometry::Text {
+                    origin: Vec2::new(24.0, 188.0),
+                    content: "3D Emboss 立体字".into(),
+                    max_width: None,
+                    bold: true,
+                },
+            ),
+            rot_rect,
+            AnnotationItem::new(
+                AnnotationStyle {
+                    color: Rgba8::rgb(249, 115, 22),
+                    outline_color: Rgba8::rgb(255, 255, 255),
+                    outline_width: 3.0,
+                    stroke_width: 5.0,
+                    arrow_style: ArrowStyle::Tapered,
+                    ..Default::default()
+                },
+                AnnotationGeometry::Arrow {
+                    start: Vec2::new(355.0, 228.0),
+                    end: Vec2::new(528.0, 198.0),
+                    head_size: 20.0,
+                },
+            ),
+            rot_txt,
+        ];
+        let fx_out = OffscreenCompositor::composite(&fx_bg, &fx_items)
+            .map_err(|e| format!("text fx composite: {e}"))?;
+        let fx_png = encode_frame(&fx_out, OutputImageFormat::Png, 95)
+            .map_err(|e| format!("text fx encode: {e}"))?;
+        let fx_path = out_dir.join("17c_offscreen_text_effects_and_outlines.png");
+        std::fs::write(&fx_path, fx_png).map_err(|e| format!("write text fx: {e}"))?;
+        println!("CAPTURED: {}", fx_path.display());
     }
 
     // 2g. Spotlight tool + live spotlight cutout dimming everything outside the highlight rect!
@@ -724,6 +873,7 @@ async fn capture_all(
                     corner_radius: 10.0,
                 },
                 z_index: 0,
+                rotation_rad: 0.0,
             });
             cx.notify();
         });
@@ -748,7 +898,7 @@ async fn capture_all(
     sleep_ms(cx, 200).await;
     capture_region_png(
         platform,
-        LogicalRect::new(300.0, 620.0, 820.0, 105.0),
+        LogicalRect::new(300.0, 620.0, 820.0, 135.0),
         &out_dir.join("11_snip_icon_toolbar_light.png"),
     )?;
 
@@ -804,6 +954,7 @@ async fn capture_all(
                         radius: 16.0,
                     },
                     z_index: 0,
+                    rotation_rad: 0.0,
                 });
                 cx.notify();
             });

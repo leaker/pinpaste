@@ -1,10 +1,13 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationItem, ArrowStyle, MosaicEffect, STEP_BADGE_FONT_BYTES,
-    STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, adjusted_ellipse_for_align,
+    STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, TextEffect, adjusted_ellipse_for_align,
     adjusted_rect_for_align, compute_arrow_head, compute_tapered_arrow_polygon,
-    estimate_text_line_width, point_in_rounded_rect, rounded_rect_points, step_badge_font_size,
+    estimate_text_line_width, inv_rotate_vec2, point_in_rounded_rect, rotate_vec2,
+    rounded_rect_points, step_badge_font_size, text_annotation_box,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, PhysicalRect, Vec2};
@@ -46,6 +49,429 @@ impl RedactionFilterCache {
             self.mosaic = Some((bs, generate_mosaic(base, bs)));
         }
         &self.mosaic.as_ref().expect("populated above").1
+    }
+}
+
+/// Persistent O(1)-incremental redaction canvas backing GPUI live preview.
+///
+/// Separates **committed redactions** (rebuilt only on mouse-up / undo / edit, with O(1) append
+/// fast-path when adding a new stroke) from the **active draft stroke** (rendered strictly inside
+/// the single draft's tiny bounding box), eliminating O(N^2) lag even after 50+ strokes on 4K.
+#[derive(Default)]
+pub struct IncrementalRedactionCanvas {
+    width: u32,
+    height: u32,
+    committed_pixels: Vec<u8>,
+    committed_bounds: Option<PhysicalRect>,
+    committed_hashes: Vec<u64>,
+}
+
+impl IncrementalRedactionCanvas {
+    pub fn clear(&mut self) {
+        self.width = 0;
+        self.height = 0;
+        self.committed_pixels.clear();
+        self.committed_bounds = None;
+        self.committed_hashes.clear();
+    }
+
+    /// Synchronize the committed pixel buffer with `committed` redaction items.
+    /// Returns `true` iff the committed layer changed and needs GPU re-upload.
+    pub fn sync_committed(
+        &mut self,
+        base: &BgraFrame,
+        committed: &[AnnotationItem],
+        cache: &mut RedactionFilterCache,
+    ) -> bool {
+        let hashes: Vec<u64> = committed.iter().map(hash_redaction_item).collect();
+        let dims_match = self.width == base.width && self.height == base.height;
+
+        if dims_match && hashes == self.committed_hashes {
+            return false;
+        }
+
+        // O(1) fast path: user just finished painting 1 new stroke (prefix unchanged).
+        let can_append = dims_match
+            && !self.committed_pixels.is_empty()
+            && hashes.len() > self.committed_hashes.len()
+            && hashes[..self.committed_hashes.len()] == self.committed_hashes[..];
+
+        if can_append {
+            let start = self.committed_hashes.len();
+            for item in &committed[start..] {
+                if let Some(item_rect) = redaction_item_bounds(item, base.width, base.height) {
+                    blend_redaction_item_into_region(
+                        &mut self.committed_pixels,
+                        0,
+                        0,
+                        base.width,
+                        base.height,
+                        base,
+                        item,
+                        cache,
+                    );
+                    self.committed_bounds = Some(match self.committed_bounds {
+                        Some(prev) => union_physical_rect(prev, item_rect),
+                        None => item_rect,
+                    });
+                }
+            }
+            self.committed_hashes = hashes;
+            return true;
+        }
+
+        // Full rebuild (first stroke, Undo, Redo, Move, Resize, Delete, or Crop resize).
+        self.width = base.width;
+        self.height = base.height;
+        self.committed_hashes = hashes;
+        self.committed_bounds = None;
+
+        if committed.is_empty() || base.width == 0 || base.height == 0 {
+            self.committed_pixels.clear();
+            return true;
+        }
+
+        // Seed tight committed buffer from `base`.
+        let row_len = (base.width * 4) as usize;
+        self.committed_pixels
+            .resize(row_len * base.height as usize, 0);
+        for y in 0..base.height as usize {
+            let s = y * base.stride as usize;
+            let d = y * row_len;
+            self.committed_pixels[d..d + row_len].copy_from_slice(&base.pixels[s..s + row_len]);
+        }
+
+        for item in committed {
+            if let Some(item_rect) = redaction_item_bounds(item, base.width, base.height) {
+                blend_redaction_item_into_region(
+                    &mut self.committed_pixels,
+                    0,
+                    0,
+                    base.width,
+                    base.height,
+                    base,
+                    item,
+                    cache,
+                );
+                self.committed_bounds = Some(match self.committed_bounds {
+                    Some(prev) => union_physical_rect(prev, item_rect),
+                    None => item_rect,
+                });
+            }
+        }
+        true
+    }
+
+    /// Extract the tight committed overlay region for a single GPU texture upload.
+    pub fn extract_committed_region(&self) -> Option<(PhysicalRect, BgraFrame)> {
+        let rect = self.committed_bounds?;
+        if rect.is_empty() || self.committed_pixels.is_empty() {
+            return None;
+        }
+        let rw = rect.width;
+        let rh = rect.height;
+        let mut out = vec![0u8; (rw * rh * 4) as usize];
+        let src_stride = (self.width * 4) as usize;
+        let dst_stride = (rw * 4) as usize;
+        let x_off = (rect.x.max(0) as usize) * 4;
+        let y0 = rect.y.max(0) as usize;
+        for row in 0..rh as usize {
+            let s = (y0 + row) * src_stride + x_off;
+            let d = row * dst_stride;
+            out[d..d + dst_stride].copy_from_slice(&self.committed_pixels[s..s + dst_stride]);
+        }
+        Some((
+            rect,
+            BgraFrame {
+                width: rw,
+                height: rh,
+                stride: rw * 4,
+                pixels: out.into(),
+            },
+        ))
+    }
+
+    /// Render ONLY the single active draft stroke inside its own tiny bounding box, seeded from
+    /// `committed_pixels` (so dragging across existing strokes blends smoothly with zero overwrite!).
+    pub fn render_draft_region(
+        &self,
+        base: &BgraFrame,
+        draft: &AnnotationItem,
+        cache: &mut RedactionFilterCache,
+    ) -> Option<(PhysicalRect, BgraFrame)> {
+        let rect = redaction_item_bounds(draft, base.width, base.height)?;
+        if rect.is_empty() {
+            return None;
+        }
+        let rw = rect.width;
+        let rh = rect.height;
+        let mut out = vec![0u8; (rw * rh * 4) as usize];
+        let dst_stride = (rw * 4) as usize;
+        let x_off = (rect.x.max(0) as usize) * 4;
+        let y0 = rect.y.max(0) as usize;
+
+        let use_committed = self.width == base.width
+            && self.height == base.height
+            && !self.committed_pixels.is_empty();
+        if use_committed {
+            let src_stride = (self.width * 4) as usize;
+            for row in 0..rh as usize {
+                let s = (y0 + row) * src_stride + x_off;
+                let d = row * dst_stride;
+                out[d..d + dst_stride].copy_from_slice(&self.committed_pixels[s..s + dst_stride]);
+            }
+        } else {
+            let src_stride = base.stride as usize;
+            for row in 0..rh as usize {
+                let s = (y0 + row) * src_stride + x_off;
+                let d = row * dst_stride;
+                out[d..d + dst_stride].copy_from_slice(&base.pixels[s..s + dst_stride]);
+            }
+        }
+
+        blend_redaction_item_into_region(&mut out, rect.x, rect.y, rw, rh, base, draft, cache);
+
+        Some((
+            rect,
+            BgraFrame {
+                width: rw,
+                height: rh,
+                stride: rw * 4,
+                pixels: out.into(),
+            },
+        ))
+    }
+}
+
+fn union_physical_rect(a: PhysicalRect, b: PhysicalRect) -> PhysicalRect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = (a.x + a.width as i32).max(b.x + b.width as i32);
+    let y1 = (a.y + a.height as i32).max(b.y + b.height as i32);
+    PhysicalRect::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
+}
+
+fn hash_redaction_item(item: &AnnotationItem) -> u64 {
+    let mut h = DefaultHasher::new();
+    item.rotation_rad.to_bits().hash(&mut h);
+    match &item.geometry {
+        AnnotationGeometry::GaussianBlur {
+            strokes,
+            brush_radius,
+            sigma,
+        } => {
+            1u8.hash(&mut h);
+            brush_radius.to_bits().hash(&mut h);
+            sigma.to_bits().hash(&mut h);
+            strokes.len().hash(&mut h);
+            for pt in strokes {
+                pt.x.to_bits().hash(&mut h);
+                pt.y.to_bits().hash(&mut h);
+            }
+        }
+        AnnotationGeometry::Mosaic {
+            strokes,
+            brush_radius,
+            block_size,
+        } => {
+            2u8.hash(&mut h);
+            brush_radius.to_bits().hash(&mut h);
+            block_size.hash(&mut h);
+            strokes.len().hash(&mut h);
+            for pt in strokes {
+                pt.x.to_bits().hash(&mut h);
+                pt.y.to_bits().hash(&mut h);
+            }
+        }
+        AnnotationGeometry::RedactRect {
+            min,
+            max,
+            effect,
+            block_size,
+            sigma,
+        } => {
+            3u8.hash(&mut h);
+            min.x.to_bits().hash(&mut h);
+            min.y.to_bits().hash(&mut h);
+            max.x.to_bits().hash(&mut h);
+            max.y.to_bits().hash(&mut h);
+            (*effect == MosaicEffect::Blur).hash(&mut h);
+            block_size.hash(&mut h);
+            sigma.to_bits().hash(&mut h);
+        }
+        _ => {}
+    }
+    h.finish()
+}
+
+fn redaction_item_bounds(item: &AnnotationItem, base_w: u32, base_h: u32) -> Option<PhysicalRect> {
+    if base_w == 0 || base_h == 0 {
+        return None;
+    }
+    let bw = base_w as i32;
+    let bh = base_h as i32;
+    let (mut x0, mut y0, mut x1, mut y1) = match &item.geometry {
+        AnnotationGeometry::GaussianBlur {
+            strokes,
+            brush_radius,
+            ..
+        }
+        | AnnotationGeometry::Mosaic {
+            strokes,
+            brush_radius,
+            ..
+        } => {
+            if strokes.is_empty() {
+                return None;
+            }
+            let pad = brush_radius.max(2.0).ceil() as i32 + 2;
+            let (mut mn_x, mut mn_y, mut mx_x, mut mx_y) = (bw, bh, 0, 0);
+            if item.rotation_rad.abs() > 1e-5
+                && let Some(pivot) = item.pivot()
+            {
+                for &pt in strokes {
+                    let rp = rotate_vec2(pt, pivot, item.rotation_rad);
+                    mn_x = mn_x.min(rp.x.floor() as i32 - pad);
+                    mn_y = mn_y.min(rp.y.floor() as i32 - pad);
+                    mx_x = mx_x.max(rp.x.ceil() as i32 + pad);
+                    mx_y = mx_y.max(rp.y.ceil() as i32 + pad);
+                }
+            } else {
+                for pt in strokes {
+                    mn_x = mn_x.min(pt.x.floor() as i32 - pad);
+                    mn_y = mn_y.min(pt.y.floor() as i32 - pad);
+                    mx_x = mx_x.max(pt.x.ceil() as i32 + pad);
+                    mx_y = mx_y.max(pt.y.ceil() as i32 + pad);
+                }
+            }
+            (mn_x, mn_y, mx_x, mx_y)
+        }
+        AnnotationGeometry::RedactRect { min, max, .. } => {
+            if item.rotation_rad.abs() > 1e-5
+                && let Some(corners) = item.oriented_corners(1.0)
+            {
+                let mn_x = corners
+                    .iter()
+                    .map(|c| c.x)
+                    .fold(f32::INFINITY, f32::min)
+                    .floor() as i32;
+                let mn_y = corners
+                    .iter()
+                    .map(|c| c.y)
+                    .fold(f32::INFINITY, f32::min)
+                    .floor() as i32;
+                let mx_x = corners
+                    .iter()
+                    .map(|c| c.x)
+                    .fold(f32::NEG_INFINITY, f32::max)
+                    .ceil() as i32;
+                let mx_y = corners
+                    .iter()
+                    .map(|c| c.y)
+                    .fold(f32::NEG_INFINITY, f32::max)
+                    .ceil() as i32;
+                (mn_x, mn_y, mx_x, mx_y)
+            } else {
+                (
+                    min.x.min(max.x).floor() as i32 - 1,
+                    min.y.min(max.y).floor() as i32 - 1,
+                    min.x.max(max.x).ceil() as i32 + 1,
+                    min.y.max(max.y).ceil() as i32 + 1,
+                )
+            }
+        }
+        _ => return None,
+    };
+    x0 = x0.clamp(0, bw);
+    y0 = y0.clamp(0, bh);
+    x1 = x1.clamp(0, bw);
+    y1 = y1.clamp(0, bh);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some(PhysicalRect::new(
+        x0,
+        y0,
+        (x1 - x0) as u32,
+        (y1 - y0) as u32,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_redaction_item_into_region(
+    out: &mut [u8],
+    rx0: i32,
+    ry0: i32,
+    rw: u32,
+    rh: u32,
+    base: &BgraFrame,
+    item: &AnnotationItem,
+    cache: &mut RedactionFilterCache,
+) {
+    match &item.geometry {
+        AnnotationGeometry::GaussianBlur {
+            strokes,
+            brush_radius,
+            sigma,
+        } => {
+            let filtered = cache.get_blur(base, *sigma);
+            let r = brush_radius.max(2.0);
+            let feather = (r * 0.22).clamp(1.2, 2.5);
+            if item.rotation_rad.abs() > 1e-5
+                && let Some(pivot) = item.pivot()
+            {
+                let rotated: Vec<Vec2> = strokes
+                    .iter()
+                    .map(|&p| rotate_vec2(p, pivot, item.rotation_rad))
+                    .collect();
+                blend_stroke_into_region(out, rx0, ry0, rw, rh, filtered, &rotated, r, feather);
+            } else {
+                blend_stroke_into_region(out, rx0, ry0, rw, rh, filtered, strokes, r, feather);
+            }
+        }
+        AnnotationGeometry::Mosaic {
+            strokes,
+            brush_radius,
+            block_size,
+        } => {
+            let filtered = cache.get_mosaic(base, *block_size);
+            let r = brush_radius.max(2.0);
+            if item.rotation_rad.abs() > 1e-5
+                && let Some(pivot) = item.pivot()
+            {
+                let rotated: Vec<Vec2> = strokes
+                    .iter()
+                    .map(|&p| rotate_vec2(p, pivot, item.rotation_rad))
+                    .collect();
+                blend_stroke_into_region(out, rx0, ry0, rw, rh, filtered, &rotated, r, 1.0);
+            } else {
+                blend_stroke_into_region(out, rx0, ry0, rw, rh, filtered, strokes, r, 1.0);
+            }
+        }
+        AnnotationGeometry::RedactRect {
+            min,
+            max,
+            effect,
+            block_size,
+            sigma,
+        } => {
+            let filtered = match effect {
+                MosaicEffect::Blur => cache.get_blur(base, *sigma),
+                MosaicEffect::Pixelate => cache.get_mosaic(base, *block_size),
+            };
+            blend_rect_into_region(
+                out,
+                rx0,
+                ry0,
+                rw,
+                rh,
+                filtered,
+                *min,
+                *max,
+                item.rotation_rad,
+            );
+        }
+        _ => {}
     }
 }
 
@@ -242,71 +668,23 @@ impl OffscreenCompositor {
         if base.width == 0 || base.height == 0 {
             return None;
         }
-        let bw = base.width as i32;
-        let bh = base.height as i32;
-
-        // Compute tight integer union bounding box of every redaction item.
-        let mut bx0 = bw;
-        let mut by0 = bh;
-        let mut bx1 = 0i32;
-        let mut by1 = 0i32;
-        let mut has_any = false;
-
+        let mut union: Option<PhysicalRect> = None;
         for item in annotations {
-            match &item.geometry {
-                AnnotationGeometry::GaussianBlur {
-                    strokes,
-                    brush_radius,
-                    ..
-                }
-                | AnnotationGeometry::Mosaic {
-                    strokes,
-                    brush_radius,
-                    ..
-                } => {
-                    if strokes.is_empty() {
-                        continue;
-                    }
-                    let pad = brush_radius.max(2.0).ceil() as i32 + 2;
-                    for pt in strokes {
-                        bx0 = bx0.min(pt.x.floor() as i32 - pad);
-                        by0 = by0.min(pt.y.floor() as i32 - pad);
-                        bx1 = bx1.max(pt.x.ceil() as i32 + pad);
-                        by1 = by1.max(pt.y.ceil() as i32 + pad);
-                    }
-                    has_any = true;
-                }
-                AnnotationGeometry::RedactRect { min, max, .. } => {
-                    let x0 = min.x.min(max.x).floor() as i32 - 1;
-                    let y0 = min.y.min(max.y).floor() as i32 - 1;
-                    let x1 = min.x.max(max.x).ceil() as i32 + 1;
-                    let y1 = min.y.max(max.y).ceil() as i32 + 1;
-                    if x1 <= x0 || y1 <= y0 {
-                        continue;
-                    }
-                    bx0 = bx0.min(x0);
-                    by0 = by0.min(y0);
-                    bx1 = bx1.max(x1);
-                    by1 = by1.max(y1);
-                    has_any = true;
-                }
-                _ => {}
+            if let Some(r) = redaction_item_bounds(item, base.width, base.height) {
+                union = Some(match union {
+                    Some(prev) => union_physical_rect(prev, r),
+                    None => r,
+                });
             }
         }
-
-        if !has_any {
+        let rect = union?;
+        if rect.is_empty() {
             return None;
         }
-        bx0 = bx0.clamp(0, bw);
-        by0 = by0.clamp(0, bh);
-        bx1 = bx1.clamp(0, bw);
-        by1 = by1.clamp(0, bh);
-        if bx1 <= bx0 || by1 <= by0 {
-            return None;
-        }
-
-        let rw = (bx1 - bx0) as u32;
-        let rh = (by1 - by0) as u32;
+        let bx0 = rect.x;
+        let by0 = rect.y;
+        let rw = rect.width;
+        let rh = rect.height;
         let mut out = vec![0u8; (rw * rh * 4) as usize];
 
         // Seed tight region directly from `base` so feathered edges blend smoothly with zero dark fringe.
@@ -319,52 +697,119 @@ impl OffscreenCompositor {
         }
 
         for item in annotations {
-            match &item.geometry {
-                AnnotationGeometry::GaussianBlur {
-                    strokes,
-                    brush_radius,
-                    sigma,
-                } => {
-                    let filtered = cache.get_blur(base, *sigma);
-                    let r = brush_radius.max(2.0);
-                    let feather = (r * 0.22).clamp(1.2, 2.5);
-                    blend_stroke_into_region(
-                        &mut out, bx0, by0, rw, rh, filtered, strokes, r, feather,
-                    );
-                }
-                AnnotationGeometry::Mosaic {
-                    strokes,
-                    brush_radius,
-                    block_size,
-                } => {
-                    let filtered = cache.get_mosaic(base, *block_size);
-                    let r = brush_radius.max(2.0);
-                    blend_stroke_into_region(&mut out, bx0, by0, rw, rh, filtered, strokes, r, 1.0);
-                }
-                AnnotationGeometry::RedactRect {
-                    min,
-                    max,
-                    effect,
-                    block_size,
-                    sigma,
-                } => {
-                    let filtered = match effect {
-                        MosaicEffect::Blur => cache.get_blur(base, *sigma),
-                        MosaicEffect::Pixelate => cache.get_mosaic(base, *block_size),
-                    };
-                    blend_rect_into_region(&mut out, bx0, by0, rw, rh, filtered, *min, *max);
-                }
-                _ => {}
-            }
+            blend_redaction_item_into_region(&mut out, bx0, by0, rw, rh, base, item, cache);
         }
 
         Some((
-            PhysicalRect::new(bx0, by0, rw, rh),
+            rect,
             BgraFrame {
                 width: rw,
                 height: rh,
                 stride: rw * 4,
                 pixels: out.into(),
+            },
+        ))
+    }
+
+    /// Render a single `Text` annotation (with artistic effects, outer stroke border, or free
+    /// rotation) into a Retina-scaled tight transparent BGRA bitmap for 1:1 live GPUI preview.
+    pub fn render_text_preview_bitmap(
+        item: &AnnotationItem,
+        scale: f32,
+    ) -> Option<(LogicalRect, BgraFrame)> {
+        let AnnotationGeometry::Text {
+            origin,
+            content,
+            bold,
+            ..
+        } = &item.geometry
+        else {
+            return None;
+        };
+        if content.is_empty() {
+            return None;
+        }
+        let sc = scale.clamp(0.5, 4.0);
+        let mut style = item.style;
+        style.text_bold = style.text_bold || *bold;
+        let (bmin, bmax) = text_annotation_box(*origin, content, &style);
+        let pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+
+        // Generous effect pad covers glyph outline, drop shadow, glow halo, and 3D extrusion.
+        let fx_pad = (style.outline_width.max(0.0) * 1.6
+            + match style.text_effect {
+                TextEffect::None => 4.0,
+                TextEffect::Outline => 10.0,
+                TextEffect::Shadow => 14.0,
+                TextEffect::Glow => 18.0,
+                TextEffect::Emboss3d => 14.0,
+            })
+        .ceil();
+
+        let corners = [
+            Vec2::new(bmin.x - fx_pad, bmin.y - fx_pad),
+            Vec2::new(bmax.x + fx_pad, bmin.y - fx_pad),
+            Vec2::new(bmax.x + fx_pad, bmax.y + fx_pad),
+            Vec2::new(bmin.x - fx_pad, bmax.y + fx_pad),
+        ]
+        .map(|p| rotate_vec2(p, pivot, item.rotation_rad));
+
+        let min_x = corners
+            .iter()
+            .map(|c| c.x)
+            .fold(f32::INFINITY, f32::min)
+            .floor();
+        let min_y = corners
+            .iter()
+            .map(|c| c.y)
+            .fold(f32::INFINITY, f32::min)
+            .floor();
+        let max_x = corners
+            .iter()
+            .map(|c| c.x)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .ceil();
+        let max_y = corners
+            .iter()
+            .map(|c| c.y)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .ceil();
+        let log_w = (max_x - min_x).max(4.0);
+        let log_h = (max_y - min_y).max(4.0);
+
+        let phys_w = (log_w * sc).ceil().clamp(2.0, 4096.0) as u32;
+        let phys_h = (log_h * sc).ceil().clamp(2.0, 4096.0) as u32;
+        let mut pixmap = Pixmap::new(phys_w, phys_h)?;
+
+        let shifted_origin = Vec2::new((origin.x - min_x) * sc, (origin.y - min_y) * sc);
+        let shifted_pivot = Vec2::new((pivot.x - min_x) * sc, (pivot.y - min_y) * sc);
+        let alpha = ((style.color.a as f32 / 255.0) * style.opacity).clamp(0.0, 1.0);
+        render_text_svg(
+            &mut pixmap,
+            shifted_origin,
+            shifted_pivot,
+            content,
+            style.font_size.max(10.0) * sc,
+            style.color,
+            style.fill_color,
+            style.outline_color,
+            style.outline_width.max(0.0) * sc,
+            alpha,
+            style.text_bold,
+            style.text_italic,
+            style.text_bg,
+            style.text_effect,
+            item.rotation_rad,
+        );
+
+        let bgra = pixmap_to_straight_bgra(&pixmap);
+        Some((
+            LogicalRect::new(min_x, min_y, log_w, log_h),
+            BgraFrame {
+                width: phys_w,
+                height: phys_h,
+                stride: phys_w * 4,
+                pixels: bgra.into(),
             },
         ))
     }
@@ -434,30 +879,7 @@ impl OffscreenCompositor {
         }
 
         // Convert premultiplied RGBA pixmap back to straight BGRA.
-        let mut bgra = vec![0u8; (base.width * base.height * 4) as usize];
-        for (src_px, dst_px) in pixmap
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
-        {
-            let a = src_px[3];
-            if a == 0 {
-                dst_px.copy_from_slice(&[0, 0, 0, 0]);
-            } else if a == 255 {
-                dst_px[0] = src_px[2];
-                dst_px[1] = src_px[1];
-                dst_px[2] = src_px[0];
-                dst_px[3] = 255;
-            } else {
-                let inv = 255.0 / a as f32;
-                dst_px[0] = (src_px[2] as f32 * inv).min(255.0).round() as u8;
-                dst_px[1] = (src_px[1] as f32 * inv).min(255.0).round() as u8;
-                dst_px[2] = (src_px[0] as f32 * inv).min(255.0).round() as u8;
-                dst_px[3] = a;
-            }
-        }
+        let bgra = pixmap_to_straight_bgra(&pixmap);
 
         Ok(BgraFrame {
             width: base.width,
@@ -466,6 +888,34 @@ impl OffscreenCompositor {
             pixels: bgra.into(),
         })
     }
+}
+
+fn pixmap_to_straight_bgra(pixmap: &Pixmap) -> Vec<u8> {
+    let mut bgra = vec![0u8; (pixmap.width() * pixmap.height() * 4) as usize];
+    for (src_px, dst_px) in pixmap
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
+    {
+        let a = src_px[3];
+        if a == 0 {
+            dst_px.copy_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            dst_px[0] = src_px[2];
+            dst_px[1] = src_px[1];
+            dst_px[2] = src_px[0];
+            dst_px[3] = 255;
+        } else {
+            let inv = 255.0 / a as f32;
+            dst_px[0] = (src_px[2] as f32 * inv).min(255.0).round() as u8;
+            dst_px[1] = (src_px[1] as f32 * inv).min(255.0).round() as u8;
+            dst_px[2] = (src_px[0] as f32 * inv).min(255.0).round() as u8;
+            dst_px[3] = a;
+        }
+    }
+    bgra
 }
 
 fn build_rounded_rect_path(x0: f32, y0: f32, x1: f32, y1: f32, corner_radius: f32) -> Option<Path> {
@@ -525,9 +975,9 @@ fn make_stroke(width: f32, dash: StrokeDash) -> Stroke {
     }
 }
 
-/// Dim every pixel outside the union of `AnnotationGeometry::Spotlight` rounded rects.
+/// Dim every pixel outside the union of `AnnotationGeometry::Spotlight` rounded rects (supports rotation).
 fn render_spotlights(pixmap: &mut Pixmap, annotations: &[AnnotationItem]) {
-    let mut cutouts: Vec<(f32, f32, f32, f32, f32)> = Vec::new();
+    let mut cutouts: Vec<(f32, f32, f32, f32, f32, f32)> = Vec::new();
     let mut mask_color = Rgba8::rgb(24, 24, 27);
     let mut mask_opacity = 0.58_f32;
 
@@ -543,7 +993,7 @@ fn render_spotlights(pixmap: &mut Pixmap, annotations: &[AnnotationItem]) {
             let x1 = min.x.max(max.x);
             let y1 = min.y.max(max.y);
             if x1 - x0 >= 2.0 && y1 - y0 >= 2.0 {
-                cutouts.push((x0, y0, x1, y1, corner_radius.max(0.0)));
+                cutouts.push((x0, y0, x1, y1, corner_radius.max(0.0), item.rotation_rad));
                 mask_color = item.style.color;
                 mask_opacity = item.style.opacity.clamp(0.05, 0.95);
             }
@@ -567,10 +1017,15 @@ fn render_spotlights(pixmap: &mut Pixmap, annotations: &[AnnotationItem]) {
         let row = (y * w * 4) as usize;
         for x in 0..w {
             let px = x as f32 + 0.5;
-            if cutouts
-                .iter()
-                .any(|&(x0, y0, x1, y1, r)| point_in_rounded_rect(px, py, x0, y0, x1, y1, r))
-            {
+            if cutouts.iter().any(|&(x0, y0, x1, y1, r, rot)| {
+                let p = if rot.abs() > 1e-5 {
+                    let pivot = Vec2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+                    inv_rotate_vec2(Vec2::new(px, py), pivot, rot)
+                } else {
+                    Vec2::new(px, py)
+                };
+                point_in_rounded_rect(p.x, p.y, x0, y0, x1, y1, r)
+            }) {
                 continue;
             }
             let off = row + (x * 4) as usize;
@@ -587,10 +1042,25 @@ fn render_spotlights(pixmap: &mut Pixmap, annotations: &[AnnotationItem]) {
     // Crisp subtle inner highlight ring on each cutout so spotlights stay legible on dark themes.
     let rim_paint = make_paint(Rgba8::rgb(244, 244, 245), 0.35);
     let rim_stroke = make_stroke(1.5, StrokeDash::Solid);
-    for (x0, y0, x1, y1, r) in cutouts {
+    for (x0, y0, x1, y1, r, rot) in cutouts {
         if let Some(path) = build_rounded_rect_path(x0, y0, x1, y1, r) {
-            pixmap.stroke_path(&path, &rim_paint, &rim_stroke, Transform::identity(), None);
+            let xform = if rot.abs() > 1e-5 {
+                Transform::from_rotate_at(rot.to_degrees(), (x0 + x1) * 0.5, (y0 + y1) * 0.5)
+            } else {
+                Transform::identity()
+            };
+            pixmap.stroke_path(&path, &rim_paint, &rim_stroke, xform, None);
         }
+    }
+}
+
+fn item_rotation_transform(item: &AnnotationItem) -> Transform {
+    if item.rotation_rad.abs() > 1e-5
+        && let Some(pivot) = item.pivot()
+    {
+        Transform::from_rotate_at(item.rotation_rad.to_degrees(), pivot.x, pivot.y)
+    } else {
+        Transform::identity()
     }
 }
 
@@ -598,7 +1068,10 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
     let alpha = ((item.style.color.a as f32 / 255.0) * item.style.opacity).clamp(0.0, 1.0);
     let paint = make_paint(item.style.color, item.style.opacity);
     let fill_paint = make_paint(item.style.effective_fill_color(), item.style.opacity);
+    let ow = item.style.outline_width.max(0.0);
+    let outline_paint = make_paint(item.style.outline_color, item.style.opacity);
     let stroke = make_stroke(item.style.stroke_width, item.style.stroke_dash);
+    let xform = item_rotation_transform(item);
 
     match &item.geometry {
         AnnotationGeometry::Rect {
@@ -612,16 +1085,37 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
             let y1 = min.y.max(max.y);
             let r = corner_radius.max(0.0);
 
+            // Outer contour border pass underneath fill & primary stroke.
+            if ow > 0.5 {
+                if item.style.has_stroke() {
+                    if let Some((ax0, ay0, ax1, ay1, ar)) = adjusted_rect_for_align(
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        r,
+                        item.style.stroke_width,
+                        item.style.stroke_align,
+                    ) && let Some(path) = build_rounded_rect_path(ax0, ay0, ax1, ay1, ar)
+                    {
+                        let o_stroke = make_stroke(
+                            item.style.stroke_width.max(1.0) + ow * 2.0,
+                            item.style.stroke_dash,
+                        );
+                        pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
+                    }
+                } else if item.style.has_fill()
+                    && let Some(path) = build_rounded_rect_path(x0, y0, x1, y1, r)
+                {
+                    let o_stroke = make_stroke(ow * 2.0, StrokeDash::Solid);
+                    pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
+                }
+            }
+
             if item.style.has_fill()
                 && let Some(path) = build_rounded_rect_path(x0, y0, x1, y1, r)
             {
-                pixmap.fill_path(
-                    &path,
-                    &fill_paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
+                pixmap.fill_path(&path, &fill_paint, FillRule::Winding, xform, None);
             }
             if item.style.has_stroke()
                 && let Some((ax0, ay0, ax1, ay1, ar)) = adjusted_rect_for_align(
@@ -635,24 +1129,48 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 )
                 && let Some(path) = build_rounded_rect_path(ax0, ay0, ax1, ay1, ar)
             {
-                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                pixmap.stroke_path(&path, &paint, &stroke, xform, None);
             }
         }
         AnnotationGeometry::Ellipse { center, radii } => {
             let rx = radii.x.abs();
             let ry = radii.y.abs();
+
+            if ow > 0.5 {
+                if item.style.has_stroke() {
+                    if let Some(adj) = adjusted_ellipse_for_align(
+                        *radii,
+                        item.style.stroke_width,
+                        item.style.stroke_align,
+                    ) && let Some(rect) = Rect::from_ltrb(
+                        center.x - adj.x,
+                        center.y - adj.y,
+                        center.x + adj.x,
+                        center.y + adj.y,
+                    ) && let Some(path) = PathBuilder::from_oval(rect)
+                    {
+                        let o_stroke = make_stroke(
+                            item.style.stroke_width.max(1.0) + ow * 2.0,
+                            item.style.stroke_dash,
+                        );
+                        pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
+                    }
+                } else if item.style.has_fill()
+                    && let Some(rect) =
+                        Rect::from_ltrb(center.x - rx, center.y - ry, center.x + rx, center.y + ry)
+                    && let Some(path) = PathBuilder::from_oval(rect)
+                {
+                    let o_stroke = make_stroke(ow * 2.0, StrokeDash::Solid);
+                    pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
+                }
+            }
+
             if item.style.has_fill()
                 && let Some(rect) =
                     Rect::from_ltrb(center.x - rx, center.y - ry, center.x + rx, center.y + ry)
                 && let Some(path) = PathBuilder::from_oval(rect)
             {
-                pixmap.fill_path(
-                    &path,
-                    &fill_paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
+                pixmap.fill_path(&path, &fill_paint, FillRule::Winding, xform, None);
             }
             if item.style.has_stroke()
                 && let Some(adj) = adjusted_ellipse_for_align(
@@ -668,7 +1186,7 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 )
                 && let Some(path) = PathBuilder::from_oval(rect)
             {
-                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                pixmap.stroke_path(&path, &paint, &stroke, xform, None);
             }
         }
         AnnotationGeometry::Polyline { points } => {
@@ -679,7 +1197,14 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                     pb.line_to(pt.x, pt.y);
                 }
                 if let Some(path) = pb.finish() {
-                    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                    if ow > 0.5 {
+                        let o_stroke = make_stroke(
+                            item.style.stroke_width.max(1.0) + ow * 2.0,
+                            item.style.stroke_dash,
+                        );
+                        pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
+                    }
+                    pixmap.stroke_path(&path, &paint, &stroke, xform, None);
                 }
             }
         }
@@ -699,6 +1224,16 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                     }
                     pb.close();
                     if let Some(path) = pb.finish() {
+                        if ow > 0.5 {
+                            let o_stroke = make_stroke(ow * 2.0, StrokeDash::Solid);
+                            pixmap.stroke_path(
+                                &path,
+                                &outline_paint,
+                                &o_stroke,
+                                Transform::identity(),
+                                None,
+                            );
+                        }
                         pixmap.fill_path(
                             &path,
                             &paint,
@@ -713,7 +1248,7 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 let dx = end.x - start.x;
                 let dy = end.y - start.y;
                 let len = dx.hypot(dy);
-                if len >= 1.0 {
+                let shaft_path = if len >= 1.0 {
                     let ux = dx / len;
                     let uy = dy / len;
                     let trim = (*head_size * 0.48).min(len * 0.35);
@@ -726,43 +1261,64 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                     let mut shaft = PathBuilder::new();
                     shaft.move_to(shaft_start.x, shaft_start.y);
                     shaft.line_to(shaft_end.x, shaft_end.y);
-                    if let Some(path) = shaft.finish() {
-                        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-                    }
-                }
-                if let Some([tip, left, right]) = compute_arrow_head(*start, *end, *head_size) {
-                    let mut head = PathBuilder::new();
-                    head.move_to(tip.x, tip.y);
-                    head.line_to(left.x, left.y);
-                    head.line_to(right.x, right.y);
-                    head.close();
-                    if let Some(path) = head.finish() {
-                        pixmap.fill_path(
-                            &path,
-                            &paint,
-                            FillRule::Winding,
+                    shaft.finish()
+                } else {
+                    None
+                };
+                let head_end =
+                    compute_arrow_head(*start, *end, *head_size).and_then(|[t, l, r]| {
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(t.x, t.y);
+                        pb.line_to(l.x, l.y);
+                        pb.line_to(r.x, r.y);
+                        pb.close();
+                        pb.finish()
+                    });
+                let head_start = if item.style.arrow_style == ArrowStyle::Double {
+                    compute_arrow_head(*end, *start, *head_size).and_then(|[t, l, r]| {
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(t.x, t.y);
+                        pb.line_to(l.x, l.y);
+                        pb.line_to(r.x, r.y);
+                        pb.close();
+                        pb.finish()
+                    })
+                } else {
+                    None
+                };
+
+                // Outer contour pass drawn completely underneath the shaft + heads so joins stay clean.
+                if ow > 0.5 {
+                    let shaft_o = make_stroke(
+                        item.style.stroke_width.max(1.0) + ow * 2.0,
+                        item.style.stroke_dash,
+                    );
+                    let head_o = make_stroke(ow * 2.0, StrokeDash::Solid);
+                    if let Some(ref p) = shaft_path {
+                        pixmap.stroke_path(
+                            p,
+                            &outline_paint,
+                            &shaft_o,
                             Transform::identity(),
                             None,
                         );
                     }
-                }
-                if item.style.arrow_style == ArrowStyle::Double
-                    && let Some([tip, left, right]) = compute_arrow_head(*end, *start, *head_size)
-                {
-                    let mut head = PathBuilder::new();
-                    head.move_to(tip.x, tip.y);
-                    head.line_to(left.x, left.y);
-                    head.line_to(right.x, right.y);
-                    head.close();
-                    if let Some(path) = head.finish() {
-                        pixmap.fill_path(
-                            &path,
-                            &paint,
-                            FillRule::Winding,
-                            Transform::identity(),
-                            None,
-                        );
+                    if let Some(ref p) = head_end {
+                        pixmap.stroke_path(p, &outline_paint, &head_o, Transform::identity(), None);
                     }
+                    if let Some(ref p) = head_start {
+                        pixmap.stroke_path(p, &outline_paint, &head_o, Transform::identity(), None);
+                    }
+                }
+
+                if let Some(ref p) = shaft_path {
+                    pixmap.stroke_path(p, &paint, &stroke, Transform::identity(), None);
+                }
+                if let Some(ref p) = head_end {
+                    pixmap.fill_path(p, &paint, FillRule::Winding, Transform::identity(), None);
+                }
+                if let Some(ref p) = head_start {
+                    pixmap.fill_path(p, &paint, FillRule::Winding, Transform::identity(), None);
                 }
             }
         },
@@ -771,21 +1327,23 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
             is_highlighter,
         } => {
             if points.len() >= 2 {
-                let draw_stroke = make_stroke(
-                    if *is_highlighter {
-                        item.style.stroke_width.max(4.0)
-                    } else {
-                        item.style.stroke_width
-                    },
-                    StrokeDash::Solid,
-                );
+                let sw_base = if *is_highlighter {
+                    item.style.stroke_width.max(4.0)
+                } else {
+                    item.style.stroke_width.max(1.0)
+                };
+                let draw_stroke = make_stroke(sw_base, StrokeDash::Solid);
                 let mut pb = PathBuilder::new();
                 pb.move_to(points[0].pos.x, points[0].pos.y);
                 for pt in &points[1..] {
                     pb.line_to(pt.pos.x, pt.pos.y);
                 }
                 if let Some(path) = pb.finish() {
-                    pixmap.stroke_path(&path, &paint, &draw_stroke, Transform::identity(), None);
+                    if ow > 0.5 {
+                        let o_stroke = make_stroke(sw_base + ow * 2.0, StrokeDash::Solid);
+                        pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
+                    }
+                    pixmap.stroke_path(&path, &paint, &draw_stroke, xform, None);
                 }
             }
         }
@@ -803,17 +1361,26 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
             bold,
             ..
         } => {
+            let mut style = item.style;
+            style.text_bold = style.text_bold || *bold;
+            let (bmin, bmax) = text_annotation_box(*origin, content, &style);
+            let pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
             render_text_svg(
                 pixmap,
                 *origin,
+                pivot,
                 content,
-                item.style.font_size.max(10.0),
-                item.style.color,
-                item.style.fill_color,
+                style.font_size.max(10.0),
+                style.color,
+                style.fill_color,
+                style.outline_color,
+                style.outline_width.max(0.0),
                 alpha,
-                *bold || item.style.text_bold,
-                item.style.text_italic,
-                item.style.text_bg,
+                style.text_bold,
+                style.text_italic,
+                style.text_bg,
+                style.text_effect,
+                item.rotation_rad,
             );
         }
         AnnotationGeometry::StepNumber {
@@ -826,10 +1393,11 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 *center,
                 *number,
                 radius.max(10.0),
-                item.style.color.r,
-                item.style.color.g,
-                item.style.color.b,
+                item.style.color,
+                item.style.outline_color,
+                ow,
                 alpha,
+                item.rotation_rad,
             );
         }
         AnnotationGeometry::AnnotationEraser { .. } => {}
@@ -960,8 +1528,7 @@ fn blend_stroke_into_region(
     }
 }
 
-/// Blend an axis-aligned rectangular redaction from `filtered` into an opaque BGRA sub-region
-/// with exact sub-pixel edge coverage.
+/// Blend a rectangular redaction (axis-aligned or rotated) from `filtered` into an opaque BGRA sub-region.
 #[allow(clippy::too_many_arguments)]
 fn blend_rect_into_region(
     out: &mut [u8],
@@ -972,6 +1539,7 @@ fn blend_rect_into_region(
     filtered: &BgraFrame,
     min: Vec2,
     max: Vec2,
+    rotation_rad: f32,
 ) {
     let x0 = min.x.min(max.x);
     let y0 = min.y.min(max.y);
@@ -982,6 +1550,76 @@ fn blend_rect_into_region(
     }
     let rx1 = rx0 + rw as i32;
     let ry1 = ry0 + rh as i32;
+
+    if rotation_rad.abs() > 1e-5 {
+        let pivot = Vec2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        let corners = [
+            Vec2::new(x0, y0),
+            Vec2::new(x1, y0),
+            Vec2::new(x1, y1),
+            Vec2::new(x0, y1),
+        ]
+        .map(|p| rotate_vec2(p, pivot, rotation_rad));
+        let cx0 = (corners
+            .iter()
+            .map(|c| c.x)
+            .fold(f32::INFINITY, f32::min)
+            .floor() as i32
+            - 1)
+        .clamp(rx0, rx1);
+        let cy0 = (corners
+            .iter()
+            .map(|c| c.y)
+            .fold(f32::INFINITY, f32::min)
+            .floor() as i32
+            - 1)
+        .clamp(ry0, ry1);
+        let cx1 = (corners
+            .iter()
+            .map(|c| c.x)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .ceil() as i32
+            + 1)
+        .clamp(rx0, rx1);
+        let cy1 = (corners
+            .iter()
+            .map(|c| c.y)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .ceil() as i32
+            + 1)
+        .clamp(ry0, ry1);
+        let half_w = (x1 - x0) * 0.5;
+        let half_h = (y1 - y0) * 0.5;
+
+        for y in cy0..cy1 {
+            let py = y as f32 + 0.5;
+            let src_row = (y as u32 * filtered.stride) as usize;
+            let dst_row = ((y - ry0) as u32 * rw * 4) as usize;
+            for x in cx0..cx1 {
+                let px = x as f32 + 0.5;
+                let lp = inv_rotate_vec2(Vec2::new(px, py), pivot, rotation_rad);
+                let dx = half_w - (lp.x - pivot.x).abs();
+                let dy = half_h - (lp.y - pivot.y).abs();
+                let cov = (dx + 0.5).clamp(0.0, 1.0) * (dy + 0.5).clamp(0.0, 1.0);
+                if cov <= 0.001 {
+                    continue;
+                }
+                let s = src_row + (x as usize) * 4;
+                let d = dst_row + ((x - rx0) as usize) * 4;
+                if cov >= 0.999 {
+                    out[d..d + 4].copy_from_slice(&filtered.pixels[s..s + 4]);
+                } else {
+                    let inv = 1.0 - cov;
+                    for c in 0..4 {
+                        let blended = out[d + c] as f32 * inv + filtered.pixels[s + c] as f32 * cov;
+                        out[d + c] = blended.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     let cx0 = (x0.floor() as i32).clamp(rx0, rx1);
     let cy0 = (y0.floor() as i32).clamp(ry0, ry1);
     let cx1 = (x1.ceil() as i32).clamp(rx0, rx1);
@@ -1023,18 +1661,24 @@ fn blend_rect_into_region(
 fn render_text_svg(
     pixmap: &mut Pixmap,
     origin: Vec2,
+    pivot: Vec2,
     content: &str,
     font_size: f32,
     color: Rgba8,
     bg_color: Rgba8,
+    outline_color: Rgba8,
+    outline_width: f32,
     opacity: f32,
     bold: bool,
     italic: bool,
     text_bg: TextBackground,
+    text_effect: TextEffect,
+    rotation_rad: f32,
 ) {
     let line_height = font_size * 1.35;
     let weight = if bold { "700" } else { "500" };
     let font_style = if italic { "italic" } else { "normal" };
+    let font_family = "PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Helvetica Neue, Arial, sans-serif";
     let pad_x = if text_bg != TextBackground::None {
         (font_size * 0.45).max(7.0)
     } else {
@@ -1051,8 +1695,10 @@ fn render_text_svg(
         0.0
     };
 
+    let mut defs = String::new();
     let mut body = String::new();
     let lines: Vec<&str> = content.split('\n').collect();
+
     if text_bg != TextBackground::None && !lines.is_empty() {
         let max_line_w = lines
             .iter()
@@ -1091,21 +1737,130 @@ fn render_text_svg(
         }
     }
 
+    let glow_std = (font_size * 0.16).clamp(2.0, 6.0);
+    let shadow_std = (font_size * 0.10).clamp(1.2, 4.0);
+    if text_effect == TextEffect::Shadow {
+        defs.push_str(&format!(
+            r#"<filter id="pp_shadow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="{shadow_std:.2}" /></filter>"#
+        ));
+    } else if text_effect == TextEffect::Glow {
+        defs.push_str(&format!(
+            r#"<filter id="pp_glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{glow_std:.2}" /></filter>"#
+        ));
+    }
+
+    let glyph_stroke_w = match text_effect {
+        TextEffect::Outline => outline_width.max((font_size * 0.14).clamp(2.2, 5.0)) * 2.0,
+        TextEffect::Emboss3d => outline_width.max((font_size * 0.12).clamp(2.0, 4.5)) * 2.0,
+        _ => {
+            if outline_width > 0.5 {
+                outline_width * 2.0
+            } else {
+                0.0
+            }
+        }
+    };
+
     for (idx, line) in lines.into_iter().enumerate() {
         let escaped = xml_escape(line);
         let x = origin.x + pad_x + border;
         let y = origin.y + pad_y + border + font_size + idx as f32 * line_height;
+
+        // 1. Background artistic effect pass (Shadow / Glow / 3D Extrusion)
+        match text_effect {
+            TextEffect::Shadow => {
+                let dx = (font_size * 0.08).clamp(1.5, 4.0);
+                let dy = (font_size * 0.11).clamp(2.0, 5.0);
+                body.push_str(&format!(
+                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(0,0,0)" fill-opacity="{:.3}" filter="url(#pp_shadow)">{escaped}</text>"#,
+                    x + dx,
+                    y + dy,
+                    font_size,
+                    (opacity * 0.72).clamp(0.0, 1.0),
+                ));
+            }
+            TextEffect::Glow => {
+                let halo_w = (font_size * 0.22).clamp(3.0, 8.0) + outline_width;
+                body.push_str(&format!(
+                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}" filter="url(#pp_glow)">{escaped}</text>"#,
+                    x,
+                    y,
+                    font_size,
+                    outline_color.r,
+                    outline_color.g,
+                    outline_color.b,
+                    outline_color.r,
+                    outline_color.g,
+                    outline_color.b,
+                    halo_w,
+                    (opacity * 0.90).clamp(0.0, 1.0),
+                    (opacity * 0.95).clamp(0.0, 1.0),
+                ));
+            }
+            TextEffect::Emboss3d => {
+                let depth = (font_size * 0.14).clamp(2.0, 6.0).round() as i32;
+                let dr = (outline_color.r as f32 * 0.35).round() as u8;
+                let dg = (outline_color.g as f32 * 0.35).round() as u8;
+                let db = (outline_color.b as f32 * 0.35).round() as u8;
+                for step in (1..=depth).rev() {
+                    let s = step as f32;
+                    body.push_str(&format!(
+                        r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({dr},{dg},{db})" stroke="rgb({dr},{dg},{db})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}">{escaped}</text>"#,
+                        x + s,
+                        y + s,
+                        font_size,
+                        glyph_stroke_w * 0.85,
+                        (opacity * 0.85).clamp(0.0, 1.0),
+                        (opacity * 0.85).clamp(0.0, 1.0),
+                    ));
+                }
+            }
+            TextEffect::None | TextEffect::Outline => {}
+        }
+
+        // 2. Crisp vector glyph outer stroke contour pass (works identically across all usvg versions)
+        if glyph_stroke_w > 0.5 {
+            body.push_str(&format!(
+                r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="none" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" stroke-linecap="round" stroke-opacity="{:.3}">{escaped}</text>"#,
+                x,
+                y,
+                font_size,
+                outline_color.r,
+                outline_color.g,
+                outline_color.b,
+                glyph_stroke_w,
+                opacity,
+            ));
+        }
+
+        // 3. Crisp foreground glyph fill
         body.push_str(&format!(
-            r#"<text x="{:.1}" y="{:.1}" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="{:.1}" font-weight="{}" font-style="{}" fill="rgb({},{},{})" fill-opacity="{:.3}">{}</text>"#,
-            x, y, font_size, weight, font_style, color.r, color.g, color.b, opacity, escaped
+            r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" fill-opacity="{:.3}">{escaped}</text>"#,
+            x, y, font_size, color.r, color.g, color.b, opacity,
         ));
     }
 
+    let wrapped = if rotation_rad.abs() > 1e-5 {
+        format!(
+            r#"<g transform="rotate({:.3} {:.2} {:.2})">{body}</g>"#,
+            rotation_rad.to_degrees(),
+            pivot.x,
+            pivot.y,
+        )
+    } else {
+        body
+    };
+
+    let defs_block = if defs.is_empty() {
+        String::new()
+    } else {
+        format!("<defs>{defs}</defs>")
+    };
+
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{}</svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{defs_block}{wrapped}</svg>"#,
         pixmap.width(),
         pixmap.height(),
-        body
     );
 
     let options = usvg::Options {
@@ -1124,32 +1879,51 @@ fn render_step_number_svg(
     center: Vec2,
     number: u32,
     radius: f32,
-    r: u8,
-    g: u8,
-    b: u8,
+    fill_color: Rgba8,
+    outline_color: Rgba8,
+    outline_width: f32,
     opacity: f32,
+    rotation_rad: f32,
 ) {
     let font_size = step_badge_font_size(radius, number);
-    // `PinPasteDigits` has exact digit geometric vertical center at +0.365 em above baseline.
-    let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">
-            <circle cx="{cx:.1}" cy="{cy:.1}" r="{rad:.1}" fill="rgb({r},{g},{b})" fill-opacity="{op:.3}" stroke="white" stroke-width="{sw:.1}" />
-            <text x="{cx:.1}" y="{ty:.2}" text-anchor="middle" font-family="{fam}" font-size="{fs:.2}" font-weight="700" fill="white" fill-opacity="{op:.3}">{num}</text>
-        </svg>"#,
-        w = pixmap.width(),
-        h = pixmap.height(),
+    let sw = if outline_width > 0.5 {
+        outline_width
+    } else {
+        (radius * 0.14).max(1.5)
+    };
+    let inner = format!(
+        r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="{rad:.1}" fill="rgb({r},{g},{b})" fill-opacity="{op:.3}" stroke="rgb({or},{og},{ob})" stroke-width="{sw:.1}" />
+           <text x="{cx:.1}" y="{ty:.2}" text-anchor="middle" font-family="{fam}" font-size="{fs:.2}" font-weight="700" fill="white" fill-opacity="{op:.3}">{num}</text>"#,
         cx = center.x,
         cy = center.y,
         rad = radius,
-        r = r,
-        g = g,
-        b = b,
+        r = fill_color.r,
+        g = fill_color.g,
+        b = fill_color.b,
+        or = outline_color.r,
+        og = outline_color.g,
+        ob = outline_color.b,
         op = opacity,
-        sw = (radius * 0.14).max(1.5),
+        sw = sw,
         ty = center.y + font_size * 0.365,
         fam = STEP_BADGE_FONT_FAMILY,
         fs = font_size,
         num = number,
+    );
+    let wrapped = if rotation_rad.abs() > 1e-5 {
+        format!(
+            r#"<g transform="rotate({:.3} {:.2} {:.2})">{inner}</g>"#,
+            rotation_rad.to_degrees(),
+            center.x,
+            center.y,
+        )
+    } else {
+        inner
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">{wrapped}</svg>"#,
+        w = pixmap.width(),
+        h = pixmap.height(),
     );
     let options = usvg::Options {
         fontdb: Arc::clone(system_fontdb()),
@@ -1191,6 +1965,7 @@ mod tests {
                 corner_radius: 0.0,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let out = OffscreenCompositor::composite(&base, &[item]).unwrap();
         assert_eq!(out.pixel_at(8, 8), Some(Rgba8::rgb(255, 0, 0)));
@@ -1220,6 +1995,7 @@ mod tests {
                 block_size: 4,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let blur_item = AnnotationItem {
             id: AnnotationId(2),
@@ -1230,6 +2006,7 @@ mod tests {
                 sigma: 3.0,
             },
             z_index: 1,
+            rotation_rad: 0.0,
         };
         let out = OffscreenCompositor::composite(&base, &[mosaic_item, blur_item]).unwrap();
         // Averaged checkerboard pixel under mosaic should be mid-gray (~127), not pure 0 or 255
@@ -1259,6 +2036,7 @@ mod tests {
                 sigma: 3.5,
             },
             z_index: 2,
+            rotation_rad: 0.0,
         };
         let mut cache = RedactionFilterCache::default();
         let (ov_rect, ov_frame) = OffscreenCompositor::build_redaction_overlay_region(
@@ -1296,6 +2074,7 @@ mod tests {
                 bold: true,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let out = OffscreenCompositor::composite(&base, &[text_item]).unwrap();
         // Verify at least some yellow glyph pixels were drawn onto the black canvas
@@ -1380,6 +2159,7 @@ mod tests {
                 radius: 16.0,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let out = OffscreenCompositor::composite(&base, &[badge]).unwrap();
         let red_pixels = (0..80u32)
@@ -1418,6 +2198,7 @@ mod tests {
                 corner_radius: 4.0,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let out_in = OffscreenCompositor::composite(&black, &[inside_rect]).unwrap();
         // Outside (18, 40) stays black because stroke is strictly Inside!
@@ -1442,6 +2223,7 @@ mod tests {
                 corner_radius: 0.0,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let out_out = OffscreenCompositor::composite(&black, &[outside_rect]).unwrap();
         assert_eq!(out_out.pixel_at(17, 40), Some(Rgba8::rgb(0, 255, 0)));
@@ -1462,6 +2244,7 @@ mod tests {
                 corner_radius: 6.0,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let out_sp = OffscreenCompositor::composite(&white, &[spotlight]).unwrap();
         assert_eq!(out_sp.pixel_at(40, 40), Some(Rgba8::rgb(255, 255, 255)));
@@ -1486,6 +2269,7 @@ mod tests {
                 head_size: 16.0,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let out_arr = OffscreenCompositor::composite(&black, &[tapered]).unwrap();
         assert!(out_arr.pixel_at(60, 40).is_some_and(|c| c.r > 200));
@@ -1508,6 +2292,7 @@ mod tests {
                 bold: true,
             },
             z_index: 0,
+            rotation_rad: 0.0,
         };
         let out_txt = OffscreenCompositor::composite(&black, &[text_bg]).unwrap();
         let red_bg_pixels = (0..80u32)
@@ -1521,6 +2306,181 @@ mod tests {
         assert!(
             red_bg_pixels > 100,
             "expected filled red pill behind text, got {red_bg_pixels}"
+        );
+    }
+
+    #[test]
+    fn incremental_redaction_canvas_matches_full_composite_and_renders_outlines_and_text_fx() {
+        // 1. Incremental redaction append across 10 strokes + active draft matches composite bit-for-bit
+        let mut rgba = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let v = if (x / 2 + y / 2).is_multiple_of(2) {
+                    240u8
+                } else {
+                    20u8
+                };
+                rgba.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let base = BgraFrame::from_rgba(64, 64, &rgba);
+        let mut cache = RedactionFilterCache::default();
+        let mut inc = IncrementalRedactionCanvas::default();
+        let mut committed = Vec::new();
+        for i in 0..8u32 {
+            committed.push(AnnotationItem::new(
+                AnnotationStyle::default(),
+                AnnotationGeometry::Mosaic {
+                    strokes: vec![
+                        Vec2::new(6.0 + i as f32 * 6.0, 10.0),
+                        Vec2::new(6.0 + i as f32 * 6.0, 30.0),
+                    ],
+                    brush_radius: 5.0,
+                    block_size: 4,
+                },
+            ));
+            assert!(inc.sync_committed(&base, &committed, &mut cache));
+        }
+        // Re-syncing with identical committed list is a zero-work no-op
+        assert!(!inc.sync_committed(&base, &committed, &mut cache));
+
+        let draft = AnnotationItem::new(
+            AnnotationStyle::default(),
+            AnnotationGeometry::GaussianBlur {
+                strokes: vec![Vec2::new(10.0, 20.0), Vec2::new(50.0, 20.0)],
+                brush_radius: 6.0,
+                sigma: 3.0,
+            },
+        );
+        let (draft_rect, draft_frame) = inc
+            .render_draft_region(&base, &draft, &mut cache)
+            .expect("draft region");
+        let mut all = committed.clone();
+        all.push(draft);
+        let full = OffscreenCompositor::composite(&base, &all).unwrap();
+        for dy in 0..draft_frame.height {
+            for dx in 0..draft_frame.width {
+                assert_eq!(
+                    draft_frame.pixel_at(dx, dy),
+                    full.pixel_at(draft_rect.x as u32 + dx, draft_rect.y as u32 + dy),
+                    "incremental draft diverged at ({dx},{dy})"
+                );
+            }
+        }
+
+        // 2. Universal outer contour border renders white rim around red arrow on black canvas
+        let black = BgraFrame::from_rgba(120, 80, &[0, 0, 0, 255].repeat(120 * 80));
+        let outlined_arrow = AnnotationItem::new(
+            AnnotationStyle {
+                color: Rgba8::rgb(239, 68, 68),
+                outline_color: Rgba8::rgb(255, 255, 255),
+                outline_width: 3.0,
+                stroke_width: 4.0,
+                arrow_style: ArrowStyle::Tapered,
+                ..Default::default()
+            },
+            AnnotationGeometry::Arrow {
+                start: Vec2::new(16.0, 40.0),
+                end: Vec2::new(100.0, 40.0),
+                head_size: 18.0,
+            },
+        );
+        let out_a = OffscreenCompositor::composite(&black, &[outlined_arrow]).unwrap();
+        let white_outline_px = (0..80u32)
+            .flat_map(|y| (0..120u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                out_a
+                    .pixel_at(x, y)
+                    .is_some_and(|c| c.r > 220 && c.g > 220 && c.b > 220)
+            })
+            .count();
+        assert!(
+            white_outline_px > 40,
+            "expected visible white outer border around arrow, got {white_outline_px}"
+        );
+
+        // 3. All 4 artistic TextEffects + rotation produce valid non-empty preview bitmaps
+        for fx in [
+            TextEffect::Outline,
+            TextEffect::Shadow,
+            TextEffect::Glow,
+            TextEffect::Emboss3d,
+        ] {
+            let mut item = AnnotationItem::new(
+                AnnotationStyle {
+                    color: Rgba8::rgb(255, 255, 255),
+                    outline_color: Rgba8::rgb(59, 130, 246),
+                    outline_width: 3.0,
+                    font_size: 24.0,
+                    text_bold: true,
+                    text_effect: fx,
+                    ..Default::default()
+                },
+                AnnotationGeometry::Text {
+                    origin: Vec2::new(20.0, 20.0),
+                    content: "Effect".into(),
+                    max_width: None,
+                    bold: true,
+                },
+            );
+            item.rotation_rad = 15.0_f32.to_radians();
+            let (rect, bmp) =
+                OffscreenCompositor::render_text_preview_bitmap(&item, 1.0).expect("text bitmap");
+            assert!(rect.width > 40.0 && rect.height > 20.0);
+            let visible = (0..bmp.height)
+                .flat_map(|y| (0..bmp.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| bmp.pixel_at(x, y).is_some_and(|c| c.a > 20))
+                .count();
+            assert!(
+                visible > 80,
+                "expected visible pixels for {fx:?}, got {visible}"
+            );
+        }
+    }
+
+    #[test]
+    fn thirty_mosaic_strokes_on_full_hd_stay_fast_per_draft_frame() {
+        let base = BgraFrame::from_rgba(1920, 1080, &[30, 30, 34, 255].repeat(1920 * 1080));
+        let mut cache = RedactionFilterCache::default();
+        let mut inc = IncrementalRedactionCanvas::default();
+        let mut committed = Vec::new();
+
+        for i in 0..30u32 {
+            let y = 30.0 + (i as f32) * 32.0;
+            committed.push(AnnotationItem::new(
+                AnnotationStyle::default(),
+                AnnotationGeometry::Mosaic {
+                    strokes: vec![Vec2::new(40.0, y), Vec2::new(400.0, y)],
+                    brush_radius: 13.0,
+                    block_size: 6,
+                },
+            ));
+            inc.sync_committed(&base, &committed, &mut cache);
+        }
+
+        // Measure 30 consecutive live pointer-move frames on stroke #31 after 30 committed strokes on 1080p!
+        let start = std::time::Instant::now();
+        let mut pts = vec![Vec2::new(100.0, 500.0)];
+        for step in 1..=30u32 {
+            pts.push(Vec2::new(100.0 + step as f32 * 8.0, 500.0));
+            let draft = AnnotationItem::new(
+                AnnotationStyle::default(),
+                AnnotationGeometry::Mosaic {
+                    strokes: pts.clone(),
+                    brush_radius: 13.0,
+                    block_size: 6,
+                },
+            );
+            assert!(!inc.sync_committed(&base, &committed, &mut cache));
+            let (rect, _) = inc
+                .render_draft_region(&base, &draft, &mut cache)
+                .expect("draft");
+            assert!(rect.width < 400 && rect.height < 60);
+        }
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            elapsed_ms < 250.0,
+            "30 live draft frames after 30 committed strokes on 1080p took {elapsed_ms:.2}ms"
         );
     }
 }
