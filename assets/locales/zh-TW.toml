@@ -78,7 +78,7 @@ mosaic_rect = "矩形區域"
 step_next = "下一個序號"
 scrubber_hint = "拖曳滑動 · 滾輪微調 · 點擊輸入數字"
 opacity = "不透明度"
-text_placeholder = "輸入文字... (Enter 確認 / Shift+Enter 換行 / Esc 取消)"
+text_placeholder = "Enter 確認 · Shift+Enter 換行 · Esc 取消"
 
 [magnifier]
 hint = "C 複製色碼 · Shift 切換格式"

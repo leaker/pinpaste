@@ -456,16 +456,103 @@ async fn capture_all(
         &out_dir.join("10b_snip_arrow_stylebar_dark.png"),
     )?;
 
-    // 2d. Text style bar (Triple color target + Font Size + Bold/Italic + TextBg + 5 Text Art Effects + Outline)
+    // 2d. Text style bar (with subtle bottom-row shortcut hint) + LIVE WYSIWYG default TextDraft
+    // (White glyphs + #EF4444 red 3px outline, NO outer box border, crisp dual-contrast caret)
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(SelectToolText), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            // Reset to fresh default Text style so visual audit verifies the out-of-the-box look
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+            s.begin_drag(LogicalPoint::new(410.0, 520.0));
+            if let Some(ref mut td) = s.text_draft {
+                td.content = "默认红描边 1111".into();
+            }
+            cx.notify();
+        });
     });
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(310.0, 620.0, 790.0, 135.0),
+        LogicalRect::new(310.0, 500.0, 790.0, 260.0),
         &out_dir.join("10c_snip_text_stylebar_dark.png"),
     )?;
+
+    // 2d-2. Live WYSIWYG effect switching while typing (Glow + 3D + Plain None with ZERO border box)
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            // Commit default outlined text, then add live Glow draft + committed 3D & Plain None
+            s.commit_text_draft();
+            let mut glow_st = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+            glow_st.text_effect = TextEffect::Glow;
+            glow_st.outline_width = 0.0;
+            glow_st.font_size = 24.0;
+            s.current_style = glow_st;
+            s.begin_drag(LogicalPoint::new(410.0, 558.0));
+            if let Some(ref mut td) = s.text_draft {
+                td.content = "实时切换外发光 Glow".into();
+            }
+            let mut emboss_st = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+            emboss_st.text_effect = TextEffect::Emboss3d;
+            emboss_st.font_size = 24.0;
+            s.annotations.push_item(AnnotationItem::new(
+                emboss_st,
+                AnnotationGeometry::Text {
+                    origin: Vec2::new(420.0, 280.0),
+                    content: "3D 立体红边".into(),
+                    max_width: None,
+                    bold: true,
+                },
+            ));
+            let mut plain_st = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+            plain_st.text_effect = TextEffect::None;
+            plain_st.outline_width = 0.0;
+            plain_st.font_size = 22.0;
+            s.annotations.push_item(AnnotationItem::new(
+                plain_st,
+                AnnotationGeometry::Text {
+                    origin: Vec2::new(420.0, 322.0),
+                    content: "无边框纯文字 Plain".into(),
+                    max_width: None,
+                    bold: true,
+                },
+            ));
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(380.0, 505.0, 540.0, 112.0),
+        &out_dir.join("10i_snip_live_text_draft_effects.png"),
+    )?;
+
+    // 2d-3. Empty TextDraft shows ONLY compact vertical caret beam (no long placeholder box, no border!)
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.cancel_text_draft();
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+            s.begin_drag(LogicalPoint::new(320.0, 555.0));
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(295.0, 535.0, 160.0, 60.0),
+        &out_dir.join("10j_snip_empty_text_caret.png"),
+    )?;
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.cancel_text_draft();
+            cx.notify();
+        });
+    });
 
     // 2e. Selection alignment check: CJK bordered text pill + Rotated Rect + Arrow endpoint handles
     cx.update(|cx| {

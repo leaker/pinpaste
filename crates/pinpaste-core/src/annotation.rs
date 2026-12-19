@@ -373,14 +373,14 @@ impl AnnotationStyle {
                 ..Self::default()
             },
             AnnotationTool::Text => Self {
-                color: Rgba8::rgb(248, 250, 252),
+                color: Rgba8::rgb(255, 255, 255),
                 fill_color: Rgba8::rgb(239, 68, 68),
-                outline_color: Rgba8::rgb(24, 24, 27),
-                outline_width: 0.0,
+                outline_color: Rgba8::rgb(239, 68, 68),
+                outline_width: 3.0,
                 font_size: 18.0,
                 text_bold: true,
-                text_bg: TextBackground::Filled,
-                text_effect: TextEffect::None,
+                text_bg: TextBackground::None,
+                text_effect: TextEffect::Outline,
                 ..Self::default()
             },
             AnnotationTool::Mosaic => Self {
@@ -991,6 +991,46 @@ pub fn point_in_rounded_rect(
     dx * dx + dy * dy <= r * r
 }
 
+/// Ensure an artistic text effect color (`Outline`, `Glow`, `Emboss3d`) remains clearly visible
+/// against both the glyph color and dark/light surfaces without overriding an already-good choice.
+pub fn contrasting_text_effect_color(fg: Rgba8, effect: TextEffect, current: Rgba8) -> Rgba8 {
+    let luma = |c: Rgba8| 0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32;
+    let dist = |a: Rgba8, b: Rgba8| {
+        (a.r as i32 - b.r as i32).abs()
+            + (a.g as i32 - b.g as i32).abs()
+            + (a.b as i32 - b.b as i32).abs()
+    };
+    match effect {
+        TextEffect::Outline | TextEffect::Emboss3d => {
+            if dist(fg, current) < 110 {
+                if luma(fg) > 155.0 {
+                    Rgba8::rgb(239, 68, 68)
+                } else {
+                    Rgba8::rgb(255, 255, 255)
+                }
+            } else {
+                current
+            }
+        }
+        TextEffect::Glow => {
+            let cur_luma = luma(current);
+            let cur_chroma =
+                current.r.max(current.g).max(current.b) - current.r.min(current.g).min(current.b);
+            if cur_luma < 85.0 && cur_chroma < 60 {
+                let fg_chroma = fg.r.max(fg.g).max(fg.b) - fg.r.min(fg.g).min(fg.b);
+                if fg_chroma >= 80 {
+                    fg
+                } else {
+                    Rgba8::rgb(56, 189, 248)
+                }
+            } else {
+                current
+            }
+        }
+        TextEffect::None | TextEffect::Shadow => current,
+    }
+}
+
 /// Estimate rendered single-line text width accounting for full-width CJK vs ASCII glyphs.
 pub fn estimate_text_line_width(line: &str, font_size: f32, bold: bool) -> f32 {
     let raw: f32 = line
@@ -1000,7 +1040,7 @@ pub fn estimate_text_line_width(line: &str, font_size: f32, bold: bool) -> f32 {
                 1.04
             } else if matches!(
                 ch,
-                'i' | 'l' | 'I' | '1' | '|' | '!' | '.' | ',' | ':' | ';' | '\'' | '"' | ' '
+                'i' | 'l' | 'I' | '|' | '!' | '.' | ',' | ':' | ';' | '\'' | '"' | ' '
             ) {
                 0.36
             } else if ch.is_ascii_uppercase() || matches!(ch, 'm' | 'w' | 'M' | 'W' | '@' | '%') {

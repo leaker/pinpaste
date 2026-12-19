@@ -6,7 +6,7 @@ use gpui::{
 };
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationTool, ArrowStyle, MosaicEffect, MosaicShape, ShapeFillMode,
-    StrokeAlign, StrokeDash, TextBackground, TextEffect,
+    StrokeAlign, StrokeDash, TextBackground, TextEffect, contrasting_text_effect_color,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo};
@@ -824,11 +824,16 @@ pub fn render_snip_toolbar(
                                     ColorTarget::Fill => st.fill_color = color,
                                     ColorTarget::Outline => {
                                         st.outline_color = color;
-                                        // Picking an outline color while outline is off enables a crisp 2px border.
+                                        // Picking an outline color while outline is off enables a crisp outer border.
                                         if st.outline_width < 0.5
                                             && st.text_effect == TextEffect::None
                                         {
-                                            st.outline_width = 2.0;
+                                            st.outline_width = if tool == AnnotationTool::Text {
+                                                st.text_effect = TextEffect::Outline;
+                                                3.0
+                                            } else {
+                                                2.0
+                                            };
                                         }
                                     }
                                 });
@@ -1362,6 +1367,7 @@ pub fn render_snip_toolbar(
                                 Box::new(|this, cx| {
                                     this.update_style_and_persist(cx, |st| {
                                         st.text_effect = TextEffect::None;
+                                        st.outline_width = 0.0;
                                     });
                                 }),
                             ))
@@ -1372,12 +1378,16 @@ pub fn render_snip_toolbar(
                                 tb.text_fx_outline.clone(),
                                 cx,
                                 Box::new(|this, cx| {
-                                    this.set_color_target(ColorTarget::Outline, cx);
                                     this.update_style_and_persist(cx, |st| {
                                         st.text_effect = TextEffect::Outline;
                                         if st.outline_width < 1.0 {
                                             st.outline_width = 3.0;
                                         }
+                                        st.outline_color = contrasting_text_effect_color(
+                                            st.color,
+                                            TextEffect::Outline,
+                                            st.outline_color,
+                                        );
                                     });
                                 }),
                             ))
@@ -1389,6 +1399,12 @@ pub fn render_snip_toolbar(
                                 cx,
                                 Box::new(|this, cx| {
                                     this.update_style_and_persist(cx, |st| {
+                                        if matches!(
+                                            st.text_effect,
+                                            TextEffect::Outline | TextEffect::Emboss3d
+                                        ) {
+                                            st.outline_width = 0.0;
+                                        }
                                         st.text_effect = TextEffect::Shadow;
                                     });
                                 }),
@@ -1400,9 +1416,19 @@ pub fn render_snip_toolbar(
                                 tb.text_fx_glow.clone(),
                                 cx,
                                 Box::new(|this, cx| {
-                                    this.set_color_target(ColorTarget::Outline, cx);
                                     this.update_style_and_persist(cx, |st| {
+                                        if matches!(
+                                            st.text_effect,
+                                            TextEffect::Outline | TextEffect::Emboss3d
+                                        ) {
+                                            st.outline_width = 0.0;
+                                        }
                                         st.text_effect = TextEffect::Glow;
+                                        st.outline_color = contrasting_text_effect_color(
+                                            st.color,
+                                            TextEffect::Glow,
+                                            st.outline_color,
+                                        );
                                     });
                                 }),
                             ))
@@ -1413,12 +1439,16 @@ pub fn render_snip_toolbar(
                                 tb.text_fx_3d.clone(),
                                 cx,
                                 Box::new(|this, cx| {
-                                    this.set_color_target(ColorTarget::Outline, cx);
                                     this.update_style_and_persist(cx, |st| {
                                         st.text_effect = TextEffect::Emboss3d;
                                         if st.outline_width < 1.0 {
                                             st.outline_width = 2.0;
                                         }
+                                        st.outline_color = contrasting_text_effect_color(
+                                            st.color,
+                                            TextEffect::Emboss3d,
+                                            st.outline_color,
+                                        );
                                     });
                                 }),
                             )),
@@ -1664,6 +1694,22 @@ pub fn render_snip_toolbar(
                 tb.outline_width.clone(),
                 cx,
             ));
+        }
+
+        // Subtle inline shortcut hint inside the Text toolbar (keeps the canvas edit anchor compact).
+        if tool == AnnotationTool::Text
+            && (active_tool == Some(AnnotationTool::Text)
+                || session_entity.read(cx).is_editing_text())
+        {
+            style_row = style_row.child(
+                div()
+                    .ml_1()
+                    .px_1()
+                    .text_size(px(10.5))
+                    .text_color(palette.text_muted)
+                    .whitespace_nowrap()
+                    .child(tb.text_placeholder.clone()),
+            );
         }
 
         // 7. Selected-Item Transform Controls (Rotation Angle Scrubber + Delete) in Select mode

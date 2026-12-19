@@ -304,9 +304,62 @@ impl LiveRedactionPreview {
 #[derive(Default)]
 pub struct LiveTextEffectsCache {
     entries: HashMap<AnnotationId, (u64, LogicalRect, Arc<RenderImage>)>,
+    draft_entry: Option<(u64, LogicalRect, Arc<RenderImage>)>,
 }
 
 impl LiveTextEffectsCache {
+    /// Drop any cached live draft GPU texture when no rich `TextDraft` is active.
+    pub fn clear_draft(&mut self, window: &mut Window) {
+        if let Some((_, _, old)) = self.draft_entry.take() {
+            let _ = window.drop_image(old);
+        }
+    }
+
+    /// Render an actively typed `TextDraft` with full WYSIWYG artistic effects, outer border,
+    /// rotation, and exact shaped text caret (cached across frames until text or style changes).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_draft(
+        &mut self,
+        offset_x: f32,
+        offset_y: f32,
+        backing_scale: f32,
+        draft_item: &AnnotationItem,
+        marked_chars: usize,
+        window: &mut Window,
+    ) -> Option<AnyElement> {
+        let mut h = DefaultHasher::new();
+        hash_rich_text_item(draft_item, 1.0, backing_scale).hash(&mut h);
+        marked_chars.hash(&mut h);
+        let sig = h.finish();
+
+        let needs_rebuild = self
+            .draft_entry
+            .as_ref()
+            .is_none_or(|(cached_sig, _, _)| *cached_sig != sig);
+        if needs_rebuild
+            && let Some((rect, frame)) = OffscreenCompositor::render_text_draft_bitmap(
+                draft_item,
+                backing_scale,
+                marked_chars,
+            )
+            && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&frame)
+            && let Some((_, _, old)) = self.draft_entry.replace((sig, rect, new_img))
+        {
+            let _ = window.drop_image(old);
+        }
+
+        self.draft_entry.as_ref().map(|(_, rect, image)| {
+            img(Arc::clone(image))
+                .object_fit(ObjectFit::Fill)
+                .absolute()
+                .left(px(offset_x + rect.x))
+                .top(px(offset_y + rect.y))
+                .w(px(rect.width))
+                .h(px(rect.height))
+                .into_any_element()
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn render_items(
         &mut self,
@@ -522,13 +575,13 @@ pub fn render_annotation_layers(
     selected_id: Option<AnnotationId>,
     text_draft: Option<&TextDraft>,
     draft_style: AnnotationStyle,
-    text_placeholder: &str,
     is_rotating: bool,
     text_fx_cache: &mut LiveTextEffectsCache,
     window: &mut Window,
 ) -> Vec<AnyElement> {
     let offset_x = selection.x - monitor.logical_bounds.x;
     let offset_y = selection.y - monitor.logical_bounds.y;
+    let backing_scale = monitor.scale_factor.max(1.0);
     let editing_text_id = text_draft
         .and_then(|td| td.editing_item.as_ref())
         .map(|it| it.id);
@@ -539,7 +592,7 @@ pub fn render_annotation_layers(
         selection.width,
         selection.height,
         1.0,
-        monitor.scale_factor.max(1.0),
+        backing_scale,
         items,
         draft,
         selected_id,
@@ -549,78 +602,145 @@ pub fn render_annotation_layers(
         window,
     );
 
-    // Inline active text editing box with multi-line, bold, italic, background pill, and live IME composition.
+    // WYSIWYG inline text editing: renders identically to committed text & exported PNG
+    // (zero opaque gray box or unwanted outer border when TextBackground::None).
     if let Some(td) = text_draft {
-        let color = rgba8_to_hsla(draft_style.color, draft_style.opacity);
+        let mut style = draft_style;
+        style.text_bold = td.bold || draft_style.text_bold;
+        style.text_italic = td.italic || draft_style.text_italic;
+        let rotation_rad = td.editing_item.as_ref().map_or(0.0, |it| it.rotation_rad);
         let marked = td.marked_text.as_deref().unwrap_or("");
         let is_empty = td.content.is_empty() && marked.is_empty();
-        let bg_fill = match draft_style.text_bg {
-            TextBackground::Filled => rgba8_to_hsla(draft_style.fill_color, draft_style.opacity),
-            TextBackground::Bordered => {
-                rgba8_to_hsla(draft_style.fill_color, draft_style.opacity * 0.88)
-            }
-            TextBackground::None => rgba(0x18181BE6).into(),
-        };
-        let border_col = match draft_style.text_bg {
-            TextBackground::Bordered => color,
-            _ => rgba(0xE4E4E7CC).into(),
-        };
-        let mut box_el = div()
-            .absolute()
-            .left(px(offset_x + td.origin.x))
-            .top(px(offset_y + td.origin.y))
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(border_col)
-            .bg(bg_fill)
-            .flex()
-            .flex_col()
-            .text_size(px(draft_style.font_size.max(12.0)));
-        if td.bold {
-            box_el = box_el.font_weight(FontWeight::BOLD);
-        }
-        if td.italic {
-            box_el = box_el.italic();
-        }
 
-        if is_empty {
-            box_el = box_el
-                .whitespace_nowrap()
-                .text_color(rgba(0xE4E4E7B0))
-                .child(text_placeholder.to_string());
+        let full_text = if marked.is_empty() {
+            td.content.clone()
         } else {
-            let lines: Vec<&str> = td.content.split('\n').collect();
-            let last_idx = lines.len().saturating_sub(1);
-            for (idx, line) in lines.into_iter().enumerate() {
-                if idx < last_idx {
-                    box_el = box_el.child(
+            format!("{}{}", td.content, marked)
+        };
+        let synthetic_draft = AnnotationItem {
+            id: AnnotationId(u64::MAX),
+            style,
+            geometry: AnnotationGeometry::Text {
+                origin: td.origin,
+                content: full_text,
+                max_width: None,
+                bold: style.text_bold,
+            },
+            z_index: u32::MAX,
+            rotation_rad,
+        };
+
+        if !is_empty && synthetic_draft.needs_rich_text_bitmap() {
+            if let Some(rich_el) = text_fx_cache.render_draft(
+                offset_x,
+                offset_y,
+                backing_scale,
+                &synthetic_draft,
+                marked.chars().count(),
+                window,
+            ) {
+                elements.push(rich_el);
+            }
+        } else {
+            text_fx_cache.clear_draft(window);
+            let color = rgba8_to_hsla(style.color, style.opacity);
+            let fs = style.font_size.max(10.0);
+            let line_h = fs * 1.35;
+            let pad_x = (fs * 0.45).max(7.0);
+            let pad_y = (fs * 0.22).max(4.0);
+            let rad = (fs * 0.32).clamp(4.0, 12.0);
+
+            let caret_el = || {
+                div()
+                    .w(px(4.0))
+                    .h(px((fs * 1.12).max(14.0)))
+                    .ml(px(1.0))
+                    .rounded(px(1.0))
+                    .bg(rgba(0x0C0C0EB8))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
                         div()
-                            .whitespace_nowrap()
-                            .text_color(color)
-                            .child(if line.is_empty() { " " } else { line }.to_string()),
-                    );
-                } else {
-                    let mut last_row = div().flex().items_baseline().whitespace_nowrap();
-                    if !line.is_empty() {
-                        last_row = last_row.child(div().text_color(color).child(line.to_string()));
-                    }
-                    if !marked.is_empty() {
-                        last_row = last_row.child(
+                            .w(px(2.0))
+                            .h(px((fs * 1.04).max(12.0)))
+                            .bg(rgb(0xFFFFFF)),
+                    )
+            };
+
+            let mut box_el = div()
+                .absolute()
+                .left(px(offset_x + td.origin.x))
+                .top(px(offset_y + td.origin.y))
+                .flex()
+                .flex_col()
+                .text_size(px(fs))
+                .line_height(px(line_h));
+            if style.text_bold {
+                box_el = box_el.font_weight(FontWeight::BOLD);
+            }
+            if style.text_italic {
+                box_el = box_el.italic();
+            }
+
+            match style.text_bg {
+                TextBackground::Filled => {
+                    box_el = box_el
+                        .px(px(pad_x))
+                        .py(px(pad_y))
+                        .rounded(px(rad))
+                        .bg(rgba8_to_hsla(style.fill_color, style.opacity));
+                }
+                TextBackground::Bordered => {
+                    box_el = box_el
+                        .px(px(pad_x))
+                        .py(px(pad_y))
+                        .rounded(px(rad))
+                        .border_2()
+                        .border_color(color)
+                        .bg(rgba8_to_hsla(style.fill_color, style.opacity * 0.88));
+                }
+                TextBackground::None => {}
+            }
+
+            if is_empty {
+                // Keep the empty edit anchor compact (just the crisp caret beam, no long placeholder box).
+                box_el = box_el.child(div().h(px(line_h)).flex().items_center().child(caret_el()));
+            } else {
+                let lines: Vec<&str> = td.content.split('\n').collect();
+                let last_idx = lines.len().saturating_sub(1);
+                for (idx, line) in lines.into_iter().enumerate() {
+                    if idx < last_idx {
+                        box_el = box_el.child(
                             div()
-                                .text_color(rgb(0xE4E4E7))
-                                .border_b_1()
-                                .border_color(rgb(0xF4F4F5))
-                                .child(marked.to_string()),
+                                .whitespace_nowrap()
+                                .text_color(color)
+                                .child(if line.is_empty() { " " } else { line }.to_string()),
                         );
+                    } else {
+                        let mut last_row = div().flex().items_center().whitespace_nowrap();
+                        if !line.is_empty() {
+                            last_row =
+                                last_row.child(div().text_color(color).child(line.to_string()));
+                        }
+                        if !marked.is_empty() {
+                            last_row = last_row.child(
+                                div()
+                                    .text_color(color)
+                                    .border_b_1()
+                                    .border_color(rgb(0xF4F4F5))
+                                    .child(marked.to_string()),
+                            );
+                        }
+                        last_row = last_row.child(caret_el());
+                        box_el = box_el.child(last_row);
                     }
-                    last_row = last_row.child(div().text_color(rgb(0xF4F4F5)).child("|"));
-                    box_el = box_el.child(last_row);
                 }
             }
+            elements.push(box_el.into_any_element());
         }
-        elements.push(box_el.into_any_element());
+    } else {
+        text_fx_cache.clear_draft(window);
     }
 
     elements

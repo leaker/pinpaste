@@ -8,7 +8,10 @@ use gpui::{
     MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, ScrollEvent,
     Styled, StyledImage, UTF16Selection, Window, canvas, div, img, point, px, rgb, rgba, size,
 };
-use pinpaste_core::annotation::{AnnotationStyle, AnnotationTool, MosaicEffect, ShapeFillMode};
+use pinpaste_core::annotation::{
+    AnnotationStyle, AnnotationTool, MosaicEffect, ShapeFillMode, TextEffect,
+    contrasting_text_effect_color,
+};
 use pinpaste_core::geometry::{LogicalPoint, MonitorInfo};
 use pinpaste_core::snip::{BgraFrame, ResizeHandle, SnipDragMode, SnipPhase, SnipSession};
 
@@ -118,9 +121,31 @@ impl SnipOverlayView {
                 SnipScrubberId::CornerRadius => s.update_active_style(|st| {
                     st.corner_radius = val.clamp(0.0, 48.0);
                 }),
-                SnipScrubberId::OutlineWidth => s.update_active_style(|st| {
-                    st.outline_width = val.clamp(0.0, 16.0);
-                }),
+                SnipScrubberId::OutlineWidth => {
+                    let is_text_ctx = s.active_tool == Some(AnnotationTool::Text)
+                        || s.text_draft.is_some()
+                        || (s.active_tool == Some(AnnotationTool::Select)
+                            && s.annotations
+                                .selected_id
+                                .and_then(|sid| s.annotations.items.iter().find(|i| i.id == sid))
+                                .is_some_and(|i| i.tool_kind() == AnnotationTool::Text));
+                    s.update_active_style(|st| {
+                        let w = val.clamp(0.0, 16.0);
+                        st.outline_width = w;
+                        if is_text_ctx {
+                            if w < 0.5 && st.text_effect == TextEffect::Outline {
+                                st.text_effect = TextEffect::None;
+                            } else if w >= 0.5 && st.text_effect == TextEffect::None {
+                                st.text_effect = TextEffect::Outline;
+                                st.outline_color = contrasting_text_effect_color(
+                                    st.color,
+                                    TextEffect::Outline,
+                                    st.outline_color,
+                                );
+                            }
+                        }
+                    });
+                }
                 SnipScrubberId::RotationDeg => {
                     s.set_selected_rotation_deg(val);
                 }
@@ -561,7 +586,7 @@ impl Focusable for SnipOverlayView {
 
 impl EntityInputHandler for SnipOverlayView {
     fn accepts_text_input(&self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.session.read(cx).is_editing_text()
+        self.session.read(cx).is_editing_text() && !self.scrubber.is_typing()
     }
 
     fn text_for_range(
@@ -633,6 +658,9 @@ impl EntityInputHandler for SnipOverlayView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.scrubber.is_typing() {
+            return;
+        }
         let text = text.to_string();
         self.session.update(cx, |s, cx| {
             if let Some(ref mut td) = s.text_draft {
@@ -651,6 +679,9 @@ impl EntityInputHandler for SnipOverlayView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.scrubber.is_typing() {
+            return;
+        }
         let marked = if new_text.is_empty() {
             None
         } else {
@@ -718,7 +749,6 @@ impl Render for SnipOverlayView {
             mask_opacity,
             border_color_rgb,
             mag_hint,
-            text_placeholder,
             theme_mode,
         ) = {
             let session = self.session.read(cx);
@@ -744,7 +774,6 @@ impl Render for SnipOverlayView {
                 cfg.mask_opacity,
                 bc_hex,
                 cfg_store.strings.magnifier.hint.clone(),
-                cfg_store.strings.toolbar.text_placeholder.clone(),
                 cfg_store.config.general.theme,
             )
         };
@@ -973,7 +1002,6 @@ impl Render for SnipOverlayView {
                 selected_id,
                 text_draft.as_ref(),
                 current_style,
-                &text_placeholder,
                 is_rotating,
                 &mut self.text_fx_cache,
                 window,

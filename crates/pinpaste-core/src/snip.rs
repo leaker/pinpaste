@@ -284,10 +284,15 @@ impl SnipSession {
         }
     }
 
-    /// Mutate the active tool's style, persist it into `tool_styles`, sync any active text draft,
-    /// and restyle the selected item if `AnnotationTool::Select` is active.
+    /// Mutate the active tool's style, persist it into `tool_styles`, sync any active text draft
+    /// across the whole paragraph, and restyle the selected item when `AnnotationTool::Select` is active.
     pub fn update_active_style(&mut self, f: impl FnOnce(&mut AnnotationStyle)) {
         f(&mut self.current_style);
+        if let Some(ref mut td) = self.text_draft {
+            self.text_bold = self.current_style.text_bold;
+            td.bold = self.current_style.text_bold;
+            td.italic = self.current_style.text_italic;
+        }
         if let Some(tool) = self.active_tool {
             if tool.has_persistent_style() {
                 self.tool_styles
@@ -295,12 +300,8 @@ impl SnipSession {
             }
             if tool == AnnotationTool::Text {
                 self.text_bold = self.current_style.text_bold;
-                if let Some(ref mut td) = self.text_draft {
-                    td.bold = self.current_style.text_bold;
-                    td.italic = self.current_style.text_italic;
-                }
             }
-            if tool == AnnotationTool::Select {
+            if tool == AnnotationTool::Select && self.text_draft.is_none() {
                 let updated = self.current_style;
                 self.restyle_selected_annotation(|st| *st = updated);
             }
@@ -593,7 +594,7 @@ impl SnipSession {
                                 origin: local,
                                 content: String::new(),
                                 marked_text: None,
-                                bold: self.current_style.text_bold || self.text_bold,
+                                bold: self.current_style.text_bold,
                                 italic: self.current_style.text_italic,
                                 editing_item: None,
                             });
@@ -1387,22 +1388,66 @@ mod tests {
             AnnotationGeometry::Arrow { end, .. } if (end.y - 60.0).abs() < 1.0
         ));
 
-        // Add text annotation and double-click to edit its content in place
+        // Verify default Text style is crisp white + #EF4444 red 3px outline with no background box
         session.set_active_tool(Some(AnnotationTool::Text));
+        assert_eq!(session.current_style.color, Rgba8::rgb(255, 255, 255));
+        assert_eq!(session.current_style.outline_color, Rgba8::rgb(239, 68, 68));
+        assert_eq!(session.current_style.outline_width, 3.0);
+        assert_eq!(
+            session.current_style.text_effect,
+            crate::annotation::TextEffect::Outline
+        );
+        assert_eq!(
+            session.current_style.text_bg,
+            crate::annotation::TextBackground::None
+        );
+
+        // Add text annotation, adjust style while typing (whole paragraph), then re-edit in Select mode
         session.begin_drag(LogicalPoint::new(50.0, 220.0));
         if let Some(ref mut td) = session.text_draft {
             td.content = "Before".into();
         }
+        session.update_active_style(|st| {
+            st.text_effect = crate::annotation::TextEffect::Glow;
+            st.text_italic = true;
+        });
+        assert!(session.text_draft.as_ref().unwrap().italic);
         session.commit_text_draft();
+        assert_eq!(
+            session.annotations.items[1].style.text_effect,
+            crate::annotation::TextEffect::Glow
+        );
+        assert!(session.annotations.items[1].style.text_italic);
+
         session.set_active_tool(Some(AnnotationTool::Select));
         assert!(session.begin_edit_text_at(LogicalPoint::new(70.0, 232.0)));
         if let Some(ref mut td) = session.text_draft {
             td.content = "After Edited".into();
         }
+        // Restyling while re-editing in Select mode syncs the active draft and commits in one undo step
+        session.update_active_style(|st| {
+            st.text_bold = false;
+            st.text_effect = crate::annotation::TextEffect::Emboss3d;
+        });
+        assert!(!session.text_draft.as_ref().unwrap().bold);
         session.commit_text_draft();
         assert!(matches!(
             &session.annotations.items[1].geometry,
-            AnnotationGeometry::Text { content, .. } if content == "After Edited"
+            AnnotationGeometry::Text { content, bold: false, .. } if content == "After Edited"
         ));
+        assert_eq!(
+            session.annotations.items[1].style.text_effect,
+            crate::annotation::TextEffect::Emboss3d
+        );
+        // Single Undo reverts BOTH content and style back to pre-edit state cleanly
+        assert!(session.annotations.undo());
+        assert!(matches!(
+            &session.annotations.items[1].geometry,
+            AnnotationGeometry::Text { content, .. } if content == "Before"
+        ));
+        assert_eq!(
+            session.annotations.items[1].style.text_effect,
+            crate::annotation::TextEffect::Glow
+        );
     }
 }

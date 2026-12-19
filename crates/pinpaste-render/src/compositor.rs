@@ -717,101 +717,17 @@ impl OffscreenCompositor {
         item: &AnnotationItem,
         scale: f32,
     ) -> Option<(LogicalRect, BgraFrame)> {
-        let AnnotationGeometry::Text {
-            origin,
-            content,
-            bold,
-            ..
-        } = &item.geometry
-        else {
-            return None;
-        };
-        if content.is_empty() {
-            return None;
-        }
-        let sc = scale.clamp(0.5, 4.0);
-        let mut style = item.style;
-        style.text_bold = style.text_bold || *bold;
-        let (bmin, bmax) = text_annotation_box(*origin, content, &style);
-        let pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+        render_text_bitmap_internal(item, scale, false, 0)
+    }
 
-        // Generous effect pad covers glyph outline, drop shadow, glow halo, and 3D extrusion.
-        let fx_pad = (style.outline_width.max(0.0) * 1.6
-            + match style.text_effect {
-                TextEffect::None => 4.0,
-                TextEffect::Outline => 10.0,
-                TextEffect::Shadow => 14.0,
-                TextEffect::Glow => 18.0,
-                TextEffect::Emboss3d => 14.0,
-            })
-        .ceil();
-
-        let corners = [
-            Vec2::new(bmin.x - fx_pad, bmin.y - fx_pad),
-            Vec2::new(bmax.x + fx_pad, bmin.y - fx_pad),
-            Vec2::new(bmax.x + fx_pad, bmax.y + fx_pad),
-            Vec2::new(bmin.x - fx_pad, bmax.y + fx_pad),
-        ]
-        .map(|p| rotate_vec2(p, pivot, item.rotation_rad));
-
-        let min_x = corners
-            .iter()
-            .map(|c| c.x)
-            .fold(f32::INFINITY, f32::min)
-            .floor();
-        let min_y = corners
-            .iter()
-            .map(|c| c.y)
-            .fold(f32::INFINITY, f32::min)
-            .floor();
-        let max_x = corners
-            .iter()
-            .map(|c| c.x)
-            .fold(f32::NEG_INFINITY, f32::max)
-            .ceil();
-        let max_y = corners
-            .iter()
-            .map(|c| c.y)
-            .fold(f32::NEG_INFINITY, f32::max)
-            .ceil();
-        let log_w = (max_x - min_x).max(4.0);
-        let log_h = (max_y - min_y).max(4.0);
-
-        let phys_w = (log_w * sc).ceil().clamp(2.0, 4096.0) as u32;
-        let phys_h = (log_h * sc).ceil().clamp(2.0, 4096.0) as u32;
-        let mut pixmap = Pixmap::new(phys_w, phys_h)?;
-
-        let shifted_origin = Vec2::new((origin.x - min_x) * sc, (origin.y - min_y) * sc);
-        let shifted_pivot = Vec2::new((pivot.x - min_x) * sc, (pivot.y - min_y) * sc);
-        let alpha = ((style.color.a as f32 / 255.0) * style.opacity).clamp(0.0, 1.0);
-        render_text_svg(
-            &mut pixmap,
-            shifted_origin,
-            shifted_pivot,
-            content,
-            style.font_size.max(10.0) * sc,
-            style.color,
-            style.fill_color,
-            style.outline_color,
-            style.outline_width.max(0.0) * sc,
-            alpha,
-            style.text_bold,
-            style.text_italic,
-            style.text_bg,
-            style.text_effect,
-            item.rotation_rad,
-        );
-
-        let bgra = pixmap_to_straight_bgra(&pixmap);
-        Some((
-            LogicalRect::new(min_x, min_y, log_w, log_h),
-            BgraFrame {
-                width: phys_w,
-                height: phys_h,
-                stride: phys_w * 4,
-                pixels: bgra.into(),
-            },
-        ))
+    /// Render an actively typed `TextDraft` (WYSIWYG with live artistic effects, outer stroke
+    /// border, rotation, shaped text caret, and optional IME composition underline).
+    pub fn render_text_draft_bitmap(
+        item: &AnnotationItem,
+        scale: f32,
+        marked_chars: usize,
+    ) -> Option<(LogicalRect, BgraFrame)> {
+        render_text_bitmap_internal(item, scale, true, marked_chars)
     }
 
     pub fn composite(
@@ -1371,6 +1287,7 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 pivot,
                 content,
                 style.font_size.max(10.0),
+                1.0,
                 style.color,
                 style.fill_color,
                 style.outline_color,
@@ -1381,6 +1298,8 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 style.text_bg,
                 style.text_effect,
                 item.rotation_rad,
+                false,
+                0,
             );
         }
         AnnotationGeometry::StepNumber {
@@ -1657,6 +1576,115 @@ fn blend_rect_into_region(
     }
 }
 
+fn render_text_bitmap_internal(
+    item: &AnnotationItem,
+    scale: f32,
+    show_caret: bool,
+    marked_chars: usize,
+) -> Option<(LogicalRect, BgraFrame)> {
+    let AnnotationGeometry::Text {
+        origin,
+        content,
+        bold,
+        ..
+    } = &item.geometry
+    else {
+        return None;
+    };
+    if content.is_empty() {
+        return None;
+    }
+    let sc = scale.clamp(0.5, 4.0);
+    let mut style = item.style;
+    style.text_bold = style.text_bold || *bold;
+    let (bmin, bmax) = text_annotation_box(*origin, content, &style);
+    let pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+
+    // Generous effect pad covers glyph outline, drop shadow, glow halo, 3D extrusion,
+    // plus extra right-side headroom for wide bold/italic glyphs and the live text caret.
+    let fx_pad = (style.outline_width.max(0.0) * 1.6
+        + match style.text_effect {
+            TextEffect::None => 6.0,
+            TextEffect::Outline => 12.0,
+            TextEffect::Shadow => 16.0,
+            TextEffect::Glow => 22.0,
+            TextEffect::Emboss3d => 16.0,
+        })
+    .ceil();
+    let extra_right =
+        (style.font_size.max(10.0) * 0.55).max(14.0) + if show_caret { 12.0 } else { 0.0 };
+
+    let corners = [
+        Vec2::new(bmin.x - fx_pad, bmin.y - fx_pad),
+        Vec2::new(bmax.x + fx_pad + extra_right, bmin.y - fx_pad),
+        Vec2::new(bmax.x + fx_pad + extra_right, bmax.y + fx_pad),
+        Vec2::new(bmin.x - fx_pad, bmax.y + fx_pad),
+    ]
+    .map(|p| rotate_vec2(p, pivot, item.rotation_rad));
+
+    let min_x = corners
+        .iter()
+        .map(|c| c.x)
+        .fold(f32::INFINITY, f32::min)
+        .floor();
+    let min_y = corners
+        .iter()
+        .map(|c| c.y)
+        .fold(f32::INFINITY, f32::min)
+        .floor();
+    let max_x = corners
+        .iter()
+        .map(|c| c.x)
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil();
+    let max_y = corners
+        .iter()
+        .map(|c| c.y)
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil();
+    let log_w = (max_x - min_x).max(4.0);
+    let log_h = (max_y - min_y).max(4.0);
+
+    let phys_w = (log_w * sc).ceil().clamp(2.0, 4096.0) as u32;
+    let phys_h = (log_h * sc).ceil().clamp(2.0, 4096.0) as u32;
+    let mut pixmap = Pixmap::new(phys_w, phys_h)?;
+
+    let shifted_origin = Vec2::new((origin.x - min_x) * sc, (origin.y - min_y) * sc);
+    let shifted_pivot = Vec2::new((pivot.x - min_x) * sc, (pivot.y - min_y) * sc);
+    let alpha = ((style.color.a as f32 / 255.0) * style.opacity).clamp(0.0, 1.0);
+    render_text_svg(
+        &mut pixmap,
+        shifted_origin,
+        shifted_pivot,
+        content,
+        style.font_size.max(10.0) * sc,
+        sc,
+        style.color,
+        style.fill_color,
+        style.outline_color,
+        style.outline_width.max(0.0) * sc,
+        alpha,
+        style.text_bold,
+        style.text_italic,
+        style.text_bg,
+        style.text_effect,
+        item.rotation_rad,
+        show_caret,
+        marked_chars,
+    );
+
+    let bgra = pixmap_to_straight_bgra(&pixmap);
+    Some((
+        LogicalRect::new(min_x, min_y, log_w, log_h),
+        BgraFrame {
+            width: phys_w,
+            height: phys_h,
+            stride: phys_w * 4,
+            pixels: bgra.into(),
+        },
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_text_svg(
     pixmap: &mut Pixmap,
@@ -1664,6 +1692,7 @@ fn render_text_svg(
     pivot: Vec2,
     content: &str,
     font_size: f32,
+    ui_scale: f32,
     color: Rgba8,
     bg_color: Rgba8,
     outline_color: Rgba8,
@@ -1674,23 +1703,26 @@ fn render_text_svg(
     text_bg: TextBackground,
     text_effect: TextEffect,
     rotation_rad: f32,
+    show_caret: bool,
+    marked_chars: usize,
 ) {
+    let sc = ui_scale.clamp(0.5, 4.0);
     let line_height = font_size * 1.35;
     let weight = if bold { "700" } else { "500" };
     let font_style = if italic { "italic" } else { "normal" };
     let font_family = "PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Helvetica Neue, Arial, sans-serif";
     let pad_x = if text_bg != TextBackground::None {
-        (font_size * 0.45).max(7.0)
+        (font_size * 0.45).max(7.0 * sc)
     } else {
         0.0
     };
     let pad_y = if text_bg != TextBackground::None {
-        (font_size * 0.22).max(4.0)
+        (font_size * 0.22).max(4.0 * sc)
     } else {
         0.0
     };
     let border = if text_bg == TextBackground::Bordered {
-        2.0
+        2.0 * sc
     } else {
         0.0
     };
@@ -1698,6 +1730,8 @@ fn render_text_svg(
     let mut defs = String::new();
     let mut body = String::new();
     let lines: Vec<&str> = content.split('\n').collect();
+    let last_line_idx = lines.len().saturating_sub(1);
+    let last_line_str = lines.last().copied().unwrap_or("");
 
     if text_bg != TextBackground::None && !lines.is_empty() {
         let max_line_w = lines
@@ -1706,7 +1740,7 @@ fn render_text_svg(
             .fold(font_size * 1.0, f32::max);
         let box_w = max_line_w + (pad_x + border) * 2.0;
         let box_h = lines.len() as f32 * line_height + (pad_y + border) * 2.0;
-        let rx = (font_size * 0.32).clamp(4.0, 12.0);
+        let rx = (font_size * 0.32).clamp(4.0 * sc, 12.0 * sc);
         match text_bg {
             TextBackground::Filled => {
                 body.push_str(&format!(
@@ -1715,12 +1749,13 @@ fn render_text_svg(
                 ));
             }
             TextBackground::Bordered => {
+                let half_b = border * 0.5;
                 body.push_str(&format!(
-                    r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="{:.1}" ry="{:.1}" fill="rgb({},{},{})" fill-opacity="{:.3}" stroke="rgb({},{},{})" stroke-opacity="{:.3}" stroke-width="2" />"#,
-                    origin.x + 1.0,
-                    origin.y + 1.0,
-                    (box_w - 2.0).max(1.0),
-                    (box_h - 2.0).max(1.0),
+                    r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="{:.1}" ry="{:.1}" fill="rgb({},{},{})" fill-opacity="{:.3}" stroke="rgb({},{},{})" stroke-opacity="{:.3}" stroke-width="{:.1}" />"#,
+                    origin.x + half_b,
+                    origin.y + half_b,
+                    (box_w - border).max(1.0),
+                    (box_h - border).max(1.0),
                     rx,
                     rx,
                     bg_color.r,
@@ -1731,27 +1766,41 @@ fn render_text_svg(
                     color.g,
                     color.b,
                     opacity,
+                    border,
                 ));
             }
             TextBackground::None => {}
         }
     }
 
-    let glow_std = (font_size * 0.16).clamp(2.0, 6.0);
-    let shadow_std = (font_size * 0.10).clamp(1.2, 4.0);
+    let glow_outer_std = (font_size * 0.22).clamp(2.8, 10.0);
+    let glow_inner_std = (font_size * 0.08).clamp(1.2, 4.0);
+    let shadow_std = (font_size * 0.11).clamp(1.5, 5.0);
     if text_effect == TextEffect::Shadow {
         defs.push_str(&format!(
-            r#"<filter id="pp_shadow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="{shadow_std:.2}" /></filter>"#
+            r#"<filter id="pp_shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{shadow_std:.2}" /></filter>"#
         ));
     } else if text_effect == TextEffect::Glow {
         defs.push_str(&format!(
-            r#"<filter id="pp_glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{glow_std:.2}" /></filter>"#
+            r#"<filter id="pp_glow_outer" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="{glow_outer_std:.2}" /></filter><filter id="pp_glow_inner" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="{glow_inner_std:.2}" /></filter>"#
         ));
     }
 
     let glyph_stroke_w = match text_effect {
-        TextEffect::Outline => outline_width.max((font_size * 0.14).clamp(2.2, 5.0)) * 2.0,
-        TextEffect::Emboss3d => outline_width.max((font_size * 0.12).clamp(2.0, 4.5)) * 2.0,
+        TextEffect::Outline => {
+            if outline_width > 0.5 {
+                outline_width * 2.0
+            } else {
+                0.0
+            }
+        }
+        TextEffect::Emboss3d => {
+            if outline_width > 0.5 {
+                outline_width * 2.0
+            } else {
+                (font_size * 0.10).clamp(1.6 * sc, 4.0 * sc) * 2.0
+            }
+        }
         _ => {
             if outline_width > 0.5 {
                 outline_width * 2.0
@@ -1761,7 +1810,7 @@ fn render_text_svg(
         }
     };
 
-    for (idx, line) in lines.into_iter().enumerate() {
+    for (idx, line) in lines.iter().copied().enumerate() {
         let escaped = xml_escape(line);
         let x = origin.x + pad_x + border;
         let y = origin.y + pad_y + border + font_size + idx as f32 * line_height;
@@ -1769,20 +1818,22 @@ fn render_text_svg(
         // 1. Background artistic effect pass (Shadow / Glow / 3D Extrusion)
         match text_effect {
             TextEffect::Shadow => {
-                let dx = (font_size * 0.08).clamp(1.5, 4.0);
-                let dy = (font_size * 0.11).clamp(2.0, 5.0);
+                let dx = (font_size * 0.10).clamp(2.0 * sc, 6.0 * sc);
+                let dy = (font_size * 0.13).clamp(2.5 * sc, 7.0 * sc);
                 body.push_str(&format!(
                     r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(0,0,0)" fill-opacity="{:.3}" filter="url(#pp_shadow)">{escaped}</text>"#,
                     x + dx,
                     y + dy,
                     font_size,
-                    (opacity * 0.72).clamp(0.0, 1.0),
+                    (opacity * 0.85).clamp(0.0, 1.0),
                 ));
             }
             TextEffect::Glow => {
-                let halo_w = (font_size * 0.22).clamp(3.0, 8.0) + outline_width;
+                let outer_w = (font_size * 0.24).clamp(3.2 * sc, 10.0 * sc) + outline_width;
+                let inner_w = (font_size * 0.12).clamp(1.8 * sc, 5.0 * sc) + outline_width * 0.5;
+                // Wide luminous outer aura + tight bright inner bloom so Glow pops on dark & light screens.
                 body.push_str(&format!(
-                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}" filter="url(#pp_glow)">{escaped}</text>"#,
+                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}" filter="url(#pp_glow_outer)">{escaped}</text>"#,
                     x,
                     y,
                     font_size,
@@ -1792,16 +1843,53 @@ fn render_text_svg(
                     outline_color.r,
                     outline_color.g,
                     outline_color.b,
-                    halo_w,
+                    outer_w,
                     (opacity * 0.90).clamp(0.0, 1.0),
+                    (opacity * 0.95).clamp(0.0, 1.0),
+                ));
+                body.push_str(&format!(
+                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}" filter="url(#pp_glow_inner)">{escaped}</text>"#,
+                    x,
+                    y,
+                    font_size,
+                    outline_color.r,
+                    outline_color.g,
+                    outline_color.b,
+                    outline_color.r,
+                    outline_color.g,
+                    outline_color.b,
+                    inner_w,
+                    (opacity * 0.95).clamp(0.0, 1.0),
                     (opacity * 0.95).clamp(0.0, 1.0),
                 ));
             }
             TextEffect::Emboss3d => {
-                let depth = (font_size * 0.14).clamp(2.0, 6.0).round() as i32;
-                let dr = (outline_color.r as f32 * 0.35).round() as u8;
-                let dg = (outline_color.g as f32 * 0.35).round() as u8;
-                let db = (outline_color.b as f32 * 0.35).round() as u8;
+                let depth = (font_size * 0.16).clamp(3.0 * sc, 9.0 * sc).round() as i32;
+                let out_luma = 0.299 * outline_color.r as f32
+                    + 0.587 * outline_color.g as f32
+                    + 0.114 * outline_color.b as f32;
+                let (dr, dg, db) = if out_luma > 130.0 {
+                    // Bright outline -> crisp cool-shaded 3D block visible on black and white surfaces.
+                    (
+                        (outline_color.r as f32 * 0.68).round() as u8,
+                        (outline_color.g as f32 * 0.68).round() as u8,
+                        (outline_color.b as f32 * 0.68).round() as u8,
+                    )
+                } else if out_luma > 45.0 {
+                    // Saturated color outline (e.g. #EF4444 red) -> deep rich crimson 3D block.
+                    (
+                        (outline_color.r as f32 * 0.62).round() as u8,
+                        (outline_color.g as f32 * 0.62).round() as u8,
+                        (outline_color.b as f32 * 0.62).round() as u8,
+                    )
+                } else {
+                    // Dark charcoal outline -> lifted slate block so extrusion stays readable on black screens.
+                    (
+                        outline_color.r.max(46),
+                        outline_color.g.max(46),
+                        outline_color.b.max(54),
+                    )
+                };
                 for step in (1..=depth).rev() {
                     let s = step as f32;
                     body.push_str(&format!(
@@ -1809,9 +1897,9 @@ fn render_text_svg(
                         x + s,
                         y + s,
                         font_size,
-                        glyph_stroke_w * 0.85,
-                        (opacity * 0.85).clamp(0.0, 1.0),
-                        (opacity * 0.85).clamp(0.0, 1.0),
+                        glyph_stroke_w * 0.90,
+                        (opacity * 0.92).clamp(0.0, 1.0),
+                        (opacity * 0.92).clamp(0.0, 1.0),
                     ));
                 }
             }
@@ -1833,9 +1921,14 @@ fn render_text_svg(
             ));
         }
 
-        // 3. Crisp foreground glyph fill
+        // 3. Crisp foreground glyph fill (tag last line so live draft caret aligns to shaped right edge)
+        let id_attr = if show_caret && idx == last_line_idx {
+            r#" id="pp_last_line""#
+        } else {
+            ""
+        };
         body.push_str(&format!(
-            r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" fill-opacity="{:.3}">{escaped}</text>"#,
+            r#"<text{id_attr} x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" fill-opacity="{:.3}">{escaped}</text>"#,
             x, y, font_size, color.r, color.g, color.b, opacity,
         ));
     }
@@ -1870,6 +1963,69 @@ fn render_text_svg(
     if let Ok(tree) = usvg::Tree::from_str(&svg, &options) {
         let mut pixmap_mut = pixmap.as_mut();
         resvg::render(&tree, Transform::identity(), &mut pixmap_mut);
+
+        // Draw crisp dual-contrast live text caret (and IME underline if composing) at the exact
+        // shaped right edge of the last line, rotating cleanly with `rotation_rad`.
+        if show_caret {
+            let line_x = origin.x + pad_x + border;
+            let trailing_spaces = last_line_str
+                .chars()
+                .rev()
+                .take_while(|c| c.is_whitespace())
+                .count();
+            let caret_x = if last_line_str.trim().is_empty() {
+                line_x + trailing_spaces as f32 * font_size * 0.34
+            } else if let Some(node) = tree.node_by_id("pp_last_line") {
+                node.bounding_box().right() + trailing_spaces as f32 * font_size * 0.34 + (2.0 * sc)
+            } else {
+                line_x + estimate_text_line_width(last_line_str, font_size, bold) + (2.0 * sc)
+            };
+            let caret_top =
+                origin.y + pad_y + border + last_line_idx as f32 * line_height + font_size * 0.12;
+            let caret_h = (font_size * 1.12).max(12.0 * sc);
+            let xform = if rotation_rad.abs() > 1e-5 {
+                Transform::from_rotate_at(rotation_rad.to_degrees(), pivot.x, pivot.y)
+            } else {
+                Transform::identity()
+            };
+
+            // Optional IME composition underline right beneath trailing marked characters.
+            if marked_chars > 0 {
+                let marked_tail: String = last_line_str
+                    .chars()
+                    .rev()
+                    .take(marked_chars)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                let u_w = estimate_text_line_width(&marked_tail, font_size, bold)
+                    .min((caret_x - line_x).max(0.0));
+                let u_x = (caret_x - u_w - 2.0 * sc).max(line_x);
+                let u_y = caret_top + caret_h - 1.5 * sc;
+                if let Some(u_rect) = Rect::from_xywh(u_x, u_y, u_w.max(2.0 * sc), 1.5 * sc) {
+                    let mut p = Paint::default();
+                    p.set_color(Color::from_rgba8(244, 244, 245, 235));
+                    pixmap_mut.fill_rect(u_rect, &p, xform, None);
+                }
+            }
+
+            // Dual-contrast caret bar: outer dark halo + inner bright white vertical beam.
+            let halo_w = (4.0 * sc).max(3.0);
+            let beam_w = (2.0 * sc).max(1.5);
+            if let Some(halo_rect) =
+                Rect::from_xywh(caret_x - sc, caret_top - sc, halo_w, caret_h + 2.0 * sc)
+            {
+                let mut halo_paint = Paint::default();
+                halo_paint.set_color(Color::from_rgba8(12, 12, 14, 185));
+                pixmap_mut.fill_rect(halo_rect, &halo_paint, xform, None);
+            }
+            if let Some(beam_rect) = Rect::from_xywh(caret_x, caret_top, beam_w, caret_h) {
+                let mut beam_paint = Paint::default();
+                beam_paint.set_color(Color::from_rgba8(255, 255, 255, 250));
+                pixmap_mut.fill_rect(beam_rect, &beam_paint, xform, None);
+            }
+        }
     }
 }
 
@@ -2436,6 +2592,61 @@ mod tests {
                 "expected visible pixels for {fx:?}, got {visible}"
             );
         }
+
+        // 4. Live WYSIWYG TextDraft bitmap renders distinct Outline / Glow / 3D / Plain + caret
+        let default_text_style =
+            AnnotationStyle::default_for_tool(pinpaste_core::annotation::AnnotationTool::Text);
+        let draft_outline = AnnotationItem::new(
+            default_text_style,
+            AnnotationGeometry::Text {
+                origin: Vec2::new(10.0, 10.0),
+                content: "1111".into(),
+                max_width: None,
+                bold: true,
+            },
+        );
+        let (_, bmp_outline) =
+            OffscreenCompositor::render_text_draft_bitmap(&draft_outline, 2.0, 0)
+                .expect("outline draft bitmap");
+        let red_outline_px = (0..bmp_outline.height)
+            .flat_map(|y| (0..bmp_outline.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                bmp_outline
+                    .pixel_at(x, y)
+                    .is_some_and(|c| c.a > 120 && c.r > 200 && c.g < 100 && c.b < 100)
+            })
+            .count();
+        assert!(
+            red_outline_px > 120,
+            "expected visible #EF4444 red outline pixels on live draft, got {red_outline_px}"
+        );
+
+        let mut plain_style = default_text_style;
+        plain_style.text_effect = TextEffect::None;
+        plain_style.outline_width = 0.0;
+        let draft_plain = AnnotationItem::new(
+            plain_style,
+            AnnotationGeometry::Text {
+                origin: Vec2::new(10.0, 10.0),
+                content: "1111".into(),
+                max_width: None,
+                bold: true,
+            },
+        );
+        let (_, bmp_plain) = OffscreenCompositor::render_text_draft_bitmap(&draft_plain, 2.0, 0)
+            .expect("plain draft bitmap");
+        let red_plain_px = (0..bmp_plain.height)
+            .flat_map(|y| (0..bmp_plain.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                bmp_plain
+                    .pixel_at(x, y)
+                    .is_some_and(|c| c.a > 120 && c.r > 200 && c.g < 100 && c.b < 100)
+            })
+            .count();
+        assert_eq!(
+            red_plain_px, 0,
+            "plain text draft must not retain outline pixels after clearing outline"
+        );
     }
 
     #[test]

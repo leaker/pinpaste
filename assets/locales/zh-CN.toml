@@ -78,7 +78,7 @@ mosaic_rect = "矩形区域"
 step_next = "下一个序号"
 scrubber_hint = "拖拽滑动 · 滚轮调节 · 点击输入数字"
 opacity = "不透明度"
-text_placeholder = "输入文字... (Enter 确认 / Shift+Enter 换行 / Esc 取消)"
+text_placeholder = "Enter 确认 · Shift+Enter 换行 · Esc 取消"
 
 [magnifier]
 hint = "C 复制色值 · Shift 切格式"

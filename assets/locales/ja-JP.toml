@@ -78,7 +78,7 @@ mosaic_rect = "矩形エリア"
 step_next = "次の番号"
 scrubber_hint = "ドラッグ・スクロール・クリックで数値入力"
 opacity = "不透明度"
-text_placeholder = "テキストを入力... (Enter 確定 / Shift+Enter 改行 / Esc キャンセル)"
+text_placeholder = "Enter 確定 · Shift+Enter 改行 · Esc キャンセル"
 
 [magnifier]
 hint = "C 色コピー · Shift 形式切替"

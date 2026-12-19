@@ -78,7 +78,7 @@ mosaic_rect = "Rectangle Region"
 step_next = "Next Step Number"
 scrubber_hint = "Drag to scrub · Scroll · Click to type"
 opacity = "Opacity"
-text_placeholder = "Type text... (Enter commit / Shift+Enter newline / Esc cancel)"
+text_placeholder = "Enter commit · Shift+Enter newline · Esc cancel"
 
 [magnifier]
 hint = "C Copy · Shift Format"
