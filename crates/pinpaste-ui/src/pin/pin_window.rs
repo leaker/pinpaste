@@ -208,6 +208,9 @@ impl PinWindowView {
         self.pin.update(cx, |p, cx| {
             p.annotations.draft = None;
             p.annotations.selected_id = None;
+            if entering {
+                p.color_picker_active = false;
+            }
             cx.notify();
         });
 
@@ -826,6 +829,13 @@ impl PinWindowView {
     }
 
     fn hide_self(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pin.read(cx).color_picker_active {
+            self.pin.update(cx, |p, cx| {
+                p.color_picker_active = false;
+                cx.notify();
+            });
+            return;
+        }
         if self.annotating {
             self.toggle_annotate_mode(window, cx);
             return;
@@ -918,6 +928,32 @@ impl PinWindowView {
     }
 
     fn nudge_pin(&mut self, dx: f32, dy: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.annotating {
+            let vp_w = f32::from(window.viewport_size().width).max(1.0);
+            let (base_w, _) = Self::effective_base_size(self.pin.read(cx));
+            let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
+            let bdx = dx / display_scale;
+            let bdy = dy / display_scale;
+            let nudged = self.pin.update(cx, |p, cx| {
+                let Some(id) = p.annotations.selected_id else {
+                    return false;
+                };
+                let Some(before) = p.annotations.items.iter().find(|i| i.id == id).cloned() else {
+                    return false;
+                };
+                let mut after = before.clone();
+                after.translate(bdx, bdy);
+                p.annotations.commit_modify(id, before, after);
+                cx.notify();
+                true
+            });
+            if nudged {
+                if let Some(mgr) = self.manager.upgrade() {
+                    PinManager::schedule_backup(mgr, cx);
+                }
+                return;
+            }
+        }
         let handle = window.window_handle();
         let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
         let pin_entity = self.pin.clone();
@@ -1777,7 +1813,14 @@ fn is_non_trivial_pin_annotation(item: &AnnotationItem) -> bool {
         AnnotationGeometry::Arrow { start, end, .. } => {
             (end.x - start.x).hypot(end.y - start.y) >= 4.0
         }
-        AnnotationGeometry::Polyline { points } => points.len() >= 2,
+        AnnotationGeometry::Polyline { points } => {
+            points.len() >= 2
+                && points
+                    .windows(2)
+                    .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+                    .sum::<f32>()
+                    >= 3.0
+        }
         AnnotationGeometry::Freehand { points, .. } => points.len() >= 2,
         AnnotationGeometry::Mosaic { strokes, .. }
         | AnnotationGeometry::GaussianBlur { strokes, .. } => !strokes.is_empty(),
@@ -2048,9 +2091,13 @@ impl Render for PinWindowView {
                     cx.notify();
                 });
             }))
-            .on_action(cx.listener(|this, _: &TogglePinColorPicker, _, cx| {
+            .on_action(cx.listener(|this, _: &TogglePinColorPicker, window, cx| {
+                let turning_on = !this.pin.read(cx).color_picker_active;
+                if turning_on && this.annotating {
+                    this.toggle_annotate_mode(window, cx);
+                }
                 this.pin.update(cx, |p, cx| {
-                    p.color_picker_active = !p.color_picker_active;
+                    p.color_picker_active = turning_on;
                     cx.notify();
                 });
             }))
@@ -2086,21 +2133,27 @@ impl Render for PinWindowView {
             }))
             .on_action(cx.listener(|this, _: &RotatePinCw, window, cx| {
                 this.pin.update(cx, |p, cx| {
+                    let (old_w, old_h) = Self::effective_base_size(p);
                     p.transform.rotate_cw_90();
+                    p.annotations.rotate_90_cw_all(old_w, old_h);
                     cx.notify();
                 });
                 this.apply_rotation_swap(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RotatePinCcw, window, cx| {
                 this.pin.update(cx, |p, cx| {
+                    let (old_w, old_h) = Self::effective_base_size(p);
                     p.transform.rotate_ccw_90();
+                    p.annotations.rotate_90_ccw_all(old_w, old_h);
                     cx.notify();
                 });
                 this.apply_rotation_swap(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FlipPinHorizontal, _, cx| {
                 this.pin.update(cx, |p, cx| {
+                    let (cur_w, _) = Self::effective_base_size(p);
                     p.transform.toggle_flip_x();
+                    p.annotations.flip_horizontal_all(cur_w);
                     cx.notify();
                 });
                 this.rebuild_transformed_image(cx);
@@ -2110,7 +2163,9 @@ impl Render for PinWindowView {
             }))
             .on_action(cx.listener(|this, _: &FlipPinVertical, _, cx| {
                 this.pin.update(cx, |p, cx| {
+                    let (_, cur_h) = Self::effective_base_size(p);
                     p.transform.toggle_flip_y();
+                    p.annotations.flip_vertical_all(cur_h);
                     cx.notify();
                 });
                 this.rebuild_transformed_image(cx);

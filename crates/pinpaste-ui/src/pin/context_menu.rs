@@ -24,6 +24,7 @@ pub struct PinContextMenuView {
     manager: WeakEntity<PinManager>,
     focus_handle: FocusHandle,
     was_activated: bool,
+    is_annotating: bool,
 }
 
 impl PinContextMenuView {
@@ -31,6 +32,7 @@ impl PinContextMenuView {
         pin_id: PinId,
         pin: Entity<PinItem>,
         manager: WeakEntity<PinManager>,
+        is_annotating: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -58,6 +60,7 @@ impl PinContextMenuView {
             manager,
             focus_handle,
             was_activated: window.is_window_active(),
+            is_annotating,
         }
     }
 
@@ -172,9 +175,14 @@ impl Render for PinContextMenuView {
             );
 
         if is_image {
+            let annotate_label = if self.is_annotating {
+                pm.annotate_done.clone()
+            } else {
+                pm.annotate.clone()
+            };
             menu = menu
                 .child(
-                    menu_item(pm.annotate.clone(), "Space".into(), false).on_mouse_down(
+                    menu_item(annotate_label, "Space".into(), self.is_annotating).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.run_pin_action(Box::new(TogglePinAnnotate), cx)

@@ -5,6 +5,7 @@ actions!(
     [
         CancelSnip,
         CommitCopy,
+        CopySnipImmediate,
         CommitSave,
         CommitSaveAs,
         CommitPin,
@@ -79,7 +80,7 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
     #[cfg(target_os = "macos")]
     let primary_bindings = [
         KeyBinding::new("cmd-a", SelectFullscreen, Some(CTX_SNIP_OVERLAY)),
-        KeyBinding::new("cmd-c", CommitCopy, Some(CTX_SNIP_OVERLAY)),
+        KeyBinding::new("cmd-c", CopySnipImmediate, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("cmd-s", CommitSave, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("cmd-shift-s", CommitSaveAs, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("cmd-t", CommitPin, Some(CTX_SNIP_OVERLAY)),
@@ -96,7 +97,7 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
     #[cfg(not(target_os = "macos"))]
     let primary_bindings = [
         KeyBinding::new("ctrl-a", SelectFullscreen, Some(CTX_SNIP_OVERLAY)),
-        KeyBinding::new("ctrl-c", CommitCopy, Some(CTX_SNIP_OVERLAY)),
+        KeyBinding::new("ctrl-c", CopySnipImmediate, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("ctrl-s", CommitSave, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("ctrl-shift-s", CommitSaveAs, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("ctrl-t", CommitPin, Some(CTX_SNIP_OVERLAY)),

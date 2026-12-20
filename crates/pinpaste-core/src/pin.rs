@@ -121,12 +121,22 @@ impl PinTransform {
         self.rotation_deg = (self.rotation_deg - 90).rem_euclid(360);
     }
 
+    /// Flip horizontally in current screen coordinates (accounts for 90°/270° rotation).
     pub fn toggle_flip_x(&mut self) {
-        self.flip_x = !self.flip_x;
+        if self.rotation_deg.rem_euclid(180) == 90 {
+            self.flip_y = !self.flip_y;
+        } else {
+            self.flip_x = !self.flip_x;
+        }
     }
 
+    /// Flip vertically in current screen coordinates (accounts for 90°/270° rotation).
     pub fn toggle_flip_y(&mut self) {
-        self.flip_y = !self.flip_y;
+        if self.rotation_deg.rem_euclid(180) == 90 {
+            self.flip_x = !self.flip_x;
+        } else {
+            self.flip_y = !self.flip_y;
+        }
     }
 }
 
@@ -293,5 +303,23 @@ mod tests {
         // After 2x zoom, local point (50, 50) sits at origin + (100, 100) == cursor (150, 250).
         assert!((transform.origin.x - 50.0).abs() < 1e-4);
         assert!((transform.origin.y - 150.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn screen_space_flips_respect_90_degree_rotations() {
+        let mut t = PinTransform::default();
+        // At 0°, screen horizontal flip toggles source flip_x
+        t.toggle_flip_x();
+        assert!(t.flip_x && !t.flip_y);
+        t.toggle_flip_x();
+        assert!(!t.flip_x && !t.flip_y);
+
+        // At 90° CW, screen horizontal axis comes from source Y, so screen-horizontal flip toggles flip_y!
+        t.rotate_cw_90();
+        assert_eq!(t.rotation_deg, 90);
+        t.toggle_flip_x();
+        assert!(!t.flip_x && t.flip_y);
+        t.toggle_flip_y();
+        assert!(t.flip_x && t.flip_y);
     }
 }

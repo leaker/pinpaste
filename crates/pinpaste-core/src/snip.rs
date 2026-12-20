@@ -862,14 +862,18 @@ impl SnipSession {
         }
     }
 
-    /// Mutate the active tool's style, persist it into `tool_styles`, sync any active text draft
-    /// across the whole paragraph, and live-restyle the currently selected or just-authored item!
+    /// Mutate the active tool's style, persist it into `tool_styles`, sync any active text or
+    /// multi-vertex polyline draft live, and restyle the currently selected or just-authored item!
     pub fn update_active_style(&mut self, f: impl FnOnce(&mut AnnotationStyle)) {
         f(&mut self.current_style);
         if let Some(ref mut td) = self.text_draft {
             self.text_bold = self.current_style.text_bold;
             td.bold = self.current_style.text_bold;
             td.italic = self.current_style.text_italic;
+        }
+        if let Some(ref mut draft) = self.annotations.draft {
+            let next = self.current_style;
+            draft.apply_style_sync(next);
         }
         if let Some(tool) = self.active_tool {
             if tool.has_persistent_style() {
@@ -914,10 +918,20 @@ impl SnipSession {
         }
         self.polyline_building = false;
         if let Some(mut draft) = self.annotations.draft.take() {
-            if let AnnotationGeometry::Polyline { ref mut points } = draft.geometry
-                && points.len() >= 3
-            {
-                points.pop();
+            if let AnnotationGeometry::Polyline { ref mut points } = draft.geometry {
+                if points.len() >= 3 {
+                    points.pop();
+                }
+                let mut deduped: Vec<Vec2> = Vec::with_capacity(points.len());
+                for p in points.drain(..) {
+                    if deduped
+                        .last()
+                        .is_none_or(|prev| (prev.x - p.x).hypot(prev.y - p.y) >= 1.5)
+                    {
+                        deduped.push(p);
+                    }
+                }
+                *points = deduped;
             }
             if is_non_trivial_annotation(&draft) {
                 let id = self.annotations.push_item(draft);
@@ -1286,10 +1300,16 @@ impl SnipSession {
                                 && let AnnotationGeometry::Polyline { ref mut points } =
                                     draft.geometry
                             {
+                                let distinct = points.len() < 2
+                                    || (points[points.len() - 2].x - local.x)
+                                        .hypot(points[points.len() - 2].y - local.y)
+                                        >= 2.0;
                                 if let Some(last) = points.last_mut() {
                                     *last = local;
                                 }
-                                points.push(local);
+                                if distinct {
+                                    points.push(local);
+                                }
                             }
                             return;
                         }
@@ -1558,6 +1578,7 @@ impl SnipSession {
 
     pub fn clear_selection(&mut self) {
         self.text_draft = None;
+        self.polyline_building = false;
         self.active_tool = None;
         self.selection = None;
         self.drag_anchor = None;
@@ -1569,10 +1590,19 @@ impl SnipSession {
         self.phase = SnipPhase::HoverDetect;
     }
 
-    /// Select a full rectangle directly (e.g., Cmd/Ctrl+A to capture an entire monitor).
+    /// Select a full rectangle directly (e.g., Cmd/Ctrl+A to capture an entire monitor),
+    /// keeping any already-drawn annotations pinned 1:1 to their desktop coordinates.
     pub fn select_rect(&mut self, rect: LogicalRect) {
         self.commit_text_draft();
+        self.commit_polyline_draft();
+        self.drag_anchor = None;
+        self.drag_mode = None;
+        self.move_initial_selection = None;
+        let prev = self.selection;
         self.selection = Some(rect);
+        if let Some(prev_sel) = prev {
+            self.shift_annotations_for_selection_delta(prev_sel.x - rect.x, prev_sel.y - rect.y);
+        }
         self.phase = SnipPhase::Editing;
     }
 
@@ -1930,7 +1960,12 @@ fn is_non_trivial_annotation(item: &AnnotationItem) -> bool {
         }
         AnnotationGeometry::Ellipse { radii, .. } => radii.x >= 2.0 || radii.y >= 2.0,
         AnnotationGeometry::Polyline { points } => {
-            points.len() >= 2 && (points[0].x - points[1].x).hypot(points[0].y - points[1].y) >= 2.0
+            points.len() >= 2
+                && points
+                    .windows(2)
+                    .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+                    .sum::<f32>()
+                    >= 3.0
         }
         AnnotationGeometry::Arrow { start, end, .. } => {
             (end.x - start.x).hypot(end.y - start.y) >= 3.0
@@ -2625,5 +2660,77 @@ mod tests {
         td.backspace();
         assert!(td.content.is_empty());
         assert_eq!(td.cursor, 0);
+    }
+
+    #[test]
+    fn polyline_live_restyle_double_tap_resilience_and_fullscreen_pinning() {
+        let mut s = SnipSession::new(1, Vec::new(), Vec::new());
+        s.selection = Some(LogicalRect::new(200.0, 150.0, 400.0, 300.0));
+        s.phase = SnipPhase::Editing;
+        s.set_active_tool(Some(AnnotationTool::Polyline));
+
+        // Click 1 at (250, 200) -> local (50, 50)
+        s.begin_drag(LogicalPoint::new(250.0, 200.0));
+        s.finish_drag();
+        assert!(s.polyline_building);
+
+        // Accidental micro double-tap at (250.5, 200.5) (< 2px) must NOT add a duplicate zero-length vertex!
+        s.update_hover(LogicalPoint::new(250.5, 200.5));
+        s.begin_drag(LogicalPoint::new(250.5, 200.5));
+        s.finish_drag();
+
+        // Click 2 at (360, 240) and Click 3 at (480, 190)
+        s.update_hover(LogicalPoint::new(360.0, 240.0));
+        s.begin_drag(LogicalPoint::new(360.0, 240.0));
+        s.finish_drag();
+        s.update_hover(LogicalPoint::new(480.0, 190.0));
+        s.begin_drag(LogicalPoint::new(480.0, 190.0));
+        s.finish_drag();
+
+        // Live-restyle color + dashed + outer border WHILE `polyline_building == true`!
+        s.update_active_style(|st| {
+            st.color = Rgba8::rgb(59, 130, 246);
+            st.stroke_dash = crate::annotation::StrokeDash::Dashed;
+            st.outline_width = 2.0;
+        });
+        assert_eq!(
+            s.annotations.draft.as_ref().unwrap().style.color,
+            Rgba8::rgb(59, 130, 246)
+        );
+        assert_eq!(
+            s.annotations.draft.as_ref().unwrap().style.stroke_dash,
+            crate::annotation::StrokeDash::Dashed
+        );
+
+        // Commit polyline -> must succeed with 3 clean vertices and the live-updated style
+        s.commit_polyline_draft();
+        assert!(!s.polyline_building);
+        assert_eq!(s.annotations.items.len(), 1);
+        let item = &s.annotations.items[0];
+        assert_eq!(item.style.color, Rgba8::rgb(59, 130, 246));
+        assert_eq!(
+            item.style.stroke_dash,
+            crate::annotation::StrokeDash::Dashed
+        );
+        assert_eq!(item.style.outline_width, 2.0);
+        match &item.geometry {
+            AnnotationGeometry::Polyline { points } => {
+                assert_eq!(points.len(), 3);
+                // First vertex at desktop (250.5, 200.5) -> local (50.5, 50.5)
+                assert!((points[0].x - 50.5).abs() < 1.0 && (points[0].y - 50.5).abs() < 1.0);
+            }
+            _ => panic!("expected Polyline"),
+        }
+
+        // Expanding to fullscreen (0, 0, 1920, 1080) via `select_rect` (Cmd/Ctrl+A) must keep
+        // existing annotations pinned 1:1 to desktop coordinates (50.5 + 200 = 250.5, 50.5 + 150 = 200.5)!
+        s.select_rect(LogicalRect::new(0.0, 0.0, 1920.0, 1080.0));
+        match &s.annotations.items[0].geometry {
+            AnnotationGeometry::Polyline { points } => {
+                assert!((points[0].x - 250.5).abs() < 1.0 && (points[0].y - 200.5).abs() < 1.0);
+                assert!((points[2].x - 480.0).abs() < 1.0 && (points[2].y - 190.0).abs() < 1.0);
+            }
+            _ => panic!("expected Polyline"),
+        }
     }
 }

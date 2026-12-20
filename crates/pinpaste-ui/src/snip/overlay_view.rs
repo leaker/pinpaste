@@ -22,9 +22,9 @@ use pinpaste_core::snip::{
 
 use crate::actions::{
     CTX_SNIP_OVERLAY, CTX_SNIP_TEXT_INPUT, CancelSnip, CommitCopy, CommitOcr, CommitPin,
-    CommitSave, CommitSaveAs, CopyColor, DeleteSelectedAnnotation, HistoryNext, HistoryPrev,
-    NudgeDown, NudgeDownFast, NudgeLeft, NudgeLeftFast, NudgeRight, NudgeRightFast, NudgeUp,
-    NudgeUpFast, RedoAnnotation, SelectFullscreen, SelectToolArrow, SelectToolBlur,
+    CommitSave, CommitSaveAs, CopyColor, CopySnipImmediate, DeleteSelectedAnnotation, HistoryNext,
+    HistoryPrev, NudgeDown, NudgeDownFast, NudgeLeft, NudgeLeftFast, NudgeRight, NudgeRightFast,
+    NudgeUp, NudgeUpFast, RedoAnnotation, SelectFullscreen, SelectToolArrow, SelectToolBlur,
     SelectToolBrush, SelectToolEllipse, SelectToolEraser, SelectToolHighlighter, SelectToolLine,
     SelectToolMosaic, SelectToolRect, SelectToolSelect, SelectToolSpotlight, SelectToolStepNumber,
     SelectToolText, ToggleColorFormat, UndoAnnotation,
@@ -656,7 +656,18 @@ impl SnipOverlayView {
     pub(crate) fn undo_annotation(&mut self, cx: &mut Context<Self>) {
         self.scrubber.cancel_all();
         self.color_picker.close();
+        let mut stopped_text = false;
         self.session.update(cx, |s, cx| {
+            if s.is_editing_text() {
+                s.cancel_text_draft();
+                stopped_text = true;
+                cx.notify();
+                return;
+            }
+            if s.undo_last_polyline_vertex() {
+                cx.notify();
+                return;
+            }
             if s.annotations.undo() {
                 if let Some(lid) = s.last_authored_id
                     && !s.annotations.items.iter().any(|i| i.id == lid)
@@ -671,6 +682,9 @@ impl SnipOverlayView {
                 cx.notify();
             }
         });
+        if stopped_text {
+            self.stop_caret_blink();
+        }
     }
 
     pub(crate) fn redo_annotation(&mut self, cx: &mut Context<Self>) {
@@ -1902,6 +1916,13 @@ impl Render for SnipOverlayView {
                 SnipCoordinator::cancel_snip(coord, cx);
             }))
             .on_action(cx.listener(|this, _: &CommitCopy, _, cx| {
+                if this.session.read(cx).polyline_building {
+                    this.finish_active_polyline(cx);
+                    return;
+                }
+                this.commit_snip_mode(SnipCommitMode::CopyToClipboard, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopySnipImmediate, _, cx| {
                 this.commit_snip_mode(SnipCommitMode::CopyToClipboard, cx);
             }))
             .on_action(cx.listener(|this, _: &CommitSave, _, cx| {
@@ -1920,8 +1941,14 @@ impl Render for SnipOverlayView {
                 this.copy_color_under_cursor(cx);
             }))
             .on_action(cx.listener(|this, _: &SelectFullscreen, _, cx| {
-                let bounds = this.monitor.logical_bounds;
+                let fallback = this.monitor.logical_bounds;
                 this.session.update(cx, |s, cx| {
+                    let bounds = s
+                        .displays
+                        .values()
+                        .find(|d| d.monitor.logical_bounds.contains(s.cursor_pos))
+                        .map(|d| d.monitor.logical_bounds)
+                        .unwrap_or(fallback);
                     s.select_rect(bounds);
                     cx.notify();
                 });

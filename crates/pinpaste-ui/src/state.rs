@@ -295,6 +295,12 @@ impl SnipCoordinator {
         };
         if let Some(session_entity) = entity.read(cx).active_session.clone() {
             session_entity.update(cx, |session, cx| {
+                session.text_draft = None;
+                session.polyline_building = false;
+                session.drag_anchor = None;
+                session.drag_mode = None;
+                session.move_initial_selection = None;
+                session.last_authored_id = None;
                 session.selection = Some(entry.selection);
                 session.phase = SnipPhase::Editing;
                 session.annotations = AnnotationLayer::default();
@@ -918,6 +924,21 @@ impl PinManager {
         let Some(pin_entity) = entity.read(cx).pins.get(&pin_id).cloned() else {
             return;
         };
+        let is_annotating = entity
+            .read(cx)
+            .windows
+            .get(&pin_id)
+            .copied()
+            .and_then(|h| {
+                cx.update_window(h.into(), |view, _, cx| {
+                    view.downcast::<PinWindowView>()
+                        .ok()
+                        .map(|v| v.read(cx).is_annotating())
+                })
+                .ok()
+                .flatten()
+            })
+            .unwrap_or(false);
         let is_image = matches!(
             pin_entity.read(cx).content,
             PinContent::Image { .. } | PinContent::ImageFile { .. }
@@ -950,7 +971,9 @@ impl PinManager {
         let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
         let mgr_weak = entity.downgrade();
         let open_task = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| PinContextMenuView::new(pin_id, pin_entity, mgr_weak, window, cx))
+            cx.new(|cx| {
+                PinContextMenuView::new(pin_id, pin_entity, mgr_weak, is_annotating, window, cx)
+            })
         });
 
         cx.spawn(async move |cx: &mut AsyncApp| {
@@ -1108,8 +1131,8 @@ impl PinManager {
                                 source_scale,
                                 ..
                             } => {
-                                let img_path =
-                                    pins_cache_dir.join(format!("pin_{}.png", item.id.0));
+                                let img_path = pins_cache_dir
+                                    .join(format!("pin_{}_{}.png", item.created_at_ms, item.id.0));
                                 if !img_path.exists()
                                     && let Ok(png) = encode_frame(frame, OutputImageFormat::Png, 92)
                                 {

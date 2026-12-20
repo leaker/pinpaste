@@ -731,6 +731,44 @@ impl AnnotationLayer {
             + 1
     }
 
+    /// Apply an arbitrary in-place transform to all items, active draft, and undo/redo history.
+    pub fn map_all_items(&mut self, mut f: impl FnMut(&mut AnnotationItem)) {
+        for item in &mut self.items {
+            f(item);
+        }
+        if let Some(ref mut draft) = self.draft {
+            f(draft);
+        }
+        for cmd in &mut self.undo_stack {
+            match cmd {
+                AnnotationCommand::Add(item) | AnnotationCommand::Remove { item, .. } => f(item),
+                AnnotationCommand::Modify { before, after, .. } => {
+                    f(before);
+                    f(after);
+                }
+                AnnotationCommand::ClearAll { previous } => {
+                    for item in previous {
+                        f(item);
+                    }
+                }
+            }
+        }
+        for cmd in &mut self.redo_stack {
+            match cmd {
+                AnnotationCommand::Add(item) | AnnotationCommand::Remove { item, .. } => f(item),
+                AnnotationCommand::Modify { before, after, .. } => {
+                    f(before);
+                    f(after);
+                }
+                AnnotationCommand::ClearAll { previous } => {
+                    for item in previous {
+                        f(item);
+                    }
+                }
+            }
+        }
+    }
+
     /// Translate all annotations (including active draft and undo/redo history) by `(dx, dy)`
     /// when the screenshot selection origin moves/resizes, keeping every annotation pinned 1:1
     /// to its underlying frozen screen pixels (Photoshop Crop behavior).
@@ -738,32 +776,27 @@ impl AnnotationLayer {
         if dx.abs() <= 1e-4 && dy.abs() <= 1e-4 {
             return;
         }
-        for item in &mut self.items {
-            item.translate(dx, dy);
-        }
-        if let Some(ref mut draft) = self.draft {
-            draft.translate(dx, dy);
-        }
-        let translate_cmd = |cmd: &mut AnnotationCommand| match cmd {
-            AnnotationCommand::Add(item) | AnnotationCommand::Remove { item, .. } => {
-                item.translate(dx, dy);
-            }
-            AnnotationCommand::Modify { before, after, .. } => {
-                before.translate(dx, dy);
-                after.translate(dx, dy);
-            }
-            AnnotationCommand::ClearAll { previous } => {
-                for item in previous {
-                    item.translate(dx, dy);
-                }
-            }
-        };
-        for cmd in &mut self.undo_stack {
-            translate_cmd(cmd);
-        }
-        for cmd in &mut self.redo_stack {
-            translate_cmd(cmd);
-        }
+        self.map_all_items(|item| item.translate(dx, dy));
+    }
+
+    /// Rotate all annotations 90° clockwise within an `(old_w, old_h)` canvas (`-> (old_h, old_w)`).
+    pub fn rotate_90_cw_all(&mut self, old_w: f32, old_h: f32) {
+        self.map_all_items(|item| item.rotate_90_cw_in_box(old_w, old_h));
+    }
+
+    /// Rotate all annotations 90° counter-clockwise within an `(old_w, old_h)` canvas (`-> (old_h, old_w)`).
+    pub fn rotate_90_ccw_all(&mut self, old_w: f32, old_h: f32) {
+        self.map_all_items(|item| item.rotate_90_ccw_in_box(old_w, old_h));
+    }
+
+    /// Flip all annotations horizontally across `width`.
+    pub fn flip_horizontal_all(&mut self, width: f32) {
+        self.map_all_items(|item| item.flip_horizontal_in_box(width));
+    }
+
+    /// Flip all annotations vertically across `height`.
+    pub fn flip_vertical_all(&mut self, height: f32) {
+        self.map_all_items(|item| item.flip_vertical_in_box(height));
     }
 
     pub fn clear(&mut self) {
@@ -2483,6 +2516,152 @@ impl AnnotationItem {
         let corners = self.oriented_corners(0.0)?;
         bounds_of_points(corners.into_iter(), 0.0)
     }
+
+    /// Rotate this annotation 90° clockwise inside `(old_w, old_h)` (`(x, y) -> (old_h - y, x)`).
+    pub fn rotate_90_cw_in_box(&mut self, old_w: f32, old_h: f32) {
+        let _ = old_w;
+        let map = |p: Vec2| Vec2::new(old_h - p.y, p.x);
+        self.apply_quarter_turn(map);
+    }
+
+    /// Rotate this annotation 90° counter-clockwise inside `(old_w, old_h)` (`(x, y) -> (y, old_w - x)`).
+    pub fn rotate_90_ccw_in_box(&mut self, old_w: f32, _old_h: f32) {
+        let map = |p: Vec2| Vec2::new(p.y, old_w - p.x);
+        self.apply_quarter_turn(map);
+    }
+
+    fn apply_quarter_turn(&mut self, map: impl Fn(Vec2) -> Vec2) {
+        match &mut self.geometry {
+            AnnotationGeometry::Rect { min, max, .. }
+            | AnnotationGeometry::Spotlight { min, max, .. }
+            | AnnotationGeometry::RedactRect { min, max, .. } => {
+                let c = Vec2::new((min.x + max.x) * 0.5, (min.y + max.y) * 0.5);
+                let hw = (max.x - min.x).abs() * 0.5;
+                let hh = (max.y - min.y).abs() * 0.5;
+                let nc = map(c);
+                *min = Vec2::new(nc.x - hh, nc.y - hw);
+                *max = Vec2::new(nc.x + hh, nc.y + hw);
+            }
+            AnnotationGeometry::Ellipse { center, radii } => {
+                *center = map(*center);
+                *radii = Vec2::new(radii.y, radii.x);
+            }
+            AnnotationGeometry::Polyline { points } => {
+                for p in points {
+                    *p = map(*p);
+                }
+            }
+            AnnotationGeometry::Arrow { start, end, .. } => {
+                *start = map(*start);
+                *end = map(*end);
+            }
+            AnnotationGeometry::Freehand { points, .. } => {
+                for p in points {
+                    p.pos = map(p.pos);
+                }
+            }
+            AnnotationGeometry::Text {
+                origin,
+                content,
+                bold,
+                ..
+            } => {
+                let mut st = self.style;
+                st.text_bold = st.text_bold || *bold;
+                let (bmin, bmax) = text_annotation_box(*origin, content, &st);
+                let c = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+                let nc = map(c);
+                origin.x += nc.x - c.x;
+                origin.y += nc.y - c.y;
+            }
+            AnnotationGeometry::StepNumber { center, .. } => {
+                *center = map(*center);
+            }
+            AnnotationGeometry::Mosaic { strokes, .. }
+            | AnnotationGeometry::GaussianBlur { strokes, .. } => {
+                for p in strokes {
+                    *p = map(*p);
+                }
+            }
+            AnnotationGeometry::AnnotationEraser { points, .. } => {
+                for p in points {
+                    *p = map(*p);
+                }
+            }
+        }
+    }
+
+    /// Flip this annotation horizontally across `width` (`(x, y) -> (width - x, y)`).
+    pub fn flip_horizontal_in_box(&mut self, width: f32) {
+        self.apply_mirror(|p| Vec2::new(width - p.x, p.y));
+    }
+
+    /// Flip this annotation vertically across `height` (`(x, y) -> (x, height - y)`).
+    pub fn flip_vertical_in_box(&mut self, height: f32) {
+        self.apply_mirror(|p| Vec2::new(p.x, height - p.y));
+    }
+
+    fn apply_mirror(&mut self, map: impl Fn(Vec2) -> Vec2) {
+        if self.rotation_rad.abs() > 1e-6 {
+            self.rotation_rad =
+                normalize_signed_degrees(-self.rotation_rad.to_degrees()).to_radians();
+        }
+        match &mut self.geometry {
+            AnnotationGeometry::Rect { min, max, .. }
+            | AnnotationGeometry::Spotlight { min, max, .. }
+            | AnnotationGeometry::RedactRect { min, max, .. } => {
+                let p0 = map(*min);
+                let p1 = map(*max);
+                *min = Vec2::new(p0.x.min(p1.x), p0.y.min(p1.y));
+                *max = Vec2::new(p0.x.max(p1.x), p0.y.max(p1.y));
+            }
+            AnnotationGeometry::Ellipse { center, .. } => {
+                *center = map(*center);
+            }
+            AnnotationGeometry::Polyline { points } => {
+                for p in points {
+                    *p = map(*p);
+                }
+            }
+            AnnotationGeometry::Arrow { start, end, .. } => {
+                *start = map(*start);
+                *end = map(*end);
+            }
+            AnnotationGeometry::Freehand { points, .. } => {
+                for p in points {
+                    p.pos = map(p.pos);
+                }
+            }
+            AnnotationGeometry::Text {
+                origin,
+                content,
+                bold,
+                ..
+            } => {
+                let mut st = self.style;
+                st.text_bold = st.text_bold || *bold;
+                let (bmin, bmax) = text_annotation_box(*origin, content, &st);
+                let c = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+                let nc = map(c);
+                origin.x += nc.x - c.x;
+                origin.y += nc.y - c.y;
+            }
+            AnnotationGeometry::StepNumber { center, .. } => {
+                *center = map(*center);
+            }
+            AnnotationGeometry::Mosaic { strokes, .. }
+            | AnnotationGeometry::GaussianBlur { strokes, .. } => {
+                for p in strokes {
+                    *p = map(*p);
+                }
+            }
+            AnnotationGeometry::AnnotationEraser { points, .. } => {
+                for p in points {
+                    *p = map(*p);
+                }
+            }
+        }
+    }
 }
 
 fn bounds_of_points(mut iter: impl Iterator<Item = Vec2>, pad: f32) -> Option<(Vec2, Vec2)> {
@@ -2920,5 +3099,66 @@ mod tests {
             red.geometry,
             AnnotationGeometry::GaussianBlur { sigma, .. } if (sigma - 5.0).abs() < 1e-4
         ));
+    }
+
+    #[test]
+    fn quarter_turn_and_mirror_transform_annotations_1_to_1() {
+        let mut layer = AnnotationLayer::default();
+        layer.push_item(AnnotationItem::new(
+            AnnotationStyle::default_for_tool(AnnotationTool::Arrow),
+            AnnotationGeometry::Arrow {
+                start: Vec2::new(40.0, 30.0),
+                end: Vec2::new(160.0, 90.0),
+                head_size: 18.0,
+            },
+        ));
+        let mut rect = AnnotationItem::new(
+            AnnotationStyle::default_for_tool(AnnotationTool::Rect),
+            AnnotationGeometry::Rect {
+                min: Vec2::new(20.0, 10.0),
+                max: Vec2::new(100.0, 50.0),
+                corner_radius: 4.0,
+            },
+        );
+        rect.rotation_rad = 15.0_f32.to_radians();
+        layer.push_item(rect);
+
+        let before = layer.items.clone();
+
+        // 1. Rotate 90° CW in a 400x200 box -> (40, 30) maps to (200 - 30, 40) = (170, 40)
+        layer.rotate_90_cw_all(400.0, 200.0);
+        match layer.items[0].geometry {
+            AnnotationGeometry::Arrow { start, end, .. } => {
+                assert!((start.x - 170.0).abs() < 1e-3 && (start.y - 40.0).abs() < 1e-3);
+                assert!((end.x - 110.0).abs() < 1e-3 && (end.y - 160.0).abs() < 1e-3);
+            }
+            _ => panic!("expected Arrow"),
+        }
+
+        // Rotate 90° CCW in the swapped 200x400 box restores exact original coordinates
+        layer.rotate_90_ccw_all(200.0, 400.0);
+        match (&layer.items[0].geometry, &before[0].geometry) {
+            (
+                AnnotationGeometry::Arrow { start, end, .. },
+                AnnotationGeometry::Arrow {
+                    start: s0, end: e0, ..
+                },
+            ) => {
+                assert!((start.x - s0.x).abs() < 1e-3 && (start.y - s0.y).abs() < 1e-3);
+                assert!((end.x - e0.x).abs() < 1e-3 && (end.y - e0.y).abs() < 1e-3);
+            }
+            _ => panic!("expected Arrow"),
+        }
+
+        // 2. Flip horizontal twice and flip vertical twice both return to exact original geometry & angle
+        layer.flip_horizontal_all(400.0);
+        assert!((layer.items[1].rotation_degrees() + 15.0).abs() < 1e-3);
+        layer.flip_horizontal_all(400.0);
+        assert!((layer.items[1].rotation_degrees() - 15.0).abs() < 1e-3);
+
+        layer.flip_vertical_all(200.0);
+        assert!((layer.items[1].rotation_degrees() + 15.0).abs() < 1e-3);
+        layer.flip_vertical_all(200.0);
+        assert!((layer.items[1].rotation_degrees() - 15.0).abs() < 1e-3);
     }
 }

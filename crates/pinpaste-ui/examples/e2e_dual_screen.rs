@@ -508,7 +508,8 @@ async fn run_all_passes(
         let _ = cx.update_window(annot_overlay.into(), |_, w, cx| {
             w.dispatch_action(Box::new(SelectToolLine), cx);
         });
-        // Multi-vertex Polyline: 3 short clicks + hover preview + commit_polyline_draft!
+        // Multi-vertex Polyline: 4 short clicks, UndoAnnotation (`Cmd+Z`) pops vertex #4 without
+        // undoing Arrow #3, then CommitCopy (`Enter`) finishes the polyline WITHOUT exiting Snip!
         cx.update(|cx| {
             let sess = snip.read(cx).active_session().expect("session");
             sess.update(cx, |s, cx| {
@@ -520,10 +521,30 @@ async fn run_all_passes(
                 s.update_hover(LogicalPoint::new(bx + 395.0, by + 75.0));
                 s.begin_drag(LogicalPoint::new(bx + 395.0, by + 75.0));
                 s.finish_drag();
-                s.commit_polyline_draft();
+                // Add an extra 4th vertex that we immediately undo via UndoAnnotation (`Cmd+Z`)
+                s.update_hover(LogicalPoint::new(bx + 410.0, by + 30.0));
+                s.begin_drag(LogicalPoint::new(bx + 410.0, by + 30.0));
+                s.finish_drag();
                 cx.notify();
             });
         });
+        let _ = cx.update_window(annot_overlay.into(), |_, w, cx| {
+            w.dispatch_action(Box::new(UndoAnnotation), cx);
+            w.dispatch_action(Box::new(CommitCopy), cx);
+        });
+        let (still_active_after_poly_enter, committed_after_poly) = cx.update(|cx| {
+            let s = snip
+                .read(cx)
+                .active_session()
+                .expect("snip must stay open on Polyline Enter");
+            let g = s.read(cx);
+            (!g.polyline_building, g.annotations.items.len())
+        });
+        if !still_active_after_poly_enter || committed_after_poly != 4 {
+            return Err(format!(
+                "S4b: Polyline Undo+Enter failed: finished={still_active_after_poly_enter}, items={committed_after_poly}"
+            ));
+        }
 
         let _ = cx.update_window(annot_overlay.into(), |_, w, cx| {
             w.dispatch_action(Box::new(SelectToolBrush), cx);
@@ -892,14 +913,19 @@ async fn run_all_passes(
             return Err("S6: SavePin (Cmd+S) did not write Pin_PinPaste_*.png".into());
         }
 
-        // Exercise Pin Color Picker (TogglePinColorPicker + Shift format + C copy color from image pin)
+        // Exercise Pin Color Picker (TogglePinColorPicker + Shift format + C copy color + Esc `HidePin` exits picker WITHOUT hiding pin!)
         let _ = cx.update_window(pin_handle.into(), |_, window, cx| {
             window.dispatch_action(Box::new(TogglePinColorPicker), cx);
             window.dispatch_action(Box::new(TogglePinColorFormat), cx);
             window.dispatch_action(Box::new(CopyPinColor), cx);
-            window.dispatch_action(Box::new(TogglePinColorPicker), cx);
+            window.dispatch_action(Box::new(HidePin), cx);
         });
         sleep_ms(cx, 120).await;
+        if cx.update(|cx| pins.read(cx).open_window_count()) != 1 {
+            return Err(
+                "S6: Esc (`HidePin`) hid the entire Pin instead of exiting Color Picker!".into(),
+            );
+        }
         match platform.clipboard.read_pinnable_content() {
             Ok(Some(ClipboardPayload::Color { source_text, .. }))
                 if source_text.starts_with("rgb(") => {}

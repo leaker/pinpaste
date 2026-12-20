@@ -264,7 +264,9 @@ pub fn render_snip_toolbar(
             session.active_tool,
             live_style,
             session.step_counter,
-            session.annotations.can_undo(),
+            session.annotations.can_undo()
+                || session.polyline_building
+                || session.is_editing_text(),
             session.annotations.can_redo(),
             sel,
             session.polyline_building,
