@@ -138,7 +138,8 @@ impl Rgba8 {
         )
     }
 
-    /// Parse common clipboard color notations (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, `rgba(...)`).
+    /// Parse common clipboard color notations (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`,
+    /// `rgb(...)`, `rgba(...)`, `hsl(...)`, `hsla(...)`).
     pub fn parse_str(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         if let Some(hex) = trimmed.strip_prefix('#') {
@@ -165,18 +166,86 @@ impl Rgba8 {
                 let r = parts[0].parse::<u8>().ok()?;
                 let g = parts[1].parse::<u8>().ok()?;
                 let b = parts[2].parse::<u8>().ok()?;
-                let a_val = parts[3].parse::<f32>().ok()?;
-                let a = if (0.0..=1.0).contains(&a_val) {
-                    (a_val * 255.0).round() as u8
-                } else {
-                    a_val.clamp(0.0, 255.0).round() as u8
-                };
+                let a = parse_alpha_component(parts[3])?;
                 return Some(Self::new(r, g, b, a));
+            }
+        }
+
+        if let Some(inner) = lower.strip_prefix("hsl(").and_then(|s| s.strip_suffix(')')) {
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            if parts.len() == 3 {
+                let h = parts[0]
+                    .trim_end_matches("deg")
+                    .trim()
+                    .parse::<f32>()
+                    .ok()?;
+                let s = parts[1].strip_suffix('%')?.trim().parse::<f32>().ok()? / 100.0;
+                let l = parts[2].strip_suffix('%')?.trim().parse::<f32>().ok()? / 100.0;
+                return Some(hsl_to_rgba8(h, s, l, 255));
+            }
+        }
+
+        if let Some(inner) = lower
+            .strip_prefix("hsla(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            if parts.len() == 4 {
+                let h = parts[0]
+                    .trim_end_matches("deg")
+                    .trim()
+                    .parse::<f32>()
+                    .ok()?;
+                let s = parts[1].strip_suffix('%')?.trim().parse::<f32>().ok()? / 100.0;
+                let l = parts[2].strip_suffix('%')?.trim().parse::<f32>().ok()? / 100.0;
+                let a = parse_alpha_component(parts[3])?;
+                return Some(hsl_to_rgba8(h, s, l, a));
             }
         }
 
         None
     }
+}
+
+fn parse_alpha_component(raw: &str) -> Option<u8> {
+    if let Some(pct) = raw.strip_suffix('%') {
+        let p = pct.trim().parse::<f32>().ok()?;
+        return Some(((p / 100.0).clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+    let a_val = raw.parse::<f32>().ok()?;
+    Some(if (0.0..=1.0).contains(&a_val) {
+        (a_val * 255.0).round() as u8
+    } else {
+        a_val.clamp(0.0, 255.0).round() as u8
+    })
+}
+
+fn hsl_to_rgba8(hue_deg: f32, sat: f32, light: f32, alpha: u8) -> Rgba8 {
+    let h = hue_deg.rem_euclid(360.0);
+    let s = sat.clamp(0.0, 1.0);
+    let l = light.clamp(0.0, 1.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c * 0.5;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    Rgba8::new(
+        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        alpha,
+    )
 }
 
 fn parse_hex(hex: &str) -> Option<Rgba8> {
@@ -186,6 +255,13 @@ fn parse_hex(hex: &str) -> Option<Rgba8> {
             let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
             let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
             Some(Rgba8::rgb(r, g, b))
+        }
+        4 => {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+            let a = u8::from_str_radix(&hex[3..4], 16).ok()? * 17;
+            Some(Rgba8::new(r, g, b, a))
         }
         6 => {
             let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -249,6 +325,18 @@ mod tests {
         assert_eq!(
             Rgba8::parse_str("rgba(10, 20, 30, 0.5)"),
             Some(Rgba8::new(10, 20, 30, 128))
+        );
+        assert_eq!(
+            Rgba8::parse_str("hsl(0, 100%, 50%)"),
+            Some(Rgba8::rgb(255, 0, 0))
+        );
+        assert_eq!(
+            Rgba8::parse_str("hsla(120, 100%, 50%, 0.5)"),
+            Some(Rgba8::new(0, 255, 0, 128))
+        );
+        assert_eq!(
+            Rgba8::parse_str("#f08c"),
+            Some(Rgba8::new(255, 0, 136, 204))
         );
         assert_eq!(Rgba8::parse_str("not-a-color"), None);
     }

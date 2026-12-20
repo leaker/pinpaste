@@ -87,7 +87,7 @@ delete_selected = "選択した注釈を削除"
 copy_hint_keys = "Enter / ダブルクリック"
 pin_hint_keys = "中クリック"
 cancel_hint_keys = "Esc / 右クリック"
-hex_input_hint = "クリックして #HEX / rgb() を入力または貼り付け"
+hex_input_hint = "クリックして #HEX / rgb() / hsl() を入力または貼り付け"
 idle_selection_hint = "ドラッグで移動 · 角でリサイズ（Shift 比率固定）· 矢印微調整 · ダブルクリックでコピー · 中クリックでピン · 右クリックで再選択"
 select_idle_hint = "注釈をクリックして編集 / リサイズ / 外角回転 · 文字ダブルクリックで再編集 · 余白ドラッグで範囲移動"
 rect_hint = "Shift で正方形"
@@ -109,7 +109,7 @@ toggle_off_suffix = "（再クリックで解除）"
 
 [magnifier]
 hint = "C 色コピー · Shift 形式切替"
-select_hint = "クリック窓選択 / ドラッグ · ,/. 履歴"
+select_hint = "クリック窓選択 / ドラッグ · ⌘A 全画面 · ,/. 履歴"
 
 [pin_menu]
 annotate = "注釈モード"

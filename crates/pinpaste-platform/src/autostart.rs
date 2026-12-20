@@ -80,15 +80,31 @@ pub fn render_macos_launch_agent_plist(exe_path: &Path) -> String {
     <false/>
     <key>ProcessType</key>
     <string>Interactive</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>dev.pinpaste.app</string>
+    </array>
 </dict>
 </plist>
 "#
     )
 }
 
-/// Render an XDG autostart `.desktop` entry for Linux desktop environments.
+/// Render an XDG autostart `.desktop` entry for Linux desktop environments,
+/// escaping shell-reserved characters inside `Exec="..."` and `%` field codes per XDG spec.
 pub fn render_linux_desktop_entry(exe_path: &Path) -> String {
-    let quoted = exe_path.to_string_lossy().replace('"', "\\\"");
+    let raw = exe_path.to_string_lossy();
+    let mut quoted = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '$' => quoted.push_str("\\$"),
+            '`' => quoted.push_str("\\`"),
+            '%' => quoted.push_str("%%"),
+            other => quoted.push(other),
+        }
+    }
     format!(
         "[Desktop Entry]\nType=Application\nName=PinPaste\nComment=Lightweight Screenshot, Annotation & Pin Tool\nExec=\"{quoted}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     )
@@ -272,9 +288,9 @@ mod tests {
 
     #[test]
     fn renders_linux_xdg_desktop_entry() {
-        let entry = render_linux_desktop_entry(Path::new("/usr/local/bin/pinpaste"));
+        let entry = render_linux_desktop_entry(Path::new("/usr/local/bin/pin$paste%1"));
         assert!(entry.contains("Name=PinPaste"));
-        assert!(entry.contains("Exec=\"/usr/local/bin/pinpaste\""));
+        assert!(entry.contains("Exec=\"/usr/local/bin/pin\\$paste%%1\""));
         assert!(entry.contains("X-GNOME-Autostart-enabled=true"));
     }
 }

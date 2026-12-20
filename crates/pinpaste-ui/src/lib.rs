@@ -72,7 +72,7 @@ pub fn run_app() {
         let (event_tx, event_rx) = async_channel::unbounded::<SystemEvent>();
 
         let tray_guard = if config.general.show_tray_icon {
-            match TrayGuard::init(&strings, event_tx.clone()) {
+            match TrayGuard::init_with_hotkeys(&strings, &config.hotkeys, event_tx.clone()) {
                 Ok(guard) => Some(guard),
                 Err(err) => {
                     tracing::error!(%err, "failed to initialize system tray icon");
@@ -103,11 +103,14 @@ pub fn run_app() {
         let max_history = config.snip.max_history_items;
         let should_restore_pins = config.pin.restore_pins_on_launch;
 
+        let has_tray = tray_guard.is_some();
+
         cx.set_global(AppServices {
             platform: Arc::clone(&platform),
             paths,
             tray_guard,
             hotkey_guard,
+            event_tx: Some(event_tx),
         });
 
         let config_entity = cx.new(|_| ConfigStore::new(config, config_path));
@@ -143,6 +146,10 @@ pub fn run_app() {
 
         if needs_permission_prompt {
             AppStore::open_or_focus_permission_dialog(cx);
+        } else if !has_tray {
+            // Safeguard: when launched without a system tray icon (`show_tray_icon = false`),
+            // surface Preferences immediately so the user is never locked out of settings or Quit!
+            AppStore::open_or_focus_settings(cx);
         }
 
         // Restore previously backed-up pins when enabled in user preferences.
@@ -200,10 +207,10 @@ fn handle_system_event(event: SystemEvent, cx: &mut App) {
             cx.quit();
         }
         SystemEvent::Hotkey(HotkeyAction::QuickSnipCopy) => {
-            SnipCoordinator::start_snip(snip, cx);
+            SnipCoordinator::start_quick_snip_copy(snip, cx);
         }
         SystemEvent::Hotkey(HotkeyAction::ReplayLastSnip) => {
-            SnipCoordinator::replay_history(snip, -1, cx);
+            SnipCoordinator::start_or_replay_last_snip(snip, cx);
         }
     }
 }

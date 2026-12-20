@@ -16,6 +16,7 @@ use pinpaste_core::i18n::{SettingsStrings, Strings, available_locales, resolve_l
 use pinpaste_core::pin::PinGroupId;
 use pinpaste_platform::autostart;
 use pinpaste_platform::permission::{PermissionKind, PermissionState};
+use pinpaste_platform::tray::TrayGuard;
 
 use crate::gpui_compat;
 use crate::icons::Icon;
@@ -58,8 +59,16 @@ enum HotkeyTarget {
     ToggleClickThrough,
 }
 
+#[cfg(target_os = "macos")]
 const SNIP_HOTKEY_PRESETS: [&str; 3] = ["F1", "Alt+1", "Cmd+Shift+A"];
+#[cfg(not(target_os = "macos"))]
+const SNIP_HOTKEY_PRESETS: [&str; 3] = ["F1", "Alt+1", "Ctrl+Shift+A"];
+
+#[cfg(target_os = "macos")]
 const PIN_HOTKEY_PRESETS: [&str; 3] = ["F3", "Alt+3", "Cmd+Shift+P"];
+#[cfg(not(target_os = "macos"))]
+const PIN_HOTKEY_PRESETS: [&str; 3] = ["F3", "Alt+3", "Ctrl+Shift+P"];
+
 const TOGGLE_HOTKEY_PRESETS: [&str; 2] = ["Shift+F3", "Alt+Shift+3"];
 const ESCAPE_HOTKEY_PRESETS: [&str; 2] = ["Shift+F4", "Alt+Shift+4"];
 
@@ -103,10 +112,27 @@ pub fn format_keystroke_for_hotkey(ks: &Keystroke) -> Option<String> {
             "enter" => "Enter".into(),
             "backspace" => "Backspace".into(),
             "delete" => "Delete".into(),
+            "insert" => "Insert".into(),
+            "home" => "Home".into(),
+            "end" => "End".into(),
+            "pageup" => "PageUp".into(),
+            "pagedown" => "PageDown".into(),
+            "printscreen" | "snapshot" => "PrintScreen".into(),
             "up" => "ArrowUp".into(),
             "down" => "ArrowDown".into(),
             "left" => "ArrowLeft".into(),
             "right" => "ArrowRight".into(),
+            "-" | "minus" => "Minus".into(),
+            "=" | "equal" => "Equal".into(),
+            "[" => "BracketLeft".into(),
+            "]" => "BracketRight".into(),
+            "\\" => "Backslash".into(),
+            ";" => "Semicolon".into(),
+            "'" => "Quote".into(),
+            "," => "Comma".into(),
+            "." => "Period".into(),
+            "/" => "Slash".into(),
+            "`" => "Backquote".into(),
             _ => return None,
         }
     };
@@ -187,13 +213,16 @@ impl SettingsWindowView {
         persist: bool,
         cx: &mut Context<Self>,
     ) {
+        let mut next_max_history = None;
         self.config.update(cx, |store, cx| {
             match id {
                 SettingsScrubberId::MaskOpacity => {
                     store.config.snip.mask_opacity = (val / 100.0).clamp(0.15, 0.85);
                 }
                 SettingsScrubberId::MaxHistory => {
-                    store.config.snip.max_history_items = val.round().clamp(5.0, 100.0) as usize;
+                    let mh = val.round().clamp(5.0, 100.0) as usize;
+                    store.config.snip.max_history_items = mh;
+                    next_max_history = Some(mh);
                 }
                 SettingsScrubberId::PinDefaultOpacity => {
                     store.config.pin.default_opacity = (val / 100.0).clamp(0.10, 1.0);
@@ -210,6 +239,10 @@ impl SettingsWindowView {
             }
             cx.notify();
         });
+        if let Some(mh) = next_max_history {
+            let snip = cx.global::<AppStore>().snip.clone();
+            snip.update(cx, |s, _| s.set_max_history_items(mh));
+        }
     }
 
     fn begin_scrubber(
@@ -290,24 +323,94 @@ impl SettingsWindowView {
 
     fn update_config(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ConfigStore)) {
         let os_locale = pinpaste_platform::preferred_system_locale();
-        let (locale_changed, theme_changed, next_strings) = self.config.update(cx, |store, cx| {
+        let (
+            locale_changed,
+            theme_changed,
+            tray_changed,
+            show_tray,
+            max_hist_changed,
+            max_hist,
+            backup_turned_on,
+            shadow_changed,
+            shadow_enabled,
+            hotkeys,
+            next_strings,
+        ) = self.config.update(cx, |store, cx| {
             let old_locale = store.config.general.locale.clone();
             let old_theme = store.config.general.theme;
+            let old_tray = store.config.general.show_tray_icon;
+            let old_hist = store.config.snip.max_history_items;
+            let old_backup = store.config.pin.auto_backup_pins;
+            let old_shadow = store.config.pin.shadow_enabled;
             f(store);
             let loc_changed = store.config.general.locale != old_locale;
             let thm_changed = store.config.general.theme != old_theme;
+            let tr_changed = store.config.general.show_tray_icon != old_tray;
+            let hist_changed = store.config.snip.max_history_items != old_hist;
+            let bk_turned_on = !old_backup && store.config.pin.auto_backup_pins;
+            let sh_changed = store.config.pin.shadow_enabled != old_shadow;
             store.strings =
                 Strings::for_locale_with_os(&store.config.general.locale, os_locale.as_deref());
             store.save();
             cx.notify();
-            (loc_changed, thm_changed, store.strings.clone())
+            (
+                loc_changed,
+                thm_changed,
+                tr_changed,
+                store.config.general.show_tray_icon,
+                hist_changed,
+                store.config.snip.max_history_items,
+                bk_turned_on,
+                sh_changed,
+                store.config.pin.shadow_enabled,
+                store.config.hotkeys.clone(),
+                store.strings.clone(),
+            )
         });
+
+        if tray_changed {
+            let strings_for_tray = next_strings.clone();
+            let hotkeys_for_tray = hotkeys.clone();
+            cx.update_global::<AppServices, _>(|svc, _| {
+                if show_tray {
+                    if svc.tray_guard.is_none()
+                        && let Some(ref tx) = svc.event_tx
+                    {
+                        match TrayGuard::init_with_hotkeys(
+                            &strings_for_tray,
+                            &hotkeys_for_tray,
+                            tx.clone(),
+                        ) {
+                            Ok(guard) => svc.tray_guard = Some(guard),
+                            Err(err) => tracing::warn!(%err, "failed to create system tray icon"),
+                        }
+                    }
+                } else {
+                    svc.tray_guard = None;
+                }
+            });
+        }
+
+        if max_hist_changed {
+            let snip = cx.global::<AppStore>().snip.clone();
+            snip.update(cx, |s, _| s.set_max_history_items(max_hist));
+        }
+
+        if backup_turned_on {
+            let pins = cx.global::<AppStore>().pins.clone();
+            PinManager::schedule_backup(pins, cx);
+        }
+
+        if shadow_changed {
+            let pins = cx.global::<AppStore>().pins.clone();
+            PinManager::sync_shadow_for_all_open(pins, shadow_enabled, cx);
+        }
 
         // Hot-reload OS menu bar / taskbar tray menu labels immediately when locale changes.
         if locale_changed {
             cx.update_global::<AppServices, _>(|svc, _| {
                 if let Some(ref mut tray) = svc.tray_guard
-                    && let Err(err) = tray.update_locale(&next_strings)
+                    && let Err(err) = tray.update_menu(&next_strings, &hotkeys)
                 {
                     tracing::warn!(%err, "failed to refresh tray menu locale");
                 }
@@ -342,15 +445,19 @@ impl SettingsWindowView {
     }
 
     fn apply_hotkeys(&mut self, cx: &mut Context<Self>) {
-        let (cfg, applied_msg, conflict_prefix) = {
+        let (cfg, strings, applied_msg, conflict_prefix) = {
             let store = self.config.read(cx);
             (
                 store.config.hotkeys.clone(),
+                store.strings.clone(),
                 store.strings.settings.hotkey_applied.clone(),
                 store.strings.settings.hotkey_conflict_prefix.clone(),
             )
         };
         let conflicts = cx.update_global::<AppServices, _>(|svc, _| {
+            if let Some(ref mut tray) = svc.tray_guard {
+                let _ = tray.update_menu(&strings, &cfg);
+            }
             if let Some(ref mut guard) = svc.hotkey_guard {
                 guard.apply_config(&cfg).unwrap_or_default()
             } else {
@@ -379,7 +486,7 @@ impl SettingsWindowView {
                 },
             ) {
                 ScrubKeyOutcome::LiveUpdate(id, val) => {
-                    self.apply_scrubber_value(id, val, false, cx);
+                    self.apply_scrubber_value(id, val, true, cx);
                 }
                 ScrubKeyOutcome::Committed(id, val) => {
                     self.apply_scrubber_value(id, val, true, cx);
@@ -1680,6 +1787,7 @@ impl SettingsWindowView {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
                                             window.focus(&this.focus_handle, cx);
                                             this.recording_hotkey =
                                                 if this.recording_hotkey == Some(target) {
@@ -1747,7 +1855,13 @@ impl SettingsWindowView {
                                     cx.listener(|this, _, _, cx| {
                                         this.recording_hotkey = None;
                                         this.update_config(cx, |s| {
-                                            s.config.hotkeys = HotkeyConfig::default();
+                                            let defaults = HotkeyConfig::default();
+                                            s.config.hotkeys.snip = defaults.snip;
+                                            s.config.hotkeys.paste_pin = defaults.paste_pin;
+                                            s.config.hotkeys.toggle_all_pins =
+                                                defaults.toggle_all_pins;
+                                            s.config.hotkeys.toggle_click_through =
+                                                defaults.toggle_click_through;
                                         });
                                         this.apply_hotkeys(cx);
                                     }),
@@ -1910,6 +2024,9 @@ impl Render for SettingsWindowView {
                     if let Some((id, val)) = this.scrubber.commit_typing() {
                         this.apply_scrubber_value(id, val, true, cx);
                     }
+                    if this.recording_hotkey.take().is_some() {
+                        cx.notify();
+                    }
                     if this.locale_menu_open {
                         this.locale_menu_open = false;
                         cx.notify();
@@ -1934,10 +2051,11 @@ impl Render for SettingsWindowView {
                     .justify_between()
                     .child(
                         div()
+                            .id("settings-tab-scroll")
                             .w_full()
                             .min_w_0()
                             .flex_1()
-                            .overflow_hidden()
+                            .overflow_y_scroll()
                             .child(content),
                     )
                     .child(

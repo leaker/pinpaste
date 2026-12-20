@@ -1,5 +1,6 @@
 use async_channel::Sender;
 use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use pinpaste_core::config::HotkeyConfig;
 use pinpaste_core::i18n::Strings;
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -28,10 +29,27 @@ pub struct TrayGuard {
     menu: Menu,
 }
 
-fn build_tray_menu(strings: &Strings) -> PlatformResult<Menu> {
+/// Replace any trailing `" (F1)"` / `" (F3)"` default hotkey suffix on a localized tray label
+/// with the user's live configured hotkey binding.
+pub fn format_tray_hotkey_label(template: &str, hotkey: &str) -> String {
+    let base = match template.rsplit_once(" (") {
+        Some((prefix, suffix)) if suffix.ends_with(')') => prefix.trim_end(),
+        _ => template.trim_end(),
+    };
+    let hk = hotkey.trim();
+    if hk.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base} ({hk})")
+    }
+}
+
+fn build_tray_menu(strings: &Strings, hotkeys: &HotkeyConfig) -> PlatformResult<Menu> {
     let menu = Menu::new();
-    let item_snip = MenuItem::with_id(MenuId::new(MENU_SNIP), &strings.tray.snip, true, None);
-    let item_paste = MenuItem::with_id(MenuId::new(MENU_PASTE), &strings.tray.paste, true, None);
+    let snip_label = format_tray_hotkey_label(&strings.tray.snip, &hotkeys.snip);
+    let paste_label = format_tray_hotkey_label(&strings.tray.paste, &hotkeys.paste_pin);
+    let item_snip = MenuItem::with_id(MenuId::new(MENU_SNIP), &snip_label, true, None);
+    let item_paste = MenuItem::with_id(MenuId::new(MENU_PASTE), &paste_label, true, None);
     let item_toggle = MenuItem::with_id(
         MenuId::new(MENU_TOGGLE_PINS),
         &strings.tray.toggle_pins,
@@ -68,7 +86,15 @@ fn build_tray_menu(strings: &Strings) -> PlatformResult<Menu> {
 
 impl TrayGuard {
     pub fn init(strings: &Strings, event_tx: Sender<SystemEvent>) -> PlatformResult<Self> {
-        let menu = build_tray_menu(strings)?;
+        Self::init_with_hotkeys(strings, &HotkeyConfig::default(), event_tx)
+    }
+
+    pub fn init_with_hotkeys(
+        strings: &Strings,
+        hotkeys: &HotkeyConfig,
+        event_tx: Sender<SystemEvent>,
+    ) -> PlatformResult<Self> {
+        let menu = build_tray_menu(strings, hotkeys)?;
 
         let menu_tx = event_tx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -108,12 +134,16 @@ impl TrayGuard {
         Ok(Self { tray_icon, menu })
     }
 
-    /// Hot-reload the OS menu bar / taskbar tray menu labels immediately after a locale change.
-    pub fn update_locale(&mut self, strings: &Strings) -> PlatformResult<()> {
-        let next_menu = build_tray_menu(strings)?;
+    /// Hot-reload the OS menu bar / taskbar tray menu labels immediately after a locale or hotkey change.
+    pub fn update_menu(&mut self, strings: &Strings, hotkeys: &HotkeyConfig) -> PlatformResult<()> {
+        let next_menu = build_tray_menu(strings, hotkeys)?;
         self.tray_icon.set_menu(Some(Box::new(next_menu.clone())));
         self.menu = next_menu;
         Ok(())
+    }
+
+    pub fn update_locale(&mut self, strings: &Strings) -> PlatformResult<()> {
+        self.update_menu(strings, &HotkeyConfig::default())
     }
 }
 
@@ -142,4 +172,25 @@ fn build_default_tray_icon() -> PlatformResult<Icon> {
     }
 
     Icon::from_rgba(rgba, SIZE, SIZE).map_err(|e| PlatformError::Tray(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_tray_labels_with_custom_hotkeys_across_locales() {
+        assert_eq!(
+            format_tray_hotkey_label("截图 (F1)", "Cmd+Shift+A"),
+            "截图 (Cmd+Shift+A)"
+        );
+        assert_eq!(
+            format_tray_hotkey_label("Pin Clipboard (F3)", "Ctrl+Shift+V"),
+            "Pin Clipboard (Ctrl+Shift+V)"
+        );
+        assert_eq!(
+            format_tray_hotkey_label("スクリーンショット (F1)", ""),
+            "スクリーンショット"
+        );
+    }
 }

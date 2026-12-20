@@ -12,6 +12,7 @@ use gpui::{
 use pinpaste_core::annotation::{
     AnnotationHandle, AnnotationStyle, AnnotationTool, MosaicEffect, ShapeFillMode, TextBackground,
     TextEffect, color_distance, contrasting_text_effect_color, estimate_text_line_width,
+    rotate_vec2,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalPoint, MonitorInfo, Vec2};
@@ -29,7 +30,7 @@ use crate::actions::{
     SelectToolMosaic, SelectToolRect, SelectToolSelect, SelectToolSpotlight, SelectToolStepNumber,
     SelectToolText, ToggleColorFormat, UndoAnnotation,
 };
-use crate::color_picker::{ColorPickerState, HexKeyOutcome};
+use crate::color_picker::{ColorPickerState, HexCommit, HexKeyOutcome};
 use crate::cursor::{
     annotation_handle_cursor, render_live_tool_reticle, resize_handle_cursor, tool_canvas_cursor,
     tool_reticle_spec,
@@ -63,7 +64,6 @@ pub struct SnipOverlayView {
     color_picker: ColorPickerState,
     color_target: ColorTarget,
     toolbar_hover_mask: u8,
-    space_pressed: bool,
     last_ime_enabled: bool,
     was_editing_text: bool,
     caret_visible: bool,
@@ -98,6 +98,18 @@ impl SnipOverlayView {
             .supports_native_reticle_cursor();
         cx.observe(&cfg, |_, _, cx| cx.notify()).detach();
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active()
+                && this.session.read(cx).space_pressed
+                && cx.global::<AppStore>().snip.read(cx).focused_display() == Some(this.monitor.id)
+            {
+                this.session.update(cx, |s, cx| {
+                    s.space_pressed = false;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         Self {
             monitor,
             source_frame: Arc::new(frame),
@@ -110,7 +122,6 @@ impl SnipOverlayView {
             color_picker: ColorPickerState::default(),
             color_target: ColorTarget::Stroke,
             toolbar_hover_mask: 0,
-            space_pressed: false,
             last_ime_enabled: false,
             was_editing_text: false,
             caret_visible: true,
@@ -142,15 +153,15 @@ impl SnipOverlayView {
         canvas_cursor: CursorStyle,
         cx: &Context<Self>,
     ) -> Option<CursorReticleSpec> {
+        let s = self.session.read(cx);
         if canvas_cursor != CursorStyle::Crosshair
             || self.toolbar_hover_mask != 0
             || self.color_picker.open
             || self.scrubber.is_dragging()
-            || self.space_pressed
+            || s.space_pressed
         {
             return None;
         }
-        let s = self.session.read(cx);
         if s.phase != SnipPhase::Editing || s.is_editing_text() {
             return None;
         }
@@ -166,10 +177,10 @@ impl SnipOverlayView {
     }
 
     fn hovered_corner_rotate_now(&self, cx: &Context<Self>) -> Option<ResizeHandle> {
-        if self.space_pressed || self.toolbar_hover_mask != 0 {
+        let s = self.session.read(cx);
+        if s.space_pressed || self.toolbar_hover_mask != 0 {
             return None;
         }
-        let s = self.session.read(cx);
         if s.phase != SnipPhase::Editing || s.drag_mode.is_some() || s.is_editing_text() {
             return None;
         }
@@ -186,6 +197,7 @@ impl SnipOverlayView {
     fn sync_native_reticle(
         &mut self,
         desired: Option<CursorReticleSpec>,
+        fallback_crosshair: bool,
         force_reapply: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -201,7 +213,7 @@ impl SnipOverlayView {
         let handle = window.window_handle();
         let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
         gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
-            let _ = ext.set_custom_reticle_cursor(raw, desired);
+            let _ = ext.set_custom_reticle_cursor(raw, desired, fallback_crosshair);
         });
     }
 
@@ -317,7 +329,7 @@ impl SnipOverlayView {
                 }
 
                 let cursor = s.cursor_pos;
-                if self.space_pressed && !s.is_editing_text() {
+                if s.space_pressed && !s.is_editing_text() {
                     return CursorStyle::OpenHand;
                 }
                 match s.active_tool {
@@ -357,12 +369,7 @@ impl SnipOverlayView {
                         }
                         if !s.is_editing_text() && tool == AnnotationTool::Select {
                             let local = Vec2::new(cursor.x - sel.x, cursor.y - sel.y);
-                            if s.annotations
-                                .items
-                                .iter()
-                                .rev()
-                                .any(|i| i.hit_test(local, 10.0))
-                            {
+                            if s.hit_test_visual_topmost(local, 10.0).is_some() {
                                 return CursorStyle::OpenHand;
                             }
                             if sel.contains(cursor) {
@@ -392,6 +399,8 @@ impl SnipOverlayView {
     }
 
     pub(crate) fn set_color_target(&mut self, target: ColorTarget, cx: &mut Context<Self>) {
+        // Commit any active HEX typing on the PREVIOUS target before switching channels!
+        self.commit_pending_inputs(cx);
         self.color_target = target;
         if self.color_picker.open {
             let s = self.session.read(cx);
@@ -548,16 +557,19 @@ impl SnipOverlayView {
         color: Rgba8,
         cx: &mut Context<Self>,
     ) {
+        self.commit_pending_inputs(cx);
         self.color_target = target;
         self.apply_color_for_target(tool, target, color, true, cx);
     }
 
     pub(crate) fn toggle_color_picker(&mut self, active_color: Rgba8, cx: &mut Context<Self>) {
+        self.commit_pending_inputs(cx);
         self.color_picker.toggle(active_color);
         cx.notify();
     }
 
     pub(crate) fn close_color_picker(&mut self, cx: &mut Context<Self>) {
+        self.commit_pending_inputs(cx);
         self.color_picker.close();
         cx.notify();
     }
@@ -569,11 +581,18 @@ impl SnipOverlayView {
         cx: &mut Context<Self>,
     ) {
         self.ensure_focused(window, cx);
+        self.commit_pending_inputs(cx);
         if let Some(color) = self.color_picker.begin_sv_drag(pos)
             && let Some(tool) = self.active_inspector_tool(cx)
         {
             let target = self.resolved_color_target(tool, cx);
+            self.session.update(cx, |s, _| {
+                s.style_coalesce_active = false;
+            });
             self.apply_color_for_target(tool, target, color, false, cx);
+            self.session.update(cx, |s, _| {
+                s.style_coalesce_active = true;
+            });
         }
         cx.notify();
     }
@@ -585,11 +604,18 @@ impl SnipOverlayView {
         cx: &mut Context<Self>,
     ) {
         self.ensure_focused(window, cx);
+        self.commit_pending_inputs(cx);
         if let Some(color) = self.color_picker.begin_hue_drag(pos)
             && let Some(tool) = self.active_inspector_tool(cx)
         {
             let target = self.resolved_color_target(tool, cx);
+            self.session.update(cx, |s, _| {
+                s.style_coalesce_active = false;
+            });
             self.apply_color_for_target(tool, target, color, false, cx);
+            self.session.update(cx, |s, _| {
+                s.style_coalesce_active = true;
+            });
         }
         cx.notify();
     }
@@ -605,6 +631,9 @@ impl SnipOverlayView {
             });
             self.apply_color_for_target(tool, target, color, true, cx);
         }
+        self.session.update(cx, |s, _| {
+            s.style_coalesce_active = false;
+        });
         cx.notify();
         true
     }
@@ -613,7 +642,7 @@ impl SnipOverlayView {
         self.ensure_focused(window, cx);
         self.session.update(cx, |s, _| {
             if let Some(ref mut td) = s.text_draft {
-                td.marked_text = None;
+                td.commit_marked();
             }
         });
         self.color_picker.begin_hex_typing();
@@ -621,12 +650,11 @@ impl SnipOverlayView {
     }
 
     pub(crate) fn pick_saved_custom_color(&mut self, color: Rgba8, cx: &mut Context<Self>) {
+        self.commit_pending_inputs(cx);
         self.color_picker.sync_external_color(color);
         if let Some(tool) = self.active_inspector_tool(cx) {
             let target = self.resolved_color_target(tool, cx);
-            self.session.update(cx, |s, _| {
-                s.record_custom_color(tool, color);
-            });
+            // Apply color without reordering the MRU swatch row under the user's cursor!
             self.apply_color_for_target(tool, target, color, true, cx);
         }
         cx.notify();
@@ -640,17 +668,52 @@ impl SnipOverlayView {
             self.apply_scrubber_value(id, val, true, cx);
             committed = true;
         }
-        if let Some(hex_col) = self.color_picker.commit_hex_typing()
-            && let Some(tool) = self.active_inspector_tool(cx)
-        {
-            let target = self.resolved_color_target(tool, cx);
-            self.session.update(cx, |s, _| {
-                s.record_custom_color(tool, hex_col);
-            });
-            self.apply_color_for_target(tool, target, hex_col, true, cx);
-            committed = true;
+        match self.color_picker.commit_hex_typing() {
+            HexCommit::Unchanged => {}
+            HexCommit::Committed(hex_col) => {
+                if let Some(tool) = self.active_inspector_tool(cx) {
+                    let target = self.resolved_color_target(tool, cx);
+                    self.session.update(cx, |s, _| {
+                        s.record_custom_color(tool, hex_col);
+                    });
+                    self.apply_color_for_target(tool, target, hex_col, true, cx);
+                }
+                committed = true;
+            }
+            HexCommit::Reverted(orig_col) => {
+                if let Some(tool) = self.active_inspector_tool(cx) {
+                    let target = self.resolved_color_target(tool, cx);
+                    self.apply_color_for_target(tool, target, orig_col, false, cx);
+                }
+                committed = true;
+            }
         }
         committed
+    }
+
+    /// Finish any active color-picker drag, numeric scrubber drag/click, or canvas drag cleanly
+    /// regardless of whether the pointer was released over the canvas, toolbar, or popover.
+    pub(crate) fn finish_all_pointer_drags(&mut self, cx: &mut Context<Self>) {
+        if self.finish_color_picker_drag_if_active(cx) {
+            return;
+        }
+        if self.finish_scrubber_if_active(cx) {
+            return;
+        }
+        if self.session.read(cx).drag_mode.is_some() || self.session.read(cx).drag_anchor.is_some()
+        {
+            let ready_for_quick_copy = self.session.update(cx, |session, cx| {
+                session.finish_drag();
+                cx.notify();
+                session.phase == SnipPhase::Editing && session.selection.is_some()
+            });
+            if ready_for_quick_copy {
+                let coord = cx.global::<AppStore>().snip.clone();
+                if coord.update(cx, |c, _| c.take_auto_copy_next_selection()) {
+                    self.commit_snip_mode(SnipCommitMode::CopyToClipboard, cx);
+                }
+            }
+        }
     }
 
     pub(crate) fn undo_annotation(&mut self, cx: &mut Context<Self>) {
@@ -658,6 +721,7 @@ impl SnipOverlayView {
         self.color_picker.close();
         let mut stopped_text = false;
         self.session.update(cx, |s, cx| {
+            s.style_coalesce_active = false;
             if s.is_editing_text() {
                 s.cancel_text_draft();
                 stopped_text = true;
@@ -668,17 +732,7 @@ impl SnipOverlayView {
                 cx.notify();
                 return;
             }
-            if s.annotations.undo() {
-                if let Some(lid) = s.last_authored_id
-                    && !s.annotations.items.iter().any(|i| i.id == lid)
-                {
-                    s.last_authored_id = None;
-                }
-                if let Some(sid) = s.annotations.selected_id
-                    && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
-                {
-                    s.current_style = item.style;
-                }
+            if s.undo_committed_annotation() {
                 cx.notify();
             }
         });
@@ -691,12 +745,8 @@ impl SnipOverlayView {
         self.scrubber.cancel_all();
         self.color_picker.close();
         self.session.update(cx, |s, cx| {
-            if s.annotations.redo() {
-                if let Some(sid) = s.annotations.selected_id
-                    && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
-                {
-                    s.current_style = item.style;
-                }
+            s.style_coalesce_active = false;
+            if s.redo_committed_annotation() {
                 cx.notify();
             }
         });
@@ -705,11 +755,19 @@ impl SnipOverlayView {
     pub(crate) fn delete_selected_annotation(&mut self, cx: &mut Context<Self>) {
         self.scrubber.cancel_all();
         self.color_picker.close();
+        let mut stopped_text = false;
         self.session.update(cx, |s, cx| {
+            let was_editing = s.is_editing_text();
             if s.undo_last_polyline_vertex() || s.delete_selected_annotation() {
+                if was_editing && !s.is_editing_text() {
+                    stopped_text = true;
+                }
                 cx.notify();
             }
         });
+        if stopped_text {
+            self.stop_caret_blink();
+        }
     }
 
     pub fn finish_active_polyline(&mut self, cx: &mut Context<Self>) {
@@ -852,8 +910,9 @@ impl SnipOverlayView {
     ) {
         self.ensure_focused(window, cx);
         self.session.update(cx, |s, _| {
+            s.style_coalesce_active = false;
             if let Some(ref mut td) = s.text_draft {
-                td.marked_text = None;
+                td.commit_marked();
             }
         });
         if let Some((prev_id, prev_val)) =
@@ -869,10 +928,16 @@ impl SnipOverlayView {
         match self.scrubber.finish_pointer() {
             ScrubPointerEnd::None => false,
             ScrubPointerEnd::EnteredTyping(_) => {
+                self.session.update(cx, |s, _| {
+                    s.style_coalesce_active = false;
+                });
                 cx.notify();
                 true
             }
             ScrubPointerEnd::FinishedDrag(id) => {
+                self.session.update(cx, |s, _| {
+                    s.style_coalesce_active = false;
+                });
                 if !matches!(id, SnipScrubberId::StepNext | SnipScrubberId::RotationDeg) {
                     SnipCoordinator::persist_tool_styles(&self.session, cx);
                 }
@@ -1038,7 +1103,7 @@ impl SnipOverlayView {
         }
 
         self.ensure_focused(window, cx);
-        let space_pan = self.space_pressed;
+        let space_pan = self.session.read(cx).space_pressed;
         self.session.update(cx, |session, cx| {
             session.begin_drag_with_space(global, space_pan);
             cx.notify();
@@ -1068,6 +1133,9 @@ impl SnipOverlayView {
                 event.modifiers.shift,
             ) {
                 self.apply_scrubber_value(id, val, false, cx);
+                self.session.update(cx, |s, _| {
+                    s.style_coalesce_active = true;
+                });
             }
             return;
         }
@@ -1083,21 +1151,29 @@ impl SnipOverlayView {
         let mut should_probe_ui_element = false;
         let (editing_idle_hover, hover_detect_local_only) =
             self.session.update(cx, |session, cx| {
+                let prev_cursor = session.cursor_pos;
+                let crossed_monitor = !self.monitor.logical_bounds.contains(prev_cursor)
+                    && self.monitor.logical_bounds.contains(global);
                 if session.drag_anchor.is_some() {
                     session.update_drag_with_modifiers(global, shift, alt);
                     cx.notify();
                     (false, false)
                 } else if session.phase == SnipPhase::Editing && !session.polyline_building {
-                    // Idle pointer glide in Editing mode: update `cursor_pos` silently without notifying
-                    // every monitor's overlay — hardware `NSCursor` tracks the reticle at 120Hz/0ms lag.
+                    // Idle pointer glide in Editing mode: notify sibling displays ONLY when crossing
+                    // monitor boundaries so the previous display clears its custom reticle cursor rect!
                     session.update_hover_with_modifiers(global, shift);
-                    (true, false)
+                    if crossed_monitor {
+                        cx.notify();
+                        (false, false)
+                    } else {
+                        (true, false)
+                    }
                 } else {
                     let prev_hover_rect = session.active_hover_rect;
-                    let prev_cursor = session.cursor_pos;
                     session.update_hover_with_modifiers(global, shift);
                     should_probe_ui_element = session.phase == SnipPhase::HoverDetect;
-                    let stayed_on_this_monitor = self.monitor.logical_bounds.contains(prev_cursor)
+                    let stayed_on_this_monitor = !crossed_monitor
+                        && self.monitor.logical_bounds.contains(prev_cursor)
                         && self.monitor.logical_bounds.contains(global);
                     if session.phase == SnipPhase::HoverDetect
                         && session.active_hover_rect == prev_hover_rect
@@ -1127,11 +1203,17 @@ impl SnipOverlayView {
                 // Repaint ONLY this monitor (never sibling displays) when cursor/affordance changes.
                 cx.notify();
             } else if self.native_reticle_supported && next_reticle != self.last_native_reticle {
-                self.sync_native_reticle(next_reticle, false, window, cx);
+                self.sync_native_reticle(
+                    next_reticle,
+                    next_cursor == CursorStyle::Crosshair,
+                    false,
+                    window,
+                    cx,
+                );
             }
         }
 
-        // Throttled background child UI element snapping (macOS AXUIElement when granted).
+        // Throttled background child UI element snapping (macOS AXUIElement targeting topmost PID).
         if should_probe_ui_element
             && self.last_ui_hit_test.elapsed() >= Duration::from_millis(50)
             && cx
@@ -1147,12 +1229,17 @@ impl SnipOverlayView {
             let gen_id = self.ui_hit_test_gen;
             let inspector = Arc::clone(&cx.global::<AppServices>().platform.inspector);
             let session_entity = self.session.clone();
+            let top_win = self.session.read(cx).topmost_window_at(global);
+            let target_pid = top_win.map(|(pid, _)| pid);
+            let parent_win_bounds = top_win.map(|(_, rect)| rect);
             let own_pid = std::process::id();
 
             cx.spawn(async move |weak, cx| {
                 let hit = cx
                     .background_executor()
-                    .spawn(async move { inspector.hit_test_ui_element(global, own_pid) })
+                    .spawn(
+                        async move { inspector.hit_test_ui_element(global, target_pid, own_pid) },
+                    )
                     .await;
                 if let Some(el) = hit {
                     let _ = weak.update(cx, |this, cx| {
@@ -1161,14 +1248,16 @@ impl SnipOverlayView {
                         }
                         session_entity.update(cx, |s, cx| {
                             if s.phase == SnipPhase::HoverDetect {
-                                // Only refine hover to a child UI control when smaller than the
-                                // top-level window (never enlarge beyond window bounds).
-                                let smaller = s.active_hover_rect.is_none_or(|win| {
-                                    el.bounds_logical.width <= win.width + 2.0
-                                        && el.bounds_logical.height <= win.height + 2.0
-                                });
-                                if smaller {
-                                    s.active_hover_rect = Some(el.bounds_logical);
+                                let clamped = match parent_win_bounds {
+                                    Some(win) => el.bounds_logical.intersect(win),
+                                    None => Some(el.bounds_logical),
+                                };
+                                if let Some(rect) = clamped
+                                    && rect.width >= 12.0
+                                    && rect.height >= 12.0
+                                    && rect.contains(s.cursor_pos)
+                                {
+                                    s.active_hover_rect = Some(rect);
                                     cx.notify();
                                 }
                             }
@@ -1181,16 +1270,7 @@ impl SnipOverlayView {
     }
 
     fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.finish_color_picker_drag_if_active(cx) {
-            return;
-        }
-        if self.finish_scrubber_if_active(cx) {
-            return;
-        }
-        self.session.update(cx, |session, cx| {
-            session.finish_drag();
-            cx.notify();
-        });
+        self.finish_all_pointer_drags(cx);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1291,9 +1371,11 @@ impl SnipOverlayView {
                 && !event.keystroke.modifiers.platform
                 && !event.keystroke.modifiers.control
             {
-                if !self.space_pressed {
-                    self.space_pressed = true;
-                    cx.notify();
+                if !self.session.read(cx).space_pressed {
+                    self.session.update(cx, |s, cx| {
+                        s.space_pressed = true;
+                        cx.notify();
+                    });
                 }
                 cx.stop_propagation();
                 return;
@@ -1456,6 +1538,26 @@ impl SnipOverlayView {
                     }
                 });
             }
+            "z" if cmd_mod && !mods.shift => {
+                let mut exited = false;
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft
+                        && !td.content.is_empty()
+                        && td.editing_item.is_none()
+                    {
+                        td.content.clear();
+                        td.cursor = 0;
+                        td.selection_anchor = None;
+                    } else {
+                        s.cancel_text_draft();
+                        exited = true;
+                    }
+                    cx.notify();
+                });
+                if exited {
+                    self.stop_caret_blink();
+                }
+            }
             "a" if cmd_mod => {
                 self.session.update(cx, |s, cx| {
                     if let Some(ref mut td) = s.text_draft {
@@ -1600,16 +1702,16 @@ impl SnipOverlayView {
     }
 
     fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key.as_str() == "space" && self.space_pressed {
-            self.space_pressed = false;
-            cx.notify();
+        if event.keystroke.key.as_str() == "space" && self.session.read(cx).space_pressed {
+            self.session.update(cx, |s, cx| {
+                s.space_pressed = false;
+                cx.notify();
+            });
         }
     }
 
     pub(crate) fn select_tool(&mut self, tool: AnnotationTool, cx: &mut Context<Self>) {
-        if let Some((id, val)) = self.scrubber.commit_typing() {
-            self.apply_scrubber_value(id, val, true, cx);
-        }
+        self.commit_pending_inputs(cx);
         self.scrubber.cancel_all();
         self.color_picker.close();
         self.session.update(cx, |s, cx| {
@@ -1775,13 +1877,28 @@ impl EntityInputHandler for SnipOverlayView {
         let prefix = line_str.get(..col_byte.min(line_str.len())).unwrap_or("");
         let fs = s.current_style.font_size.max(10.0);
         let line_h = fs * 1.35;
+        let (pad_x, pad_y) = match s.current_style.text_bg {
+            TextBackground::Filled => ((fs * 0.45).max(7.0), (fs * 0.22).max(4.0)),
+            TextBackground::Bordered => ((fs * 0.45).max(7.0) + 2.0, (fs * 0.22).max(4.0) + 2.0),
+            TextBackground::None => (0.0, 0.0),
+        };
         let caret_dx = if prefix.is_empty() {
             0.0
         } else {
             estimate_text_line_width(prefix, fs, td.bold)
         };
-        let x = sel.x - self.monitor.logical_bounds.x + td.origin.x + caret_dx;
-        let y = sel.y - self.monitor.logical_bounds.y + td.origin.y + line_idx as f32 * line_h;
+        let mut local_pt = Vec2::new(
+            td.origin.x + pad_x + caret_dx,
+            td.origin.y + pad_y + line_idx as f32 * line_h,
+        );
+        if let Some(ref editing) = td.editing_item
+            && editing.rotation_rad.abs() > 1e-4
+            && let Some(pivot) = editing.pivot()
+        {
+            local_pt = rotate_vec2(local_pt, pivot, editing.rotation_rad);
+        }
+        let x = sel.x - self.monitor.logical_bounds.x + local_pt.x;
+        let y = sel.y - self.monitor.logical_bounds.y + local_pt.y;
         Some(Bounds::new(
             point(
                 element_bounds.origin.x + px(x),
@@ -1885,11 +2002,22 @@ impl Render for SnipOverlayView {
         let desired_reticle = self.desired_reticle_spec(canvas_cursor, cx);
         let cursor_changed = canvas_cursor != self.last_rendered_cursor;
         self.last_rendered_cursor = canvas_cursor;
-        self.sync_native_reticle(desired_reticle, cursor_changed, window, cx);
+        self.sync_native_reticle(
+            desired_reticle,
+            canvas_cursor == CursorStyle::Crosshair,
+            cursor_changed,
+            window,
+            cx,
+        );
+        let root_cursor = if self.native_reticle_supported && desired_reticle.is_some() {
+            CursorStyle::Arrow
+        } else {
+            canvas_cursor
+        };
         let mut root = div()
             .key_context(key_ctx)
             .track_focus(&self.focus_handle)
-            .cursor(canvas_cursor)
+            .cursor(root_cursor)
             .relative()
             .size_full()
             .overflow_hidden()
@@ -2181,12 +2309,29 @@ impl Render for SnipOverlayView {
                 frame_box = frame_box.border_r_2();
             }
 
-            // Show dimension badge only on the monitor containing the selection's top-left corner.
-            let owns_badge = (rect.x - full_sel.x).abs() < 1.5 && (rect.y - full_sel.y).abs() < 1.5;
+            // Show dimension badge deterministically on ONE monitor (`badge_owner_display`),
+            // using the exact export backing scale (`effective_scale_for_rect`) so multi-DPI
+            // selections always display the exact exported pixel dimensions and never vanish when panned!
+            let (owns_badge, eff_scale) = {
+                let s = self.session.read(cx);
+                (
+                    s.badge_owner_display(full_sel) == Some(self.monitor.id),
+                    s.effective_scale_for_rect(full_sel),
+                )
+            };
             if owns_badge {
-                let badge_top = if rel_y >= 28.0 { -26.0 } else { 6.0 };
-                let phys_w = (full_sel.width * self.monitor.scale_factor).round() as u32;
-                let phys_h = (full_sel.height * self.monitor.scale_factor).round() as u32;
+                // Place badge inside the top-left corner (`+6px`) when near the top monitor edge OR
+                // when a bottom-of-screen selection places the floating toolbar directly ABOVE `rel_y`!
+                let toolbar_sits_above = phase == SnipPhase::Editing
+                    && (rel_y + rel_h + 120.0 > mon_bounds.height - 8.0)
+                    && rel_y >= 84.0;
+                let badge_top = if rel_y >= 28.0 && !toolbar_sits_above {
+                    -26.0
+                } else {
+                    6.0
+                };
+                let phys_w = (full_sel.width * eff_scale).round() as u32;
+                let phys_h = (full_sel.height * eff_scale).round() as u32;
                 let label = format!("{phys_w} × {phys_h}");
                 frame_box = frame_box.child(
                     div()

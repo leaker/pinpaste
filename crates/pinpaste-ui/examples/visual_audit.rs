@@ -112,6 +112,7 @@ fn main() {
             paths,
             tray_guard: None,
             hotkey_guard: None,
+            event_tx: None,
         });
 
         let config_entity =
@@ -1507,7 +1508,8 @@ async fn capture_all(
                 .iter()
                 .map(|i| i.scaled(scale))
                 .collect();
-            OffscreenCompositor::composite(&cropped, &scaled).expect("composite parity")
+            OffscreenCompositor::composite_with_scale(&cropped, &scaled, scale)
+                .expect("composite parity")
         });
         sleep_ms(cx, 220).await;
         capture_region_png(
@@ -1617,6 +1619,44 @@ async fn capture_all(
         ),
         &out_dir.join("10p_toolbar_fullscreen_bottom_centered.png"),
     )?;
+
+    // 2h-3b: Bottom-of-screen selection (`ToolbarVAnchor::Above`) + open HSV Color Picker popover ->
+    // verify the toolbar stays anchored 8px above the selection and NEVER jumps or clips!
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.select_rect(LogicalRect::new(
+                (mon_bounds.width * 0.5 - 260.0).max(16.0),
+                (mon_bounds.height - 220.0).max(120.0),
+                520.0,
+                200.0,
+            ));
+            cx.notify();
+        });
+    });
+    let _ = cx.update_window(ov0.into(), |view, _, cx| {
+        let v = view.downcast::<SnipOverlayView>().unwrap();
+        v.update(cx, |ov, cx| {
+            ov.open_color_picker_for_target(ColorTarget::Outline, cx);
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(
+            (mon_bounds.width * 0.5 - 420.0).max(0.0),
+            (mon_bounds.height - 640.0).max(0.0),
+            840.0,
+            620.0,
+        ),
+        &out_dir.join("10p2_toolbar_above_color_picker.png"),
+    )?;
+    let _ = cx.update_window(ov0.into(), |view, _, cx| {
+        let v = view.downcast::<SnipOverlayView>().unwrap();
+        v.update(cx, |ov, cx| {
+            ov.open_color_picker_for_target(ColorTarget::Stroke, cx);
+        });
+    });
 
     // 2h-4: Real interactive Rect post-draw workflow: draw default Red Hollow Rect via begin_drag ->
     // update_drag -> finish_drag, stay in Rect tool, and immediately apply StrokeAndFill + Dashed +

@@ -42,10 +42,11 @@ fn monitor_to_info(m: &xcap::Monitor) -> PlatformResult<MonitorInfo> {
         .map_err(|e| PlatformError::Capture(e.to_string()))?;
     let scale = m.scale_factor().unwrap_or(1.0).max(0.25);
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     let (logical_bounds, physical_bounds) = {
-        // On macOS, CoreGraphics CGDisplayBounds coordinates are in global logical points
-        // (top-left of primary monitor is (0, 0)), while captured pixels are backing pixels.
+        // On macOS (CoreGraphics CGDisplayBounds) and Linux (RandR / Wayland), `xcap::Monitor`
+        // reports monitor origin and size in global logical desktop points, while captured frames
+        // use physical backing pixels.
         let logical = LogicalRect::new(x as f32, y as f32, width as f32, height as f32);
         let phys = PhysicalRect::new(
             (x as f32 * scale).round() as i32,
@@ -56,8 +57,9 @@ fn monitor_to_info(m: &xcap::Monitor) -> PlatformResult<MonitorInfo> {
         (logical, phys)
     };
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     let (logical_bounds, physical_bounds) = {
+        // On Windows, `GetMonitorInfoW` returns physical pixels when Per-Monitor DPI aware.
         let phys = PhysicalRect::new(x, y, width, height);
         let logical = LogicalRect::new(
             x as f32 / scale,

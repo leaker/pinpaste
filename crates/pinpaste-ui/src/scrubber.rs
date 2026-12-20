@@ -400,16 +400,32 @@ impl<K: Copy + Eq> ScrubberState<K> {
                     .trim_end_matches('%')
                     .trim_end_matches('°')
                     .trim();
-                let mut clean = String::new();
-                for (idx, ch) in trimmed.chars().enumerate() {
-                    if ch == '-' && idx == 0 && allow_neg {
-                        clean.push('-');
-                    } else if ch.is_ascii_digit() {
-                        clean.push(ch);
+                if trimmed.starts_with('-') && allow_neg && trimmed.parse::<f32>().is_ok() {
+                    let mut clean = String::from("-");
+                    for ch in trimmed[1..].chars() {
+                        if ch.is_ascii_digit() && clean.len() < max_len {
+                            clean.push(ch);
+                        }
                     }
-                }
-                if !clean.is_empty() {
-                    edit.input.insert_str(&clean, max_len);
+                    edit.input.set_text(clean, false);
+                } else {
+                    let can_insert_neg = allow_neg
+                        && !edit.input.text.starts_with('-')
+                        && edit
+                            .input
+                            .selected_range()
+                            .map_or(edit.input.cursor == 0, |(s, _)| s == 0);
+                    let mut clean = String::new();
+                    for (idx, ch) in trimmed.chars().enumerate() {
+                        if ch == '-' && idx == 0 && can_insert_neg {
+                            clean.push('-');
+                        } else if ch.is_ascii_digit() {
+                            clean.push(ch);
+                        }
+                    }
+                    if !clean.is_empty() {
+                        edit.input.insert_str(&clean, max_len);
+                    }
                 }
                 eval_live(edit)
             }
@@ -692,5 +708,15 @@ mod tests {
             ScrubKeyOutcome::Editing
         );
         assert_eq!(st.typing_buffer(5), Some("4"));
+
+        // Pasting `-45°` into an unselected `-30` signed buffer replaces cleanly with `-45` (never `--45`)!
+        st.begin_pointer(6, 10.0, 10.0, -30.0, rot);
+        st.finish_pointer();
+        st.handle_key_down("right", None, none, || None, |_| {});
+        assert_eq!(
+            st.handle_key_down("v", Some("v"), cmd, || Some("-45°".into()), |_| {}),
+            ScrubKeyOutcome::LiveUpdate(6, -45.0)
+        );
+        assert_eq!(st.typing_buffer(6), Some("-45"));
     }
 }

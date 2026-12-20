@@ -65,6 +65,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXUIElementCreateSystemWide() -> *const c_void;
+    fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
     fn AXUIElementCopyElementAtPosition(
         application: *const c_void,
         x: f32,
@@ -297,7 +298,7 @@ pub fn set_ime_enabled(handle: RawWindowHandle, enabled: bool) -> PlatformResult
 }
 
 /// Configure a non-activating, click-through, always-on-top floating feedback toast HUD window
-/// (layer 27: above pins, below F1 snip overlays, never steals keyboard focus).
+/// (layer 27: above pins, below F1 snip overlays, never steals keyboard focus, excluded from capture).
 pub fn configure_toast_window(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
     let (_, window) = ns_view_and_window(handle)?;
     let frame = cg_rect_to_appkit_rect(bounds);
@@ -310,6 +311,7 @@ pub fn configure_toast_window(handle: RawWindowHandle, bounds: LogicalRect) -> P
             | NSWindowCollectionBehavior::FullScreenAuxiliary
             | NSWindowCollectionBehavior::Stationary,
     );
+    window.setSharingType(NSWindowSharingType::None);
     window.setHasShadow(true);
     window.setHidesOnDeactivate(false);
     window.setIgnoresMouseEvents(true);
@@ -332,7 +334,9 @@ pub fn hide_toast_window(handle: RawWindowHandle) -> PlatformResult<()> {
 /// notification that arrives after GPUI drops the window handle.
 pub fn prepare_close(handle: RawWindowHandle) -> PlatformResult<()> {
     let (view, window) = ns_view_and_window(handle)?;
+    view.discardCursorRects();
     window.invalidateCursorRectsForView(view);
+    window.disableCursorRects();
     NSCursor::arrowCursor().set();
     window.setAcceptsMouseMovedEvents(false);
     window.setIgnoresMouseEvents(true);
@@ -378,17 +382,39 @@ fn build_retina_reticle_cursor(spec: CursorReticleSpec) -> Option<Retained<NSCur
     ))
 }
 
+fn mouse_in_nswindow(window: &NSWindow) -> bool {
+    let loc = NSEvent::mouseLocation();
+    let frame = window.frame();
+    loc.x >= frame.origin.x
+        && loc.x < frame.origin.x + frame.size.width
+        && loc.y >= frame.origin.y
+        && loc.y < frame.origin.y + frame.size.height
+}
+
 /// Install or clear a hardware-composited Retina 2x `NSCursor` reticle on `handle`'s `NSView`.
 /// Flushes any pending GPUI cursor-rect invalidation before attaching the custom cursor rect
 /// so WindowServer tracks the reticle at native display refresh rate (60/120/240Hz) with 0ms lag.
 pub fn set_custom_reticle_cursor(
     handle: RawWindowHandle,
     spec: Option<CursorReticleSpec>,
+    fallback_crosshair: bool,
 ) -> PlatformResult<bool> {
     let (view, window) = ns_view_and_window(handle)?;
+    if window.ignoresMouseEvents() {
+        return Ok(false);
+    }
+    let pointer_inside = mouse_in_nswindow(&window);
     let Some(spec) = spec else {
+        view.discardCursorRects();
         window.invalidateCursorRectsForView(view);
         window.resetCursorRects();
+        if pointer_inside {
+            if fallback_crosshair {
+                NSCursor::crosshairCursor().set();
+            } else {
+                NSCursor::arrowCursor().set();
+            }
+        }
         return Ok(true);
     };
 
@@ -411,7 +437,9 @@ pub fn set_custom_reticle_cursor(
         window.resetCursorRects();
         view.discardCursorRects();
         view.addCursorRect_cursor(view.bounds(), &cursor);
-        cursor.set();
+        if pointer_inside {
+            cursor.set();
+        }
     }
     Ok(true)
 }
@@ -457,6 +485,12 @@ pub fn set_window_opacity(handle: RawWindowHandle, opacity: f32) -> PlatformResu
     Ok(())
 }
 
+pub fn set_window_shadow(handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    window.setHasShadow(enabled);
+    Ok(())
+}
+
 pub fn set_excluded_from_capture(handle: RawWindowHandle, excluded: bool) -> PlatformResult<()> {
     let (_, window) = ns_view_and_window(handle)?;
     window.setSharingType(if excluded {
@@ -497,13 +531,28 @@ pub fn capture_display_bgra(display_id: CGDirectDisplayID) -> PlatformResult<Bgr
         .ok_or_else(|| PlatformError::Capture("CGDataProvider::data returned null".into()))?;
     let raw = cf_data.to_vec();
     let row_bytes = width * 4;
+    if bytes_per_row < row_bytes {
+        return Err(PlatformError::Capture(format!(
+            "invalid CGImage bytes_per_row ({bytes_per_row} < {row_bytes}) for display {display_id}"
+        )));
+    }
+    let min_required = (height - 1) * bytes_per_row + row_bytes;
+    if raw.len() < min_required {
+        return Err(PlatformError::Capture(format!(
+            "truncated CGImage buffer ({} < {min_required}) for display {display_id}",
+            raw.len()
+        )));
+    }
 
     let pixels: Vec<u8> = if bytes_per_row == row_bytes {
-        raw
+        let mut exact = raw;
+        exact.truncate(row_bytes * height);
+        exact
     } else {
         let mut packed = Vec::with_capacity(row_bytes * height);
-        for row in raw.chunks_exact(bytes_per_row).take(height) {
-            packed.extend_from_slice(&row[..row_bytes]);
+        for row_idx in 0..height {
+            let start = row_idx * bytes_per_row;
+            packed.extend_from_slice(&raw[start..start + row_bytes]);
         }
         packed
     };
@@ -738,23 +787,38 @@ pub fn open_permission_settings(kind: PermissionKind) -> PlatformResult<()> {
 
 /// Hit-test the deepest UI control (button, text field, toolbar, card, etc.) under `pos`
 /// using macOS Accessibility (`AXUIElementCopyElementAtPosition`).
+/// Queries `target_pid` directly via `AXUIElementCreateApplication` when provided so PinPaste's
+/// own fullscreen `NS_SCREEN_SAVER_WINDOW_LEVEL` snip overlay never intercepts the hit test.
 /// Returns `None` instantly if Accessibility permission is not granted.
-pub fn hit_test_ui_element(pos: LogicalPoint, exclude_pid: u32) -> Option<DetectedElement> {
+pub fn hit_test_ui_element(
+    pos: LogicalPoint,
+    target_pid: Option<u32>,
+    exclude_pid: u32,
+) -> Option<DetectedElement> {
     // SAFETY: AXIsProcessTrusted is a pure read-only permission query.
     if !unsafe { AXIsProcessTrusted() } {
         return None;
     }
 
+    if let Some(pid) = target_pid
+        && (pid == 0 || pid == exclude_pid)
+    {
+        return None;
+    }
+
     // SAFETY: All CF/AX retained objects are released before returning.
     unsafe {
-        let system_wide = AXUIElementCreateSystemWide();
-        if system_wide.is_null() {
+        let root_ax = match target_pid {
+            Some(pid) => AXUIElementCreateApplication(pid as i32),
+            None => AXUIElementCreateSystemWide(),
+        };
+        if root_ax.is_null() {
             return None;
         }
 
         let mut element: *const c_void = std::ptr::null();
-        let err = AXUIElementCopyElementAtPosition(system_wide, pos.x, pos.y, &mut element);
-        CFRelease(system_wide);
+        let err = AXUIElementCopyElementAtPosition(root_ax, pos.x, pos.y, &mut element);
+        CFRelease(root_ax);
         if err != 0 || element.is_null() {
             return None;
         }
@@ -823,9 +887,19 @@ pub fn hit_test_ui_element(pos: LogicalPoint, exclude_pid: u32) -> Option<Detect
         }
         CFRelease(element);
 
-        if !valid_geom || cg_sz.width < 12.0 || cg_sz.height < 12.0 {
+        if !valid_geom
+            || cg_sz.width < 12.0
+            || cg_sz.height < 12.0
+            || matches!(role.as_str(), "AXApplication" | "AXMenuBar")
+        {
             return None;
         }
+
+        let center = CGPoint {
+            x: cg_pt.x + cg_sz.width * 0.5,
+            y: cg_pt.y + cg_sz.height * 0.5,
+        };
+        let display_id = display_id_at_cg_point(center);
 
         Some(DetectedElement {
             bounds_logical: LogicalRect::new(
@@ -834,7 +908,7 @@ pub fn hit_test_ui_element(pos: LogicalPoint, exclude_pid: u32) -> Option<Detect
                 cg_sz.width as f32,
                 cg_sz.height as f32,
             ),
-            display_id: DisplayId(0),
+            display_id: DisplayId(display_id as u64),
             z_order: -1,
             kind: DetectedKind::UiControl { role },
         })
@@ -860,6 +934,8 @@ pub fn recognize_text_png(png_bytes: &[u8]) -> PlatformResult<String> {
         let options = NSDictionary::<NSString, AnyObject>::new();
         let langs = NSArray::from_retained_slice(&[
             NSString::from_str("zh-Hans"),
+            NSString::from_str("zh-Hant"),
+            NSString::from_str("ja-JP"),
             NSString::from_str("en-US"),
         ]);
 
@@ -873,6 +949,7 @@ pub fn recognize_text_png(png_bytes: &[u8]) -> PlatformResult<String> {
             // VNRequestTextRecognitionLevelAccurate = 0
             let _: () = msg_send![&req, setRecognitionLevel: 0isize];
             let _: () = msg_send![&req, setUsesLanguageCorrection: true];
+            let _: () = msg_send![&req, setAutomaticallyDetectsLanguage: true];
             let _: () = msg_send![&req, setRecognitionLanguages: &*langs];
 
             let handler_alloc: *mut AnyObject = msg_send![handler_cls, alloc];

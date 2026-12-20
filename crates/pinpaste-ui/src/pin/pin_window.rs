@@ -24,11 +24,14 @@ use pinpaste_render::codec::encode_frame;
 use pinpaste_render::compositor::OffscreenCompositor;
 
 use crate::actions::{
-    CTX_PIN_WINDOW, ClosePin, CopyPin, CopyPinColor, FlipPinHorizontal, FlipPinVertical, HidePin,
-    OcrPin, PinNudgeDown, PinNudgeDownFast, PinNudgeLeft, PinNudgeLeftFast, PinNudgeRight,
-    PinNudgeRightFast, PinNudgeUp, PinNudgeUpFast, PinOpacityDown, PinOpacityUp, RedoPinAnnotation,
-    ResetPinScale, RotatePinCcw, RotatePinCw, SavePin, SavePinAs, TogglePinAnnotate,
-    TogglePinColorFormat, TogglePinColorPicker, TogglePinThumbnail, UndoPinAnnotation,
+    CTX_PIN_ANNOTATE, CTX_PIN_WINDOW, ClosePin, CopyPin, CopyPinColor, DeleteSelectedAnnotation,
+    FlipPinHorizontal, FlipPinVertical, HidePin, OcrPin, PinNudgeDown, PinNudgeDownFast,
+    PinNudgeLeft, PinNudgeLeftFast, PinNudgeRight, PinNudgeRightFast, PinNudgeUp, PinNudgeUpFast,
+    PinOpacityDown, PinOpacityUp, RedoPinAnnotation, ResetPinScale, RotatePinCcw, RotatePinCw,
+    SavePin, SavePinAs, SelectToolArrow, SelectToolBlur, SelectToolBrush, SelectToolEllipse,
+    SelectToolEraser, SelectToolMosaic, SelectToolRect, SelectToolSelect, SelectToolStepNumber,
+    TogglePinAnnotate, TogglePinColorFormat, TogglePinColorPicker, TogglePinThumbnail,
+    UndoPinAnnotation,
 };
 use crate::cursor::{
     annotation_handle_cursor, render_live_tool_reticle, tool_canvas_cursor, tool_reticle_spec,
@@ -90,11 +93,14 @@ impl PinWindowView {
         // as soon as the window becomes key without requiring a separate inner click.
         window.focus(&focus_handle, cx);
         let cfg = cx.global::<AppStore>().config.clone();
-        let initial_style = cfg
-            .read(cx)
-            .config
-            .snip
-            .style_for_tool(AnnotationTool::Arrow);
+        let initial_style = {
+            let snip_cfg = &cfg.read(cx).config.snip;
+            if snip_cfg.remember_last_tool {
+                snip_cfg.style_for_tool(AnnotationTool::Arrow)
+            } else {
+                AnnotationStyle::default_for_tool(AnnotationTool::Arrow)
+            }
+        };
         let native_reticle_supported = cx
             .global::<AppServices>()
             .platform
@@ -236,6 +242,43 @@ impl PinWindowView {
         cx.notify();
     }
 
+    fn select_pin_tool(&mut self, tool: AnnotationTool, cx: &mut Context<Self>) {
+        if !self.annotating {
+            return;
+        }
+        self.active_tool = tool;
+        if tool.has_persistent_style() {
+            let snip_cfg = &cx.global::<AppStore>().config.read(cx).config.snip;
+            self.annotate_style = if snip_cfg.remember_last_tool {
+                snip_cfg.style_for_tool(tool)
+            } else {
+                AnnotationStyle::default_for_tool(tool)
+            };
+        }
+        self.pin.update(cx, |p, cx| {
+            p.annotations.selected_id = None;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn delete_selected_pin_annotation(&mut self, cx: &mut Context<Self>) -> bool {
+        let removed = self.pin.update(cx, |p, cx| {
+            if let Some(id) = p.annotations.selected_id
+                && p.annotations.remove_by_id(id)
+            {
+                cx.notify();
+                true
+            } else {
+                false
+            }
+        });
+        if removed && let Some(mgr) = self.manager.upgrade() {
+            PinManager::schedule_backup(mgr, cx);
+        }
+        removed
+    }
+
     fn hit_tolerance(&self, window: &Window, cx: &Context<Self>) -> f32 {
         let vp_w = f32::from(window.viewport_size().width).max(1.0);
         let (base_w, _) = Self::effective_base_size(self.pin.read(cx));
@@ -280,13 +323,7 @@ impl PinWindowView {
         match tool {
             AnnotationTool::Select => {
                 let hit = self.pin.update(cx, |p, cx| {
-                    let found = p
-                        .annotations
-                        .items
-                        .iter()
-                        .rev()
-                        .find(|i| i.hit_test(local, tol))
-                        .cloned();
+                    let found = hit_test_pin_visual_topmost(&p.annotations.items, local, tol);
                     p.annotations.selected_id = found.as_ref().map(|i| i.id);
                     cx.notify();
                     found
@@ -567,13 +604,8 @@ impl PinWindowView {
 
     fn erase_pin_annotation_at(&mut self, local: Vec2, tol: f32, cx: &mut Context<Self>) {
         let erased = self.pin.update(cx, |p, cx| {
-            let hit_id = p
-                .annotations
-                .items
-                .iter()
-                .rev()
-                .find(|item| item.hit_test(local, tol))
-                .map(|i| i.id);
+            let hit_id =
+                hit_test_pin_visual_topmost(&p.annotations.items, local, tol).map(|i| i.id);
             if let Some(id) = hit_id {
                 let removed = p.annotations.remove_by_id(id);
                 if removed {
@@ -633,6 +665,7 @@ impl PinWindowView {
     fn sync_native_reticle(
         &mut self,
         desired: Option<CursorReticleSpec>,
+        fallback_crosshair: bool,
         force_reapply: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -648,7 +681,7 @@ impl PinWindowView {
         let handle = window.window_handle();
         let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
         gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
-            let _ = ext.set_custom_reticle_cursor(raw, desired);
+            let _ = ext.set_custom_reticle_cursor(raw, desired, fallback_crosshair);
         });
     }
 
@@ -677,7 +710,13 @@ impl PinWindowView {
             if next_cursor != self.last_rendered_cursor || needs_software_reticle {
                 cx.notify();
             } else if self.native_reticle_supported && next_reticle != self.last_native_reticle {
-                self.sync_native_reticle(next_reticle, false, window, cx);
+                self.sync_native_reticle(
+                    next_reticle,
+                    next_cursor == CursorStyle::Crosshair,
+                    false,
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -724,12 +763,7 @@ impl PinWindowView {
                     }
                 }
                 if self.active_tool == AnnotationTool::Select
-                    && pin
-                        .annotations
-                        .items
-                        .iter()
-                        .rev()
-                        .any(|i| i.hit_test(local, tol))
+                    && hit_test_pin_visual_topmost(&pin.annotations.items, local, tol).is_some()
                 {
                     return CursorStyle::OpenHand;
                 }
@@ -780,6 +814,19 @@ impl PinWindowView {
             let local = self.viewport_to_base(event.position, window, cx);
             let tol = self.hit_tolerance(window, cx);
             self.begin_pin_annotation(local, tol, cx);
+            return;
+        }
+
+        // Left-clicking while the live Pin Color Picker is active samples & copies the pixel
+        // under the cursor and exits picker mode cleanly instead of dragging or double-clicking!
+        if event.button == MouseButton::Left && self.pin.read(cx).color_picker_active {
+            window.focus(&self.focus_handle, cx);
+            self.hover_local = Some((f32::from(event.position.x), f32::from(event.position.y)));
+            self.copy_color_from_pin(window, cx);
+            self.pin.update(cx, |p, cx| {
+                p.color_picker_active = false;
+                cx.notify();
+            });
             return;
         }
 
@@ -853,24 +900,9 @@ impl PinWindowView {
     }
 
     fn close_self(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // In annotation mode, Delete/Backspace deletes the selected annotation first instead of destroying the pin.
         if self.annotating {
-            let removed = self.pin.update(cx, |p, cx| {
-                if let Some(id) = p.annotations.selected_id
-                    && p.annotations.remove_by_id(id)
-                {
-                    cx.notify();
-                    true
-                } else {
-                    false
-                }
-            });
-            if removed {
-                if let Some(mgr) = self.manager.upgrade() {
-                    PinManager::schedule_backup(mgr, cx);
-                }
-                return;
-            }
+            let _ = self.delete_selected_pin_annotation(cx);
+            return;
         }
         let pin_id = self.pin.read(cx).id;
         if let Some(manager) = self.manager.upgrade() {
@@ -1215,40 +1247,62 @@ impl PinWindowView {
     fn copy_pin_to_clipboard(&mut self, cx: &mut Context<Self>) {
         let pin = self.pin.read(cx).clone();
         let platform = Arc::clone(&cx.global::<AppServices>().platform);
-        let (copied_msg, toast_copied) = {
+        let (copied_msg, toast_copied, toast_failed) = {
             let s = &cx.global::<AppStore>().config.read(cx).strings;
-            (s.hud.copied.clone(), s.toast.pin_copied.clone())
+            (
+                s.hud.copied.clone(),
+                s.toast.pin_copied.clone(),
+                s.toast.snip_copy_failed.clone(),
+            )
         };
-        self.show_hud(copied_msg, cx);
 
-        cx.spawn(async move |_, cx| {
-            let ok = cx
+        cx.spawn(async move |weak, cx| {
+            let res = cx
                 .background_executor()
                 .spawn(async move {
                     match &pin.content {
                         PinContent::Image { .. } | PinContent::ImageFile { .. } => {
-                            if let Some(frame) = composited_export_frame(&pin)
-                                && let Ok(png) = encode_frame(&frame, OutputImageFormat::Png, 92)
-                            {
-                                return platform.clipboard.write_image_png(&png).is_ok();
-                            }
-                            false
+                            let frame = composited_export_frame(&pin)
+                                .ok_or_else(|| "missing image frame".to_string())?;
+                            let png = encode_frame(&frame, OutputImageFormat::Png, 92)
+                                .map_err(|e| e.to_string())?;
+                            platform
+                                .clipboard
+                                .write_image_png(&png)
+                                .map_err(|e| e.to_string())
                         }
-                        PinContent::PlainText { text, .. } => {
-                            platform.clipboard.write_text(text).is_ok()
-                        }
-                        PinContent::RichHtml { document, .. } => platform
+                        PinContent::PlainText { text, .. } => platform
                             .clipboard
-                            .write_text(&document.to_plain_text())
-                            .is_ok(),
-                        PinContent::ColorSwatch { source_text, .. } => {
-                            platform.clipboard.write_text(source_text).is_ok()
+                            .write_text(text)
+                            .map_err(|e| e.to_string()),
+                        PinContent::RichHtml { raw_html, document } => platform
+                            .clipboard
+                            .write_html(raw_html, &document.to_plain_text())
+                            .map_err(|e| e.to_string()),
+                        PinContent::ColorSwatch { color, source_text } => {
+                            let payload = if pin.color_format == ColorFormat::Hex
+                                && !source_text.trim().is_empty()
+                            {
+                                source_text.clone()
+                            } else {
+                                color.format(pin.color_format)
+                            };
+                            platform
+                                .clipboard
+                                .write_text(&payload)
+                                .map_err(|e| e.to_string())
                         }
                     }
                 })
                 .await;
-            if ok {
-                cx.update(|cx| ToastManager::success(toast_copied, None, cx));
+            match res {
+                Ok(()) => {
+                    let _ = weak.update(cx, |this, cx| this.show_hud(copied_msg, cx));
+                    cx.update(|cx| ToastManager::success(toast_copied, None, cx));
+                }
+                Err(err) => {
+                    cx.update(|cx| ToastManager::error(toast_failed, Some(err), cx));
+                }
             }
         })
         .detach();
@@ -1445,6 +1499,7 @@ impl PinWindowView {
 
     fn render_mini_annotate_bar(
         &self,
+        vp_w: f32,
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1468,6 +1523,9 @@ impl PinWindowView {
             self.annotate_style.color
         };
         let delay = Duration::from_millis(200);
+        let compact = vp_w < 360.0;
+        let btn_sz = if compact { 20.0 } else { 24.0 };
+        let icon_sz = if compact { 12.0 } else { 14.0 };
 
         let tools: [(AnnotationTool, Icon, String); 8] = [
             (AnnotationTool::Select, Icon::Select, tb.select.clone()),
@@ -1487,11 +1545,11 @@ impl PinWindowView {
         let mut bar = div()
             .id("pin-mini-annotate-bar")
             .absolute()
-            .left(px(6.0))
-            .right(px(6.0))
-            .bottom(px(6.0))
-            .px_1p5()
-            .py_1()
+            .left(px(4.0))
+            .right(px(4.0))
+            .bottom(px(4.0))
+            .px(px(if compact { 4.0 } else { 6.0 }))
+            .py(px(if compact { 3.0 } else { 4.0 }))
             .rounded_lg()
             .border_1()
             .border_color(palette.toolbar_border)
@@ -1510,7 +1568,15 @@ impl PinWindowView {
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.annotating {
+                        this.finish_pin_annotation(cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            );
 
         for (idx, (tool, icon, label)) in tools.into_iter().enumerate() {
             let selected = active_tool == tool;
@@ -1522,8 +1588,8 @@ impl PinWindowView {
             bar = bar.child(
                 div()
                     .id(("pin-tool", idx))
-                    .w(px(24.0))
-                    .h(px(24.0))
+                    .w(px(btn_sz))
+                    .h(px(btn_sz))
                     .rounded_md()
                     .flex()
                     .items_center()
@@ -1547,38 +1613,31 @@ impl PinWindowView {
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.active_tool = tool;
-                            if tool.has_persistent_style() {
-                                this.annotate_style = cx
-                                    .global::<AppStore>()
-                                    .config
-                                    .read(cx)
-                                    .config
-                                    .snip
-                                    .style_for_tool(tool);
-                            }
-                            this.pin.update(cx, |p, cx| {
-                                p.annotations.selected_id = None;
-                                cx.notify();
-                            });
-                            cx.notify();
+                            this.select_pin_tool(tool, cx);
                         }),
                     )
-                    .child(icon.render(14.0, fg)),
+                    .child(icon.render(icon_sz, fg)),
             );
         }
 
-        bar = bar.child(div().w(px(1.0)).h(px(14.0)).mx_1().bg(palette.divider));
+        if !compact {
+            bar = bar.child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(palette.divider));
+        }
 
-        for (c_idx, color) in PIN_MINI_COLORS.into_iter().enumerate() {
+        let color_slice: &[Rgba8] = if compact {
+            &PIN_MINI_COLORS[..4]
+        } else {
+            &PIN_MINI_COLORS
+        };
+        for (c_idx, &color) in color_slice.iter().enumerate() {
             let selected = color_distance(active_color, color) <= 12;
             let hex = ((color.r as u32) << 16) | ((color.g as u32) << 8) | (color.b as u32);
             let hex_label = format!("#{hex:06X}");
             bar = bar.child(
                 div()
                     .id(("pin-color", c_idx))
-                    .w(px(18.0))
-                    .h(px(18.0))
+                    .w(px(if compact { 15.0 } else { 18.0 }))
+                    .h(px(if compact { 15.0 } else { 18.0 }))
                     .rounded_full()
                     .cursor_pointer()
                     .flex()
@@ -1802,6 +1861,32 @@ impl PinWindowView {
     }
 }
 
+fn hit_test_pin_visual_topmost(
+    items: &[AnnotationItem],
+    local: Vec2,
+    tolerance: f32,
+) -> Option<AnnotationItem> {
+    let tier = |it: &AnnotationItem| -> u8 {
+        if it.is_redaction() {
+            0
+        } else if matches!(it.geometry, AnnotationGeometry::Spotlight { .. }) {
+            1
+        } else {
+            2
+        }
+    };
+    for target_tier in [2u8, 1, 0] {
+        if let Some(found) = items
+            .iter()
+            .rev()
+            .find(|item| tier(item) == target_tier && item.hit_test(local, tolerance))
+        {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
 fn is_non_trivial_pin_annotation(item: &AnnotationItem) -> bool {
     match &item.geometry {
         AnnotationGeometry::Rect { min, max, .. }
@@ -1821,7 +1906,7 @@ fn is_non_trivial_pin_annotation(item: &AnnotationItem) -> bool {
                     .sum::<f32>()
                     >= 3.0
         }
-        AnnotationGeometry::Freehand { points, .. } => points.len() >= 2,
+        AnnotationGeometry::Freehand { points, .. } => !points.is_empty(),
         AnnotationGeometry::Mosaic { strokes, .. }
         | AnnotationGeometry::GaussianBlur { strokes, .. } => !strokes.is_empty(),
         AnnotationGeometry::StepNumber { .. } | AnnotationGeometry::Text { .. } => true,
@@ -1864,7 +1949,7 @@ pub(crate) fn composited_export_frame(pin: &PinItem) -> Option<BgraFrame> {
         .iter()
         .map(|i| i.scaled(export_scale))
         .collect();
-    OffscreenCompositor::composite(&base, &scaled)
+    OffscreenCompositor::composite_with_scale(&base, &scaled, export_scale)
         .ok()
         .or(Some(base))
 }
@@ -1878,7 +1963,7 @@ fn build_transformed_assets(pin: &PinItem) -> (Option<Arc<BgraFrame>>, Option<Ar
 }
 
 fn render_rich_spans(spans: &[RichSpan], palette: ThemePalette) -> AnyElement {
-    let mut row = div().flex().flex_wrap().items_baseline().gap_0p5();
+    let mut row = div().flex().flex_wrap().items_baseline();
     for span in spans {
         let mut el = div().child(span.text.clone());
         if span.style.bold {
@@ -1901,30 +1986,42 @@ fn render_rich_spans(spans: &[RichSpan], palette: ThemePalette) -> AnyElement {
     row.into_any_element()
 }
 
-fn render_rich_document(doc: &RichDocument, palette: ThemePalette) -> AnyElement {
+fn render_rich_document(
+    doc: &RichDocument,
+    scale: f32,
+    thumbnail_mode: bool,
+    palette: ThemePalette,
+) -> AnyElement {
+    let sc = if thumbnail_mode {
+        0.72
+    } else {
+        scale.clamp(0.45, 4.0)
+    };
     let mut col = div()
         .size_full()
         .min_w_0()
         .overflow_hidden()
-        .p_3()
+        .p(px((12.0 * sc).round()))
         .bg(palette.pin_text_bg)
-        .text_sm()
+        .text_size(px((14.0 * sc).clamp(9.0, 56.0)))
+        .line_height(px((20.0 * sc).clamp(13.0, 78.0)))
         .text_color(palette.text_secondary)
         .flex()
         .flex_col()
-        .gap_1p5();
+        .gap(px((6.0 * sc).clamp(2.0, 24.0)));
 
     for block in &doc.blocks {
         match block {
             RichBlock::Heading { level, spans } => {
                 let sz = match level {
-                    1 => 20.0,
-                    2 => 17.0,
-                    _ => 15.0,
+                    1 => 20.0 * sc,
+                    2 => 17.0 * sc,
+                    _ => 15.0 * sc,
                 };
                 col = col.child(
                     div()
-                        .text_size(px(sz))
+                        .text_size(px(sz.clamp(10.0, 72.0)))
+                        .line_height(px((sz * 1.32).clamp(13.0, 96.0)))
                         .font_weight(FontWeight::BOLD)
                         .text_color(palette.text_primary)
                         .child(render_rich_spans(spans, palette)),
@@ -1945,12 +2042,13 @@ fn render_rich_document(doc: &RichDocument, palette: ThemePalette) -> AnyElement
             RichBlock::CodeBlock { code } => {
                 col = col.child(
                     div()
-                        .p_2()
+                        .p(px((8.0 * sc).clamp(4.0, 28.0)))
                         .rounded_sm()
                         .bg(palette.code_bg)
                         .border_1()
                         .border_color(palette.panel_border)
-                        .text_xs()
+                        .text_size(px((12.0 * sc).clamp(8.5, 48.0)))
+                        .line_height(px((17.0 * sc).clamp(12.0, 66.0)))
                         .text_color(palette.text_primary)
                         .child(code.clone()),
                 );
@@ -1976,6 +2074,7 @@ impl Render for PinWindowView {
             thumbnail_mode,
             color_picker_active,
             color_format,
+            pin_scale,
             content_clone,
             eff_base_w,
             pin_ann_items,
@@ -1989,6 +2088,7 @@ impl Render for PinWindowView {
                 pin.thumbnail_mode,
                 pin.color_picker_active,
                 pin.color_format,
+                pin.transform.scale,
                 pin.content.clone(),
                 bw,
                 pin.annotations.items.clone(),
@@ -2010,11 +2110,27 @@ impl Render for PinWindowView {
         let desired_reticle = self.desired_pin_reticle(pin_cursor, window, cx);
         let cursor_changed = pin_cursor != self.last_rendered_cursor;
         self.last_rendered_cursor = pin_cursor;
-        self.sync_native_reticle(desired_reticle, cursor_changed, window, cx);
+        self.sync_native_reticle(
+            desired_reticle,
+            pin_cursor == CursorStyle::Crosshair,
+            cursor_changed,
+            window,
+            cx,
+        );
+        let root_cursor = if self.native_reticle_supported && desired_reticle.is_some() {
+            CursorStyle::Arrow
+        } else {
+            pin_cursor
+        };
+        let key_ctx = if self.annotating {
+            CTX_PIN_ANNOTATE
+        } else {
+            CTX_PIN_WINDOW
+        };
         let mut container = div()
-            .key_context(CTX_PIN_WINDOW)
+            .key_context(key_ctx)
             .track_focus(&self.focus_handle)
-            .cursor(pin_cursor)
+            .cursor(root_cursor)
             .relative()
             .size_full()
             .overflow_hidden()
@@ -2037,16 +2153,57 @@ impl Render for PinWindowView {
             .on_action(cx.listener(|this, _: &ClosePin, window, cx| {
                 this.close_self(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &DeleteSelectedAnnotation, _, cx| {
+                let _ = this.delete_selected_pin_annotation(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectToolSelect, _, cx| {
+                this.select_pin_tool(AnnotationTool::Select, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectToolRect, _, cx| {
+                this.select_pin_tool(AnnotationTool::Rect, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectToolEllipse, _, cx| {
+                this.select_pin_tool(AnnotationTool::Ellipse, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectToolArrow, _, cx| {
+                this.select_pin_tool(AnnotationTool::Arrow, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectToolBrush, _, cx| {
+                this.select_pin_tool(AnnotationTool::Brush, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectToolStepNumber, _, cx| {
+                this.select_pin_tool(AnnotationTool::StepNumber, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectToolMosaic, _, cx| {
+                this.select_pin_tool(AnnotationTool::Mosaic, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectToolBlur, _, cx| {
+                this.select_pin_tool(AnnotationTool::Mosaic, cx);
+                this.annotate_style.mosaic_effect = MosaicEffect::Blur;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SelectToolEraser, _, cx| {
+                this.select_pin_tool(AnnotationTool::Eraser, cx);
+            }))
             .on_action(cx.listener(|this, _: &CopyPin, _, cx| {
                 this.copy_pin_to_clipboard(cx);
             }))
             .on_action(cx.listener(|this, _: &SavePin, _, cx| {
+                if !this.is_image_pin(cx) {
+                    return;
+                }
                 this.save_pin_to_file(cx);
             }))
             .on_action(cx.listener(|this, _: &SavePinAs, _, cx| {
+                if !this.is_image_pin(cx) {
+                    return;
+                }
                 this.save_pin_as(cx);
             }))
             .on_action(cx.listener(|this, _: &OcrPin, _, cx| {
+                if !this.is_image_pin(cx) {
+                    return;
+                }
                 this.ocr_pin(cx);
             }))
             .on_action(cx.listener(|this, _: &ResetPinScale, window, cx| {
@@ -2092,6 +2249,9 @@ impl Render for PinWindowView {
                 });
             }))
             .on_action(cx.listener(|this, _: &TogglePinColorPicker, window, cx| {
+                if !this.is_image_pin(cx) {
+                    return;
+                }
                 let turning_on = !this.pin.read(cx).color_picker_active;
                 if turning_on && this.annotating {
                     this.toggle_annotate_mode(window, cx);
@@ -2132,6 +2292,9 @@ impl Render for PinWindowView {
                 this.nudge_pin(10.0, 0.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &RotatePinCw, window, cx| {
+                if !this.is_image_pin(cx) {
+                    return;
+                }
                 this.pin.update(cx, |p, cx| {
                     let (old_w, old_h) = Self::effective_base_size(p);
                     p.transform.rotate_cw_90();
@@ -2141,6 +2304,9 @@ impl Render for PinWindowView {
                 this.apply_rotation_swap(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RotatePinCcw, window, cx| {
+                if !this.is_image_pin(cx) {
+                    return;
+                }
                 this.pin.update(cx, |p, cx| {
                     let (old_w, old_h) = Self::effective_base_size(p);
                     p.transform.rotate_ccw_90();
@@ -2150,6 +2316,9 @@ impl Render for PinWindowView {
                 this.apply_rotation_swap(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FlipPinHorizontal, _, cx| {
+                if !this.is_image_pin(cx) {
+                    return;
+                }
                 this.pin.update(cx, |p, cx| {
                     let (cur_w, _) = Self::effective_base_size(p);
                     p.transform.toggle_flip_x();
@@ -2162,6 +2331,9 @@ impl Render for PinWindowView {
                 }
             }))
             .on_action(cx.listener(|this, _: &FlipPinVertical, _, cx| {
+                if !this.is_image_pin(cx) {
+                    return;
+                }
                 this.pin.update(cx, |p, cx| {
                     let (_, cur_h) = Self::effective_base_size(p);
                     p.transform.toggle_flip_y();
@@ -2192,33 +2364,78 @@ impl Render for PinWindowView {
             PinContent::ColorSwatch { color, source_text } => {
                 let swatch_hex =
                     ((color.r as u32) << 16) | ((color.g as u32) << 8) | (color.b as u32);
-                container = container
-                    .flex()
-                    .flex_col()
-                    .bg(palette.panel_bg)
-                    .child(div().flex_1().w_full().bg(rgb(swatch_hex)))
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .flex()
-                            .flex_col()
-                            .text_xs()
-                            .text_color(palette.text_primary)
-                            .child(source_text.clone())
-                            .child(color.format(ColorFormat::Rgb)),
-                    );
+                if thumbnail_mode {
+                    container = container
+                        .flex()
+                        .flex_col()
+                        .bg(palette.panel_bg)
+                        .child(div().flex_1().w_full().bg(rgb(swatch_hex)))
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .text_size(px(10.0))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_color(palette.text_primary)
+                                .child(color.format(ColorFormat::Hex)),
+                        );
+                } else {
+                    let secondary = if color_format == ColorFormat::Hex {
+                        color.format(ColorFormat::Rgb)
+                    } else {
+                        color.format(color_format)
+                    };
+                    container = container
+                        .flex()
+                        .flex_col()
+                        .bg(palette.panel_bg)
+                        .child(div().flex_1().w_full().bg(rgb(swatch_hex)))
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .flex()
+                                .flex_col()
+                                .text_xs()
+                                .text_color(palette.text_primary)
+                                .child(source_text.clone())
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(palette.text_secondary)
+                                        .child(secondary),
+                                ),
+                        );
+                }
             }
-            PinContent::PlainText { text, .. } => {
+            PinContent::PlainText { text, font_size } => {
+                let sc = if thumbnail_mode {
+                    0.72
+                } else {
+                    pin_scale.clamp(0.45, 4.0)
+                };
+                let fs = (font_size.max(11.0) * sc).clamp(9.0, 56.0);
+                let pad = if thumbnail_mode {
+                    6.0
+                } else {
+                    (12.0 * sc).clamp(6.0, 32.0)
+                };
                 container = container
-                    .p_3()
+                    .p(px(pad))
                     .bg(palette.pin_text_bg)
-                    .text_sm()
+                    .text_size(px(fs))
+                    .line_height(px(fs * 1.42))
                     .text_color(palette.text_primary)
                     .child(div().w_full().min_w_0().child(text.clone()));
             }
             PinContent::RichHtml { document, .. } => {
-                container = container.child(render_rich_document(document, palette));
+                container = container.child(render_rich_document(
+                    document,
+                    pin_scale,
+                    thumbnail_mode,
+                    palette,
+                ));
             }
         }
 
@@ -2281,7 +2498,8 @@ impl Render for PinWindowView {
 
         // Compact floating mini annotation toolbar while Pin annotation mode (`Space`) is active.
         if self.annotating && !thumbnail_mode {
-            container = container.child(self.render_mini_annotate_bar(palette, cx));
+            let vp_w = f32::from(window.viewport_size().width).max(1.0);
+            container = container.child(self.render_mini_annotate_bar(vp_w, palette, cx));
         }
 
         // Live color picker overlay pill when enabled on image pins.
@@ -2348,23 +2566,26 @@ impl Render for PinWindowView {
         }
 
         // Brief auto-fading HUD badge for zoom %, opacity %, rotation, copy, save, color copy.
+        // Anchored at top-right while annotating so it never overlaps the bottom mini-toolbar!
         if let Some(ref msg) = self.hud_message {
-            let hud_bottom = if self.annotating { 46.0 } else { 6.0 };
-            container = container.child(
-                div()
-                    .absolute()
-                    .right(px(6.0))
-                    .bottom(px(hud_bottom))
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(palette.toolbar_bg)
-                    .border_1()
-                    .border_color(palette.toolbar_border)
-                    .text_xs()
-                    .text_color(palette.text_primary)
-                    .child(msg.clone()),
-            );
+            let mut hud_el = div()
+                .absolute()
+                .right(px(6.0))
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .bg(palette.toolbar_bg)
+                .border_1()
+                .border_color(palette.toolbar_border)
+                .text_xs()
+                .text_color(palette.text_primary)
+                .child(msg.clone());
+            hud_el = if self.annotating {
+                hud_el.top(px(6.0))
+            } else {
+                hud_el.bottom(px(6.0))
+            };
+            container = container.child(hud_el);
         }
 
         container

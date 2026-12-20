@@ -217,22 +217,27 @@ impl MonitorInfo {
     pub fn logical_rect_to_local_physical(&self, global_rect: LogicalRect) -> Option<PhysicalRect> {
         let clipped = global_rect.intersect(self.logical_bounds)?;
         let scale = self.scale_factor.max(0.25);
-        let local_x = ((clipped.x - self.logical_bounds.x) * scale).round() as i32;
-        let local_y = ((clipped.y - self.logical_bounds.y) * scale).round() as i32;
-        let width = (clipped.width * scale).round().max(0.0) as u32;
-        let height = (clipped.height * scale).round().max(0.0) as u32;
-
-        let clamped_x = local_x.clamp(0, self.physical_bounds.width as i32);
-        let clamped_y = local_y.clamp(0, self.physical_bounds.height as i32);
-        let max_w = self.physical_bounds.width.saturating_sub(clamped_x as u32);
-        let max_h = self.physical_bounds.height.saturating_sub(clamped_y as u32);
-        let final_w = width.min(max_w);
-        let final_h = height.min(max_h);
+        let max_w = self.physical_bounds.width as i32;
+        let max_h = self.physical_bounds.height as i32;
+        let x0 = ((clipped.x - self.logical_bounds.x) * scale)
+            .round()
+            .clamp(0.0, max_w as f32) as i32;
+        let y0 = ((clipped.y - self.logical_bounds.y) * scale)
+            .round()
+            .clamp(0.0, max_h as f32) as i32;
+        let x1 = ((clipped.right() - self.logical_bounds.x) * scale)
+            .round()
+            .clamp(x0 as f32, max_w as f32) as i32;
+        let y1 = ((clipped.bottom() - self.logical_bounds.y) * scale)
+            .round()
+            .clamp(y0 as f32, max_h as f32) as i32;
+        let final_w = (x1 - x0) as u32;
+        let final_h = (y1 - y0) as u32;
 
         if final_w == 0 || final_h == 0 {
             None
         } else {
-            Some(PhysicalRect::new(clamped_x, clamped_y, final_w, final_h))
+            Some(PhysicalRect::new(x0, y0, final_w, final_h))
         }
     }
 }

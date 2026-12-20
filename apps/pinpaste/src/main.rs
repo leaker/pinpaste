@@ -26,19 +26,33 @@ fn main() {
 }
 
 fn single_instance_key() -> String {
+    let raw_user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "default".to_string());
+    let user_slug: String = raw_user
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+
     #[cfg(target_os = "macos")]
     {
         // On macOS, `single-instance` opens a literal file path for `flock`.
-        // Always place it in the system temp dir so `.app` launches (cwd `/`) succeed
-        // and never pollute the current working directory.
+        // Scope per-user in the system temp dir so `.app` launches (cwd `/`) succeed,
+        // never pollute the working directory, and never collide across OS user accounts.
         std::env::temp_dir()
-            .join("dev.pinpaste.single-instance.lock")
+            .join(format!("dev.pinpaste.single-instance.{user_slug}.lock"))
             .to_string_lossy()
             .into_owned()
     }
     #[cfg(not(target_os = "macos"))]
     {
-        "dev.pinpaste.single-instance".to_string()
+        format!("dev.pinpaste.single-instance.{user_slug}")
     }
 }
 

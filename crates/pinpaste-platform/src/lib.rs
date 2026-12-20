@@ -154,4 +154,7 @@ pub fn preferred_system_locale() -> Option<String> {
 pub fn configure_background_agent_policy() {
     #[cfg(target_os = "macos")]
     macos::configure_accessory_policy();
+
+    #[cfg(target_os = "windows")]
+    windows::configure_dpi_awareness();
 }

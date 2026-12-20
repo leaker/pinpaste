@@ -70,3 +70,7 @@ pub fn set_excluded_from_capture(_handle: RawWindowHandle, _excluded: bool) -> P
 pub fn set_ime_enabled(_handle: RawWindowHandle, _enabled: bool) -> PlatformResult<()> {
     Ok(())
 }
+
+pub fn set_window_shadow(_handle: RawWindowHandle, _enabled: bool) -> PlatformResult<()> {
+    Ok(())
+}

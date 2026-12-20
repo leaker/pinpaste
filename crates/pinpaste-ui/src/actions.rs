@@ -75,6 +75,7 @@ actions!(
 pub const CTX_SNIP_OVERLAY: &str = "SnipOverlay";
 pub const CTX_SNIP_TEXT_INPUT: &str = "SnipTextInput";
 pub const CTX_PIN_WINDOW: &str = "PinWindow";
+pub const CTX_PIN_ANNOTATE: &str = "PinAnnotate";
 
 pub fn default_keybindings() -> Vec<KeyBinding> {
     #[cfg(target_os = "macos")]
@@ -92,6 +93,11 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-s", SavePinAs, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("cmd-z", UndoPinAnnotation, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("cmd-shift-z", RedoPinAnnotation, Some(CTX_PIN_WINDOW)),
+        KeyBinding::new("cmd-c", CopyPin, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("cmd-s", SavePin, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("cmd-shift-s", SavePinAs, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("cmd-z", UndoPinAnnotation, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("cmd-shift-z", RedoPinAnnotation, Some(CTX_PIN_ANNOTATE)),
     ];
 
     #[cfg(not(target_os = "macos"))]
@@ -108,6 +114,11 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-s", SavePinAs, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("ctrl-z", UndoPinAnnotation, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("ctrl-shift-z", RedoPinAnnotation, Some(CTX_PIN_WINDOW)),
+        KeyBinding::new("ctrl-c", CopyPin, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("ctrl-s", SavePin, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("ctrl-shift-s", SavePinAs, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("ctrl-z", UndoPinAnnotation, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("ctrl-shift-z", RedoPinAnnotation, Some(CTX_PIN_ANNOTATE)),
     ];
 
     let mut bindings = vec![
@@ -146,6 +157,7 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("n", SelectToolStepNumber, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("7", SelectToolMosaic, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("8", SelectToolText, Some(CTX_SNIP_OVERLAY)),
+        KeyBinding::new("9", SelectToolBlur, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("0", SelectToolEraser, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new(
             "backspace",
@@ -178,6 +190,33 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-r", RotatePinCcw, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("1", FlipPinHorizontal, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("2", FlipPinVertical, Some(CTX_PIN_WINDOW)),
+        // Pin in-place annotation mode bindings (`1`–`7`, `N`, `0`, `V` switch tools instead of flipping/resetting pin,
+        // and `Del`/`Backspace` only deletes the selected annotation without destroying the pin!)
+        KeyBinding::new("escape", HidePin, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("space", TogglePinAnnotate, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new(
+            "backspace",
+            DeleteSelectedAnnotation,
+            Some(CTX_PIN_ANNOTATE),
+        ),
+        KeyBinding::new("delete", DeleteSelectedAnnotation, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("v", SelectToolSelect, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("1", SelectToolRect, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("2", SelectToolEllipse, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("3", SelectToolArrow, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("5", SelectToolBrush, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("n", SelectToolStepNumber, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("7", SelectToolMosaic, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("9", SelectToolBlur, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("0", SelectToolEraser, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("up", PinNudgeUp, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("down", PinNudgeDown, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("left", PinNudgeLeft, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("right", PinNudgeRight, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("shift-up", PinNudgeUpFast, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("shift-down", PinNudgeDownFast, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("shift-left", PinNudgeLeftFast, Some(CTX_PIN_ANNOTATE)),
+        KeyBinding::new("shift-right", PinNudgeRightFast, Some(CTX_PIN_ANNOTATE)),
     ];
     bindings.extend(primary_bindings);
     bindings

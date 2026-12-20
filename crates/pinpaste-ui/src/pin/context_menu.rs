@@ -14,7 +14,7 @@ use crate::theme::ThemePalette;
 
 pub const PIN_MENU_WIDTH: f32 = 236.0;
 pub const PIN_MENU_HEIGHT_IMAGE: f32 = 492.0;
-pub const PIN_MENU_HEIGHT_NON_IMAGE: f32 = 256.0;
+pub const PIN_MENU_HEIGHT_NON_IMAGE: f32 = 240.0;
 
 /// Unclipped floating context menu popup window anchored to the global right-click position.
 /// Works identically even on tiny (e.g. 48x48 or 84x84 thumbnail) pin windows without clipping.

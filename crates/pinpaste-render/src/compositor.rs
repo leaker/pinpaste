@@ -5,9 +5,10 @@ use std::sync::{Arc, OnceLock};
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationItem, ArrowStyle, MosaicEffect, STEP_BADGE_FONT_BYTES,
     STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, TextEffect, compute_arrow_head,
-    compute_tapered_arrow_polygon, decorative_ellipse_borders, decorative_rect_borders,
-    estimate_text_line_width, inv_rotate_vec2, point_in_rounded_rect, rotate_vec2,
-    rounded_rect_points, step_badge_digit_color, step_badge_font_size, text_annotation_box,
+    compute_tapered_arrow_polygon, decorative_ellipse_borders_scaled,
+    decorative_rect_borders_scaled, estimate_text_line_width, inv_rotate_vec2,
+    point_in_rounded_rect, rotate_vec2, rounded_rect_points, step_badge_digit_color,
+    step_badge_font_size, text_annotation_box, text_annotation_box_scaled,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, PhysicalRect, Vec2};
@@ -514,7 +515,7 @@ impl OffscreenCompositor {
         displays: &[&CapturedDisplay],
         selection: LogicalRect,
     ) -> Result<(BgraFrame, f32), RenderError> {
-        let mut overlapping: Vec<(&CapturedDisplay, LogicalRect)> = displays
+        let overlapping: Vec<(&CapturedDisplay, LogicalRect)> = displays
             .iter()
             .filter_map(|d| Some((*d, selection.intersect(d.monitor.logical_bounds)?)))
             .collect();
@@ -526,21 +527,31 @@ impl OffscreenCompositor {
             });
         }
 
-        // Fast exact 1:1 physical crop when the selection lies completely on a single display.
+        // Fast exact 1:1 physical crop ONLY when the selection lies completely inside a single display
+        // (if partially off-monitor, fall through to the selection-sized canvas so `(0,0)` stays anchored
+        // to `(selection.x, selection.y)` and annotations never shift!).
         if overlapping.len() == 1 {
-            let (disp, _) = overlapping.remove(0);
-            let phys = disp
-                .monitor
-                .logical_rect_to_local_physical(selection)
-                .ok_or(RenderError::InvalidDimensions {
-                    width: 0,
-                    height: 0,
-                })?;
-            let cropped = Self::crop_frame(&disp.frame, phys)?;
-            return Ok((cropped, disp.monitor.scale_factor));
+            let (disp, inter) = overlapping[0];
+            let eps = 0.5 / disp.monitor.scale_factor.max(0.25);
+            let fully_inside = (inter.x - selection.x).abs() <= eps
+                && (inter.y - selection.y).abs() <= eps
+                && (inter.width - selection.width).abs() <= eps
+                && (inter.height - selection.height).abs() <= eps;
+            if fully_inside {
+                let phys = disp
+                    .monitor
+                    .logical_rect_to_local_physical(selection)
+                    .ok_or(RenderError::InvalidDimensions {
+                        width: 0,
+                        height: 0,
+                    })?;
+                let cropped = Self::crop_frame(&disp.frame, phys)?;
+                return Ok((cropped, disp.monitor.scale_factor));
+            }
         }
 
-        // Cross-display selection: assemble slices onto a unified canvas at the highest overlapping scale.
+        // Cross-display or partial-off-display selection: assemble slices onto a unified canvas at
+        // the highest overlapping scale using telescoping endpoint rounding (zero 1px seams!).
         let out_scale = overlapping
             .iter()
             .map(|(d, _)| d.monitor.scale_factor)
@@ -553,12 +564,23 @@ impl OffscreenCompositor {
             let Some(src_rect) = disp.monitor.logical_rect_to_local_physical(inter) else {
                 continue;
             };
-            let dst_x0 = ((inter.x - selection.x) * out_scale).round().max(0.0) as u32;
-            let dst_y0 = ((inter.y - selection.y) * out_scale).round().max(0.0) as u32;
-            let dst_w = ((inter.width * out_scale).round().max(1.0) as u32)
-                .min(out_w.saturating_sub(dst_x0));
-            let dst_h = ((inter.height * out_scale).round().max(1.0) as u32)
-                .min(out_h.saturating_sub(dst_y0));
+            let dst_x0 = ((inter.x - selection.x) * out_scale)
+                .round()
+                .clamp(0.0, out_w as f32) as u32;
+            let dst_x1 = ((inter.right() - selection.x) * out_scale)
+                .round()
+                .clamp(dst_x0 as f32, out_w as f32) as u32;
+            let dst_y0 = ((inter.y - selection.y) * out_scale)
+                .round()
+                .clamp(0.0, out_h as f32) as u32;
+            let dst_y1 = ((inter.bottom() - selection.y) * out_scale)
+                .round()
+                .clamp(dst_y0 as f32, out_h as f32) as u32;
+            let dst_w = dst_x1 - dst_x0;
+            let dst_h = dst_y1 - dst_y0;
+            if dst_w == 0 || dst_h == 0 {
+                continue;
+            }
 
             for dy in 0..dst_h {
                 let sy = src_rect.y as u32
@@ -766,6 +788,18 @@ impl OffscreenCompositor {
         base: &BgraFrame,
         annotations: &[AnnotationItem],
     ) -> Result<BgraFrame, RenderError> {
+        Self::composite_with_scale(base, annotations, 1.0)
+    }
+
+    /// Composite already-scaled `annotations` onto `base`, passing `ui_scale` (e.g. `2.0` on
+    /// Retina exports) so borders, dashes, spotlight rims, pill paddings, and text effects match
+    /// live GPUI preview pixel-for-pixel at any DPI.
+    pub fn composite_with_scale(
+        base: &BgraFrame,
+        annotations: &[AnnotationItem],
+        ui_scale: f32,
+    ) -> Result<BgraFrame, RenderError> {
+        let sc = ui_scale.clamp(0.5, 4.0);
         let mut pixmap =
             Pixmap::new(base.width, base.height).ok_or(RenderError::PixmapAllocationFailed)?;
 
@@ -820,10 +854,10 @@ impl OffscreenCompositor {
 
         // Pass 2: Unified spotlight dimming mask (all spotlight cutouts remain bright together,
         // and annotations drawn afterward stay sharp above the dimmed surround).
-        render_spotlights(&mut pixmap, annotations);
+        render_spotlights(&mut pixmap, annotations, sc);
 
         for item in annotations {
-            render_annotation(&mut pixmap, item);
+            render_annotation(&mut pixmap, item, sc);
         }
 
         // Convert premultiplied RGBA pixmap back to straight BGRA.
@@ -902,20 +936,26 @@ fn make_paint(color: Rgba8, opacity: f32) -> Paint<'static> {
     paint
 }
 
-fn make_stroke(width: f32, dash: StrokeDash) -> Stroke {
-    make_stroke_with_dash_base(width, width, dash)
+fn make_stroke_scaled(width: f32, dash: StrokeDash, sc: f32) -> Stroke {
+    make_stroke_with_dash_base_scaled(width, width, dash, sc)
 }
 
 /// Build a `tiny-skia` stroke whose dash/gap lengths derive from `dash_base_w` (the primary stroke
 /// width), keeping dual-sided outer contours 1:1 phase-locked to dashed primary strokes!
-fn make_stroke_with_dash_base(width: f32, dash_base_w: f32, dash: StrokeDash) -> Stroke {
-    let sw = width.max(1.0);
-    let base = dash_base_w.max(1.0);
+fn make_stroke_with_dash_base_scaled(
+    width: f32,
+    dash_base_w: f32,
+    dash: StrokeDash,
+    sc: f32,
+) -> Stroke {
+    let sw = width.max(sc);
+    let base = dash_base_w.max(sc);
     let skia_dash = match dash {
         StrokeDash::Solid => None,
-        StrokeDash::Dashed => {
-            SkiaStrokeDash::new(vec![(base * 3.0).max(6.0), (base * 2.0).max(4.0)], 0.0)
-        }
+        StrokeDash::Dashed => SkiaStrokeDash::new(
+            vec![(base * 3.0).max(6.0 * sc), (base * 2.0).max(4.0 * sc)],
+            0.0,
+        ),
     };
     Stroke {
         width: sw,
@@ -931,7 +971,7 @@ fn make_stroke_with_dash_base(width: f32, dash_base_w: f32, dash: StrokeDash) ->
 }
 
 /// Dim every pixel outside the union of `AnnotationGeometry::Spotlight` rounded rects (supports rotation).
-fn render_spotlights(pixmap: &mut Pixmap, annotations: &[AnnotationItem]) {
+fn render_spotlights(pixmap: &mut Pixmap, annotations: &[AnnotationItem], sc: f32) {
     let mut cutouts: Vec<(f32, f32, f32, f32, f32, f32)> = Vec::new();
     let mut mask_color = Rgba8::rgb(24, 24, 27);
     let mut mask_opacity = 0.58_f32;
@@ -996,7 +1036,7 @@ fn render_spotlights(pixmap: &mut Pixmap, annotations: &[AnnotationItem]) {
 
     // Crisp subtle inner highlight ring on each cutout so spotlights stay legible on dark themes.
     let rim_paint = make_paint(Rgba8::rgb(244, 244, 245), 0.35);
-    let rim_stroke = make_stroke(1.5, StrokeDash::Solid);
+    let rim_stroke = make_stroke_scaled(1.5 * sc, StrokeDash::Solid, sc);
     for (x0, y0, x1, y1, r, rot) in cutouts {
         if let Some(path) = build_rounded_rect_path(x0, y0, x1, y1, r) {
             let xform = if rot.abs() > 1e-5 {
@@ -1019,13 +1059,13 @@ fn item_rotation_transform(item: &AnnotationItem) -> Transform {
     }
 }
 
-fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
-    let alpha = ((item.style.color.a as f32 / 255.0) * item.style.opacity).clamp(0.0, 1.0);
+fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem, sc: f32) {
+    let base_opacity = item.style.opacity.clamp(0.0, 1.0);
     let paint = make_paint(item.style.color, item.style.opacity);
     let fill_paint = make_paint(item.style.effective_fill_color(), item.style.opacity);
     let ow = item.style.outline_width.max(0.0);
     let outline_paint = make_paint(item.style.outline_color, item.style.opacity);
-    let stroke = make_stroke(item.style.stroke_width, item.style.stroke_dash);
+    let stroke = make_stroke_scaled(item.style.stroke_width, item.style.stroke_dash, sc);
     let xform = item_rotation_transform(item);
 
     match &item.geometry {
@@ -1048,7 +1088,7 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
             }
 
             // Pass 2: Decorative Inner / Dual (Both Sides) / Outer border (on top of fill, beneath primary stroke)
-            for contour in decorative_rect_borders(
+            for contour in decorative_rect_borders_scaled(
                 x0,
                 y0,
                 x1,
@@ -1059,6 +1099,7 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 ow,
                 item.style.stroke_align,
                 item.style.stroke_dash,
+                sc,
             )
             .into_iter()
             .flatten()
@@ -1070,10 +1111,11 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                     contour.y1,
                     contour.corner_radius,
                 ) {
-                    let o_stroke = make_stroke_with_dash_base(
+                    let o_stroke = make_stroke_with_dash_base_scaled(
                         contour.stroke_width,
                         item.style.stroke_width,
                         contour.dash,
+                        sc,
                     );
                     pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
                 }
@@ -1100,13 +1142,14 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
             }
 
             // Pass 2: Decorative Inner / Dual (Both Sides) / Outer border
-            for contour in decorative_ellipse_borders(
+            for contour in decorative_ellipse_borders_scaled(
                 *radii,
                 item.style.has_stroke(),
                 item.style.stroke_width,
                 ow,
                 item.style.stroke_align,
                 item.style.stroke_dash,
+                sc,
             )
             .into_iter()
             .flatten()
@@ -1118,10 +1161,11 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                     center.y + contour.radii.y,
                 ) && let Some(path) = PathBuilder::from_oval(rect)
                 {
-                    let o_stroke = make_stroke_with_dash_base(
+                    let o_stroke = make_stroke_with_dash_base_scaled(
                         contour.stroke_width,
                         item.style.stroke_width,
                         contour.dash,
+                        sc,
                     );
                     pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
                 }
@@ -1144,11 +1188,12 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                     pb.line_to(pt.x, pt.y);
                 }
                 if let Some(path) = pb.finish() {
-                    if ow > 0.5 {
-                        let o_stroke = make_stroke_with_dash_base(
-                            item.style.stroke_width.max(1.0) + ow * 2.0,
+                    if ow > 0.5 * sc {
+                        let o_stroke = make_stroke_with_dash_base_scaled(
+                            item.style.stroke_width.max(sc) + ow * 2.0,
                             item.style.stroke_width,
                             item.style.stroke_dash,
+                            sc,
                         );
                         pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
                     }
@@ -1172,8 +1217,8 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                     }
                     pb.close();
                     if let Some(path) = pb.finish() {
-                        if ow > 0.5 {
-                            let o_stroke = make_stroke(ow * 2.0, StrokeDash::Solid);
+                        if ow > 0.5 * sc {
+                            let o_stroke = make_stroke_scaled(ow * 2.0, StrokeDash::Solid, sc);
                             pixmap.stroke_path(
                                 &path,
                                 &outline_paint,
@@ -1236,13 +1281,14 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 };
 
                 // Outer contour pass drawn completely underneath the shaft + heads so joins stay clean.
-                if ow > 0.5 {
-                    let shaft_o = make_stroke_with_dash_base(
-                        item.style.stroke_width.max(1.0) + ow * 2.0,
+                if ow > 0.5 * sc {
+                    let shaft_o = make_stroke_with_dash_base_scaled(
+                        item.style.stroke_width.max(sc) + ow * 2.0,
                         item.style.stroke_width,
                         item.style.stroke_dash,
+                        sc,
                     );
-                    let head_o = make_stroke(ow * 2.0, StrokeDash::Solid);
+                    let head_o = make_stroke_scaled(ow * 2.0, StrokeDash::Solid, sc);
                     if let Some(ref p) = shaft_path {
                         pixmap.stroke_path(
                             p,
@@ -1275,21 +1321,38 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
             points,
             is_highlighter,
         } => {
-            if points.len() >= 2 {
-                let sw_base = if *is_highlighter {
-                    item.style.stroke_width.max(4.0)
-                } else {
-                    item.style.stroke_width.max(1.0)
-                };
-                let draw_stroke = make_stroke(sw_base, StrokeDash::Solid);
+            let sw_base = if *is_highlighter {
+                item.style.stroke_width.max(4.0 * sc)
+            } else {
+                item.style.stroke_width.max(sc)
+            };
+            if points.len() == 1 {
+                let p0 = points[0].pos;
+                let r = sw_base * 0.5;
+                if ow > 0.5 * sc {
+                    let ro = r + ow;
+                    if let Some(rect) = Rect::from_ltrb(p0.x - ro, p0.y - ro, p0.x + ro, p0.y + ro)
+                        && let Some(path) = PathBuilder::from_oval(rect)
+                    {
+                        pixmap.fill_path(&path, &outline_paint, FillRule::Winding, xform, None);
+                    }
+                }
+                if let Some(rect) = Rect::from_ltrb(p0.x - r, p0.y - r, p0.x + r, p0.y + r)
+                    && let Some(path) = PathBuilder::from_oval(rect)
+                {
+                    pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
+                }
+            } else if points.len() >= 2 {
+                let draw_stroke = make_stroke_scaled(sw_base, StrokeDash::Solid, sc);
                 let mut pb = PathBuilder::new();
                 pb.move_to(points[0].pos.x, points[0].pos.y);
                 for pt in &points[1..] {
                     pb.line_to(pt.pos.x, pt.pos.y);
                 }
                 if let Some(path) = pb.finish() {
-                    if ow > 0.5 {
-                        let o_stroke = make_stroke(sw_base + ow * 2.0, StrokeDash::Solid);
+                    if ow > 0.5 * sc {
+                        let o_stroke =
+                            make_stroke_scaled(sw_base + ow * 2.0, StrokeDash::Solid, sc);
                         pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
                     }
                     pixmap.stroke_path(&path, &paint, &draw_stroke, xform, None);
@@ -1312,20 +1375,20 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
         } => {
             let mut style = item.style;
             style.text_bold = style.text_bold || *bold;
-            let (bmin, bmax) = text_annotation_box(*origin, content, &style);
+            let (bmin, bmax) = text_annotation_box_scaled(*origin, content, &style, sc);
             let pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
             render_text_svg(
                 pixmap,
                 *origin,
                 pivot,
                 content,
-                style.font_size.max(10.0),
-                1.0,
+                style.font_size.max(10.0 * sc),
+                sc,
                 style.color,
                 style.fill_color,
                 style.outline_color,
                 style.outline_width.max(0.0),
-                alpha,
+                base_opacity,
                 style.text_bold,
                 style.text_italic,
                 style.text_bg,
@@ -1343,11 +1406,11 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 pixmap,
                 *center,
                 *number,
-                radius.max(10.0),
+                radius.max(10.0 * sc),
                 item.style.color,
                 item.style.outline_color,
                 ow,
-                alpha,
+                base_opacity,
                 item.rotation_rad,
             );
         }
@@ -1685,8 +1748,8 @@ fn render_text_bitmap_internal(
             TextEffect::Emboss3d => 16.0,
         })
     .ceil();
-    let extra_right = (style.font_size.max(10.0) * 0.55).max(14.0)
-        + if draft_opts.is_some() { 12.0 } else { 0.0 };
+    let extra_right = (style.font_size.max(10.0) * 0.85).max(18.0)
+        + if draft_opts.is_some() { 14.0 } else { 0.0 };
 
     let corners = [
         Vec2::new(bmin.x - fx_pad, bmin.y - fx_pad),
@@ -1725,7 +1788,7 @@ fn render_text_bitmap_internal(
 
     let shifted_origin = Vec2::new((origin.x - min_x) * sc, (origin.y - min_y) * sc);
     let shifted_pivot = Vec2::new((pivot.x - min_x) * sc, (pivot.y - min_y) * sc);
-    let alpha = ((style.color.a as f32 / 255.0) * style.opacity).clamp(0.0, 1.0);
+    let base_opacity = style.opacity.clamp(0.0, 1.0);
     let caret_phys = render_text_svg(
         &mut pixmap,
         shifted_origin,
@@ -1737,7 +1800,7 @@ fn render_text_bitmap_internal(
         style.fill_color,
         style.outline_color,
         style.outline_width.max(0.0) * sc,
-        alpha,
+        base_opacity,
         style.text_bold,
         style.text_italic,
         style.text_bg,
@@ -1869,9 +1932,12 @@ fn render_text_svg(
         acc_byte += l.len() + 1;
     }
 
-    let glow_outer_std = (font_size * 0.22).clamp(2.8, 10.0);
-    let glow_inner_std = (font_size * 0.08).clamp(1.2, 4.0);
-    let shadow_std = (font_size * 0.11).clamp(1.5, 5.0);
+    let glow_outer_std = (font_size * 0.22).clamp(2.8 * sc, 10.0 * sc);
+    let glow_inner_std = (font_size * 0.08).clamp(1.2 * sc, 4.0 * sc);
+    let shadow_std = (font_size * 0.11).clamp(1.5 * sc, 5.0 * sc);
+    let fg_op = ((color.a as f32 / 255.0) * opacity).clamp(0.0, 1.0);
+    let bg_op = ((bg_color.a as f32 / 255.0) * opacity).clamp(0.0, 1.0);
+    let out_op = ((outline_color.a as f32 / 255.0) * opacity).clamp(0.0, 1.0);
     if text_effect == TextEffect::Shadow {
         defs.push_str(&format!(
             r#"<filter id="pp_shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{shadow_std:.2}" /></filter>"#
@@ -1990,14 +2056,14 @@ fn render_text_svg(
                 outline_color.g,
                 outline_color.b,
                 glyph_stroke_w,
-                opacity,
+                out_op,
             ));
         }
 
         // 3. Crisp foreground glyph fill (tagged with `pp_line_{idx}` so background pills hug exact shaped text width)
         body.push_str(&format!(
             r#"<text id="pp_line_{idx}" x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" fill-opacity="{:.3}">{escaped}</text>"#,
-            x, y, font_size, color.r, color.g, color.b, opacity,
+            x, y, font_size, color.r, color.g, color.b, fg_op,
         ));
 
         // 4. Invisible shaped measurement probes for mid-text caret, selection, and IME underline
@@ -2134,7 +2200,7 @@ fn render_text_svg(
                         bg_color.r,
                         bg_color.g,
                         bg_color.b,
-                        (opacity * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (bg_op * 255.0).round().clamp(0.0, 255.0) as u8,
                     ));
                     pixmap_mut.fill_path(&path, &p, FillRule::Winding, xform, None);
                 }
@@ -2156,7 +2222,7 @@ fn render_text_svg(
                         bg_color.r,
                         bg_color.g,
                         bg_color.b,
-                        (opacity * 0.88 * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (bg_op * 0.88 * 255.0).round().clamp(0.0, 255.0) as u8,
                     ));
                     pixmap_mut.fill_path(&path, &fill_p, FillRule::Winding, xform, None);
 
@@ -2168,7 +2234,7 @@ fn render_text_svg(
                         color.r,
                         color.g,
                         color.b,
-                        (opacity * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (fg_op * 255.0).round().clamp(0.0, 255.0) as u8,
                     ));
                     let stroke = Stroke {
                         width: border,
@@ -2296,10 +2362,12 @@ fn render_step_number_svg(
 ) {
     let font_size = step_badge_font_size(radius, number);
     let digit = step_badge_digit_color(fill_color);
+    let fill_op = ((fill_color.a as f32 / 255.0) * opacity).clamp(0.0, 1.0);
+    let out_op = ((outline_color.a as f32 / 255.0) * opacity).clamp(0.0, 1.0);
     let ring_attrs = if outline_width > 0.5 {
         format!(
             r#"stroke="rgb({},{},{})" stroke-opacity="{:.3}" stroke-width="{:.1}""#,
-            outline_color.r, outline_color.g, outline_color.b, opacity, outline_width
+            outline_color.r, outline_color.g, outline_color.b, out_op, outline_width
         )
     } else {
         r#"stroke="none""#.to_string()
@@ -2348,7 +2416,7 @@ fn render_step_number_svg(
         dr = digit.r,
         dg = digit.g,
         db = digit.b,
-        op = opacity,
+        op = fill_op,
         ring_attrs = ring_attrs,
         tx = tx,
         ty = ty,
@@ -3839,5 +3907,59 @@ mod tests {
                 text_geo.clone(),
             );
         }
+    }
+
+    #[test]
+    fn partial_off_monitor_crop_preserves_annotation_coords_and_2x_scale_composites_single_point_dab()
+     {
+        // Monitor 2x Retina at (0, 0, 200, 150) -> 400x300 physical pixels filled with bright blue
+        let mon_frame = BgraFrame::from_rgba(400, 300, &[30, 120, 240, 255].repeat(400 * 300));
+        let disp = CapturedDisplay {
+            monitor: pinpaste_core::geometry::MonitorInfo {
+                id: pinpaste_core::geometry::DisplayId(1),
+                name: "Retina".into(),
+                is_primary: true,
+                logical_bounds: LogicalRect::new(0.0, 0.0, 200.0, 150.0),
+                physical_bounds: PhysicalRect::new(0, 0, 400, 300),
+                scale_factor: 2.0,
+            },
+            frame: mon_frame,
+            mosaic_cache: None,
+            blur_cache: None,
+        };
+        // Selection (-20, -10, 120, 90) extends 20pt left and 10pt above the monitor!
+        // Output canvas MUST still be 240x180 physical pixels so local annotation coords stay 1:1!
+        let sel = LogicalRect::new(-20.0, -10.0, 120.0, 90.0);
+        let (cropped, scale) = OffscreenCompositor::crop_displays(&[&disp], sel).unwrap();
+        assert!((scale - 2.0).abs() < 1e-4);
+        assert_eq!((cropped.width, cropped.height), (240, 180));
+        // Top-left (-20,-10) is off-monitor (transparent black), while local (30, 20) -> monitor (10, 10) -> phys (60, 40) is blue!
+        assert_eq!(cropped.pixel_at(5, 5).unwrap().a, 0);
+        assert_eq!(
+            cropped.pixel_at(60, 40).unwrap(),
+            Rgba8::new(30, 120, 240, 255)
+        );
+
+        // Single-point Freehand dab at local (50, 40) -> phys (100, 80) renders solid red ink at 2x!
+        use pinpaste_core::annotation::{AnnotationTool, StrokePoint};
+        let mut brush_st = AnnotationStyle::default_for_tool(AnnotationTool::Brush);
+        brush_st.color = Rgba8::rgb(239, 68, 68);
+        brush_st.stroke_width = 8.0;
+        brush_st.outline_width = 2.0;
+        brush_st.outline_color = Rgba8::rgb(255, 255, 255);
+        let dab = AnnotationItem::new(
+            brush_st,
+            AnnotationGeometry::Freehand {
+                points: vec![StrokePoint {
+                    pos: Vec2::new(50.0, 40.0),
+                    pressure: 1.0,
+                }],
+                is_highlighter: false,
+            },
+        )
+        .scaled(scale);
+        let out = OffscreenCompositor::composite_with_scale(&cropped, &[dab], scale).unwrap();
+        let center_px = out.pixel_at(100, 80).unwrap();
+        assert_eq!(center_px, Rgba8::new(239, 68, 68, 255));
     }
 }

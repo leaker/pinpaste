@@ -71,9 +71,9 @@ PinPaste runs quietly in the system tray / menu bar with no Dock or taskbar clut
 | Snipping | `C` / `Shift` | Copy pixel color / cycle HEX, RGB, HSL |
 | Snipping | `WASD` or Arrow keys (`+Shift`) | Nudge selection by 1px (10px with `Shift`) |
 | Snipping | `,` / `.` | Previous / next screenshot history |
-| Snipping | `V` / `1`–`8` / `H` / `N` / `0` | Select / Rect..Text / Spotlight (`H`) / Step (`N`) / Eraser |
+| Snipping | `V` / `1`–`9` / `H` / `N` / `0` | Select / Rect..Blur / Spotlight (`H`) / Step (`N`) / Eraser |
 | Snipping | `Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z` / `Del` | Undo / Redo / Delete selected annotation |
-| Snipping | `Esc` / Right-click | Step back or cancel |
+| Snipping | `Esc` / Right-click | Cancel snip (`Esc`), or step back / re-select (Right-click) |
 | Pin Window | Scroll / `Cmd/Ctrl+Scroll` / `-` `=` | Zoom around cursor / adjust opacity |
 | Pin Window | Drag / Arrow keys (`+Shift`) | Move pin (1px / 10px nudge) |
 | Pin Window | `Space` | Toggle in-place pin annotation mode |

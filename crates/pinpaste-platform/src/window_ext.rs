@@ -178,6 +178,12 @@ pub trait WindowExtender: Send + Sync {
     /// Kept disabled everywhere except while actively editing inline `Text` annotations.
     fn set_ime_enabled(&self, handle: RawWindowHandle, enabled: bool) -> PlatformResult<()>;
 
+    /// Enable or disable the OS native drop shadow on floating pin windows.
+    fn set_window_shadow(&self, handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+        let _ = (handle, enabled);
+        Ok(())
+    }
+
     /// Whether this platform supports hardware-composited custom cursor reticles (`NSCursor` on macOS)
     /// so pointer-following circles move at native display refresh rate with zero UI re-renders.
     fn supports_native_reticle_cursor(&self) -> bool {
@@ -185,14 +191,17 @@ pub trait WindowExtender: Send + Sync {
     }
 
     /// Install or clear a hardware-composited cursor reticle over `handle`.
+    /// When `spec` is `None`, `fallback_crosshair` selects whether an active pointer inside
+    /// `handle` should immediately revert to the system crosshair or arrow cursor.
     /// Returns `Ok(true)` when handled natively by the OS cursor compositor, or `Ok(false)` to
     /// fall back to software reticle rendering.
     fn set_custom_reticle_cursor(
         &self,
         handle: RawWindowHandle,
         spec: Option<CursorReticleSpec>,
+        fallback_crosshair: bool,
     ) -> PlatformResult<bool> {
-        let _ = (handle, spec);
+        let _ = (handle, spec, fallback_crosshair);
         Ok(false)
     }
 }
@@ -442,6 +451,23 @@ impl WindowExtender for DefaultWindowExtender {
         }
     }
 
+    fn set_window_shadow(&self, handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
+        #[cfg(target_os = "macos")]
+        return crate::macos::set_window_shadow(handle, enabled);
+
+        #[cfg(target_os = "windows")]
+        return crate::windows::set_window_shadow(handle, enabled);
+
+        #[cfg(target_os = "linux")]
+        return crate::linux::set_window_shadow(handle, enabled);
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            let _ = (handle, enabled);
+            Ok(())
+        }
+    }
+
     fn supports_native_reticle_cursor(&self) -> bool {
         cfg!(target_os = "macos")
     }
@@ -450,13 +476,14 @@ impl WindowExtender for DefaultWindowExtender {
         &self,
         handle: RawWindowHandle,
         spec: Option<CursorReticleSpec>,
+        fallback_crosshair: bool,
     ) -> PlatformResult<bool> {
         #[cfg(target_os = "macos")]
-        return crate::macos::set_custom_reticle_cursor(handle, spec);
+        return crate::macos::set_custom_reticle_cursor(handle, spec, fallback_crosshair);
 
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (handle, spec);
+            let _ = (handle, spec, fallback_crosshair);
             Ok(false)
         }
     }

@@ -29,5 +29,7 @@
     <true/>
     <key>NSScreenCaptureUsageDescription</key>
     <string>PinPaste requires Screen Recording permission to capture your screen for screenshots and color picking.</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>PinPaste uses Accessibility permission to detect and snap to UI controls inside windows while taking screenshots.</string>
 </dict>
 </plist>

@@ -6,11 +6,48 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
     LWA_ALPHA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::{PlatformError, PlatformResult};
+
+// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+    fn GetDpiForWindow(hwnd: HWND) -> u32;
+    fn GetDpiForSystem() -> u32;
+}
+
+pub fn configure_dpi_awareness() {
+    // SAFETY: Standard Win32 DPI awareness initialization before window creation.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+fn system_dpi_scale() -> f32 {
+    // SAFETY: Read-only system DPI query.
+    let dpi = unsafe { GetDpiForSystem() };
+    if dpi > 0 {
+        (dpi as f32 / 96.0).max(0.25)
+    } else {
+        1.0
+    }
+}
+
+fn window_dpi_scale(hwnd: HWND) -> f32 {
+    // SAFETY: Read-only per-window DPI query.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi > 0 {
+        (dpi as f32 / 96.0).max(0.25)
+    } else {
+        system_dpi_scale()
+    }
+}
 
 pub fn local_utc_offset_secs() -> i64 {
     let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -55,7 +92,8 @@ pub fn cursor_position() -> Option<LogicalPoint> {
     let mut pt = POINT { x: 0, y: 0 };
     // SAFETY: valid stack POINT passed to Win32 GetCursorPos.
     if unsafe { GetCursorPos(&mut pt) } != 0 {
-        Some(LogicalPoint::new(pt.x as f32, pt.y as f32))
+        let scale = system_dpi_scale();
+        Some(LogicalPoint::new(pt.x as f32 / scale, pt.y as f32 / scale))
     } else {
         None
     }
@@ -83,12 +121,10 @@ pub fn configure_snip_overlay(
     };
     // SAFETY: hwnd comes from an open GPUI window on the UI thread.
     unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(
-            hwnd,
-            GWL_EXSTYLE,
-            ex | (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) as isize,
-        );
+        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex &= !(WS_EX_APPWINDOW as isize);
+        ex |= (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -108,21 +144,23 @@ pub fn configure_snip_overlay(
 
 pub fn configure_pin_window(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
     let hwnd = hwnd_from_handle(handle)?;
+    let scale = window_dpi_scale(hwnd);
     // SAFETY: hwnd comes from an open GPUI window on the UI thread.
+    // Omit WS_EX_NOACTIVATE so clicking a pin focuses it for keyboard shortcuts, while
+    // SWP_NOACTIVATE prevents initial spawn from stealing foreground focus.
     unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(
-            hwnd,
-            GWL_EXSTYLE,
-            ex | (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED) as isize,
-        );
+        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex &= !((WS_EX_APPWINDOW | WS_EX_NOACTIVATE) as isize);
+        ex |= (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED) as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
-            bounds.x.round() as i32,
-            bounds.y.round() as i32,
-            bounds.width.round().max(1.0) as i32,
-            bounds.height.round().max(1.0) as i32,
+            (bounds.x * scale).round() as i32,
+            (bounds.y * scale).round() as i32,
+            (bounds.width * scale).round().max(1.0) as i32,
+            (bounds.height * scale).round().max(1.0) as i32,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
@@ -132,28 +170,29 @@ pub fn configure_pin_window(handle: RawWindowHandle, bounds: LogicalRect) -> Pla
 
 pub fn configure_toast_window(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
     let hwnd = hwnd_from_handle(handle)?;
+    let scale = window_dpi_scale(hwnd);
     // SAFETY: hwnd comes from an open GPUI window on the UI thread.
     unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(
-            hwnd,
-            GWL_EXSTYLE,
-            ex | (WS_EX_TOPMOST
-                | WS_EX_TOOLWINDOW
-                | WS_EX_NOACTIVATE
-                | WS_EX_LAYERED
-                | WS_EX_TRANSPARENT) as isize,
-        );
+        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex &= !(WS_EX_APPWINDOW as isize);
+        ex |= (WS_EX_TOPMOST
+            | WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE
+            | WS_EX_LAYERED
+            | WS_EX_TRANSPARENT) as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
-            bounds.x.round() as i32,
-            bounds.y.round() as i32,
-            bounds.width.round().max(1.0) as i32,
-            bounds.height.round().max(1.0) as i32,
+            (bounds.x * scale).round() as i32,
+            (bounds.y * scale).round() as i32,
+            (bounds.width * scale).round().max(1.0) as i32,
+            (bounds.height * scale).round().max(1.0) as i32,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+    let _ = set_excluded_from_capture(handle, true);
     let _ = set_ime_enabled(handle, false);
     Ok(())
 }
@@ -182,6 +221,7 @@ pub fn focus_window(handle: RawWindowHandle) -> PlatformResult<()> {
 
 pub fn window_frame_global(handle: RawWindowHandle) -> PlatformResult<LogicalRect> {
     let hwnd = hwnd_from_handle(handle)?;
+    let scale = window_dpi_scale(hwnd);
     let mut rect = RECT {
         left: 0,
         top: 0,
@@ -193,24 +233,31 @@ pub fn window_frame_global(handle: RawWindowHandle) -> PlatformResult<LogicalRec
         return Err(PlatformError::WindowHandle("GetWindowRect failed".into()));
     }
     Ok(LogicalRect::new(
-        rect.left as f32,
-        rect.top as f32,
-        (rect.right - rect.left) as f32,
-        (rect.bottom - rect.top) as f32,
+        rect.left as f32 / scale,
+        rect.top as f32 / scale,
+        (rect.right - rect.left) as f32 / scale,
+        (rect.bottom - rect.top) as f32 / scale,
     ))
 }
 
 pub fn set_window_frame_global(handle: RawWindowHandle, bounds: LogicalRect) -> PlatformResult<()> {
     let hwnd = hwnd_from_handle(handle)?;
+    let scale = window_dpi_scale(hwnd);
     // SAFETY: hwnd comes from an open GPUI window on the UI thread.
     unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let z_order = if (ex & (WS_EX_TOPMOST as isize)) != 0 {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
         SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
-            bounds.x.round() as i32,
-            bounds.y.round() as i32,
-            bounds.width.round().max(1.0) as i32,
-            bounds.height.round().max(1.0) as i32,
+            z_order,
+            (bounds.x * scale).round() as i32,
+            (bounds.y * scale).round() as i32,
+            (bounds.width * scale).round().max(1.0) as i32,
+            (bounds.height * scale).round().max(1.0) as i32,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
@@ -291,5 +338,9 @@ pub fn set_ime_enabled(handle: RawWindowHandle, enabled: bool) -> PlatformResult
         let flags = if enabled { IACE_DEFAULT } else { 0 };
         let _ = ImmAssociateContextEx(hwnd, std::ptr::null_mut(), flags);
     }
+    Ok(())
+}
+
+pub fn set_window_shadow(_handle: RawWindowHandle, _enabled: bool) -> PlatformResult<()> {
     Ok(())
 }

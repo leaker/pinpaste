@@ -37,6 +37,13 @@ pub enum HexKeyOutcome {
     Cancelled(Rgba8),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HexCommit {
+    Unchanged,
+    Committed(Rgba8),
+    Reverted(Rgba8),
+}
+
 type BoundsCell = Rc<Cell<Option<(f32, f32, f32, f32)>>>;
 
 /// Interactive HSV Color Wheel / Spectrum Picker state owned by `SnipOverlayView`.
@@ -185,18 +192,20 @@ impl ColorPickerState {
         self.dragging = None;
     }
 
-    pub fn commit_hex_typing(&mut self) -> Option<Rgba8> {
+    pub fn commit_hex_typing(&mut self) -> HexCommit {
         if !self.hex_editing {
-            return None;
+            return HexCommit::Unchanged;
         }
         self.hex_editing = false;
         let parsed = parse_hex_input(&self.hex_input.text);
         self.hex_input.clear();
         if let Some(c) = parsed {
             self.set_from_color(c);
-            Some(c)
+            HexCommit::Committed(c)
         } else {
-            None
+            let orig = self.hex_original;
+            self.set_from_color(orig);
+            HexCommit::Reverted(orig)
         }
     }
 
@@ -259,10 +268,10 @@ impl ColorPickerState {
                     return HexKeyOutcome::Editing;
                 };
                 let trimmed = raw.trim();
-                // Full color paste (e.g. `#3B82F6`, `#F0A`, `rgb(59, 130, 246)`, `hsl(...)`)
-                if (self.hex_input.is_all_selected() || self.hex_input.text.is_empty())
-                    && let Some(parsed) = Rgba8::parse_str(trimmed)
-                {
+                // Full color literal paste (e.g. `#3B82F6`, `#F0A`, `#3B82F6FF`, `rgb(59, 130, 246)`,
+                // `hsl(217, 91%, 60%)`) always replaces the 6-digit HEX field cleanly regardless of
+                // current cursor/selection position so `'b'` in `rgb(...)` is never spliced as hex!
+                if let Some(parsed) = Rgba8::parse_str(trimmed) {
                     self.hex_input.set_text(
                         format!("{:02X}{:02X}{:02X}", parsed.r, parsed.g, parsed.b),
                         false,
@@ -281,17 +290,13 @@ impl ColorPickerState {
                     .map(|c| c.to_ascii_uppercase())
                     .collect();
                 if hex_only.is_empty() {
-                    if let Some(parsed) = Rgba8::parse_str(trimmed) {
-                        self.hex_input.set_text(
-                            format!("{:02X}{:02X}{:02X}", parsed.r, parsed.g, parsed.b),
-                            false,
-                        );
-                        self.set_from_color(parsed);
-                        return HexKeyOutcome::LiveUpdate(parsed);
-                    }
                     return HexKeyOutcome::Editing;
                 }
-                self.hex_input.insert_str(&hex_only, 6);
+                if hex_only.len() == 6 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+                    self.hex_input.set_text(hex_only, false);
+                } else {
+                    self.hex_input.insert_str(&hex_only, 6);
+                }
                 if let Some(c) = parse_hex_input(&self.hex_input.text) {
                     self.set_from_color(c);
                     HexKeyOutcome::LiveUpdate(c)
@@ -392,10 +397,11 @@ impl ColorPickerState {
             .gap_2()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.finish_color_picker_drag_if_active(cx);
+                    this.finish_all_pointer_drags(cx);
                     cx.stop_propagation();
                 }),
             );
@@ -851,5 +857,47 @@ mod tests {
             cp.handle_hex_key("escape", None, none, || None, |_| {}),
             HexKeyOutcome::Cancelled(Rgba8::rgb(0x10, 0xB9, 0x81))
         );
+
+        // Pasting `rgb(...)` or `hsl(...)` even when cursor is at the end (NOT all-selected!)
+        // replaces the 6-digit hex cleanly instead of splicing `'b'` as a hex digit!
+        cp.begin_hex_typing();
+        cp.handle_hex_key("right", None, none, || None, |_| {});
+        assert!(!cp.hex_input.is_all_selected());
+        assert_eq!(
+            cp.handle_hex_key(
+                "v",
+                Some("v"),
+                cmd,
+                || Some("rgb(59, 130, 246)".into()),
+                |_| {},
+            ),
+            HexKeyOutcome::LiveUpdate(Rgba8::rgb(59, 130, 246))
+        );
+        assert_eq!(cp.hex_input.text, "3B82F6");
+        assert_eq!(
+            cp.handle_hex_key(
+                "v",
+                Some("v"),
+                cmd,
+                || Some("hsl(0, 100%, 50%)".into()),
+                |_| {},
+            ),
+            HexKeyOutcome::LiveUpdate(Rgba8::rgb(255, 0, 0))
+        );
+        assert_eq!(cp.hex_input.text, "FF0000");
+
+        // Blurring (`commit_hex_typing`) after typing 3 digits ("0F0" -> live green) then 1 extra
+        // invalid 4th digit ("0F01") reverts back to `hex_original` cleanly!
+        cp.open_with(Rgba8::rgb(239, 68, 68));
+        cp.begin_hex_typing();
+        for ch in ['0', 'F', '0', '1'] {
+            let s = ch.to_string();
+            cp.handle_hex_key(&s, Some(&s), none, || None, |_| {});
+        }
+        assert_eq!(
+            cp.commit_hex_typing(),
+            HexCommit::Reverted(Rgba8::rgb(239, 68, 68))
+        );
+        assert_eq!(cp.current_color(), Rgba8::rgb(239, 68, 68));
     }
 }

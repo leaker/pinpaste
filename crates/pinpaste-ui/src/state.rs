@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,11 +21,11 @@ use pinpaste_core::pin::{
 };
 use pinpaste_core::rich_text::RichDocument;
 use pinpaste_core::snip::{BgraFrame, SnipHistoryEntry, SnipPhase, SnipSession};
-use pinpaste_platform::PlatformBundle;
 use pinpaste_platform::clipboard::ClipboardPayload;
 use pinpaste_platform::hotkey::HotkeyGuard;
 use pinpaste_platform::permission::{PermissionKind, PermissionState};
 use pinpaste_platform::tray::TrayGuard;
+use pinpaste_platform::{PlatformBundle, SystemEvent};
 use pinpaste_render::codec::{decode_image_file, encode_frame};
 use pinpaste_render::compositor::OffscreenCompositor;
 
@@ -48,6 +48,7 @@ pub struct AppServices {
     pub paths: AppPaths,
     pub tray_guard: Option<TrayGuard>,
     pub hotkey_guard: Option<HotkeyGuard>,
+    pub event_tx: Option<async_channel::Sender<SystemEvent>>,
 }
 
 impl Global for AppServices {}
@@ -219,6 +220,8 @@ pub struct SnipCoordinator {
     overlay_windows: Vec<WindowHandle<SnipOverlayView>>,
     focused_display: Option<DisplayId>,
     capturing: bool,
+    auto_copy_next_selection: bool,
+    replay_on_open: bool,
     history: SnipHistoryStore,
     remembered_style: AnnotationStyle,
     remembered_text_bold: bool,
@@ -232,6 +235,8 @@ impl Default for SnipCoordinator {
             overlay_windows: Vec::new(),
             focused_display: None,
             capturing: false,
+            auto_copy_next_selection: false,
+            replay_on_open: false,
             history: SnipHistoryStore::default(),
             remembered_style: AnnotationStyle::default(),
             remembered_text_bold: false,
@@ -269,6 +274,52 @@ impl SnipCoordinator {
 
     pub fn history_len(&self) -> usize {
         self.history.len()
+    }
+
+    pub fn set_max_history_items(&mut self, max_items: usize) {
+        self.history.set_max_items(max_items);
+    }
+
+    pub fn take_auto_copy_next_selection(&mut self) -> bool {
+        let was = self.auto_copy_next_selection;
+        self.auto_copy_next_selection = false;
+        was
+    }
+
+    /// Start snip mode where releasing the first selection immediately copies to clipboard (`quick_snip_copy`).
+    pub fn start_quick_snip_copy(entity: Entity<Self>, cx: &mut App) {
+        if entity.read(cx).is_active() {
+            return;
+        }
+        entity.update(cx, |this, _| {
+            this.auto_copy_next_selection = true;
+        });
+        Self::start_snip(entity, cx);
+    }
+
+    /// Replay the most recent snip history entry: steps immediately if snip is already active,
+    /// or captures displays and pre-populates the last history selection & annotations!
+    pub fn start_or_replay_last_snip(entity: Entity<Self>, cx: &mut App) {
+        if entity.read(cx).is_active() {
+            Self::replay_history(entity, -1, cx);
+            return;
+        }
+        if entity.read(cx).history.is_empty() {
+            let msg = cx
+                .global::<AppStore>()
+                .config
+                .read(cx)
+                .strings
+                .toast
+                .history_empty
+                .clone();
+            ToastManager::info(msg, None, cx);
+            return;
+        }
+        entity.update(cx, |this, _| {
+            this.replay_on_open = true;
+        });
+        Self::start_snip(entity, cx);
     }
 
     /// Navigate saved screenshot history with `,` (delta = -1) / `.` (delta = +1).
@@ -363,7 +414,11 @@ impl SnipCoordinator {
                     tracing::error!(%err, "failed to capture displays for snip");
                     let err_msg = err.to_string();
                     cx.update(|cx| {
-                        entity.update(cx, |this, _| this.capturing = false);
+                        entity.update(cx, |this, _| {
+                            this.capturing = false;
+                            this.auto_copy_next_selection = false;
+                            this.replay_on_open = false;
+                        });
                         let perm = cx
                             .global::<AppServices>()
                             .platform
@@ -456,13 +511,19 @@ impl SnipCoordinator {
         });
         let window_ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
 
-        entity.update(cx, |this, cx| {
+        let should_replay = entity.update(cx, |this, cx| {
             this.capturing = false;
+            let replay = this.replay_on_open;
+            this.replay_on_open = false;
             this.active_session = Some(session.clone());
             this.focused_display = Some(active_display_id);
             this.overlay_windows.clear();
             cx.notify();
+            replay
         });
+        if should_replay {
+            Self::replay_history(entity.clone(), -1, cx);
+        }
 
         let mut ordered = monitors_and_frames;
         ordered.sort_by_key(|(m, _)| if m.id == active_display_id { 1 } else { 0 });
@@ -568,6 +629,8 @@ impl SnipCoordinator {
                 this.remembered_text_bold = *bold;
             }
             this.capturing = false;
+            this.auto_copy_next_selection = false;
+            this.replay_on_open = false;
             this.active_session = None;
             this.focused_display = None;
             cx.notify();
@@ -644,7 +707,8 @@ impl SnipCoordinator {
                     .iter()
                     .map(|item| item.scaled(out_scale))
                     .collect();
-                let composited = OffscreenCompositor::composite(&cropped, &scaled_annotations)?;
+                let composited =
+                    OffscreenCompositor::composite_with_scale(&cropped, &scaled_annotations, out_scale)?;
                 let png =
                     encode_frame(&composited, OutputImageFormat::Png, output_cfg.jpeg_quality)?;
                 let save_bytes = if mode == SnipCommitMode::QuickSave
@@ -891,6 +955,7 @@ pub struct PinManager {
     active_group: PinGroupId,
     pins: HashMap<PinId, Entity<PinItem>>,
     windows: HashMap<PinId, WindowHandle<PinWindowView>>,
+    pending_opens: HashSet<PinId>,
     context_menu: Option<WindowHandle<PinContextMenuView>>,
     backup_generation: u64,
 }
@@ -1069,6 +1134,19 @@ impl PinManager {
                 .timer(Duration::from_millis(500))
                 .await;
 
+            // Re-check `auto_backup_pins` after the 500ms debounce in case the user just turned it off!
+            let still_enabled = cx.update(|cx| {
+                cx.global::<AppStore>()
+                    .config
+                    .read(cx)
+                    .config
+                    .pin
+                    .auto_backup_pins
+            });
+            if !still_enabled {
+                return;
+            }
+
             // Sync live native window origins (captures user drags via `start_window_move`)
             // before serializing the backup manifest.
             let open_pairs: Option<Vec<(Entity<PinItem>, WindowHandle<PinWindowView>)>> = cx
@@ -1106,10 +1184,10 @@ impl PinManager {
                 if mgr.backup_generation != gen_id {
                     return None;
                 }
-                Some((
-                    mgr.active_group,
-                    mgr.pins.values().map(|p| p.read(cx).clone()).collect(),
-                ))
+                let mut sorted: Vec<PinItem> =
+                    mgr.pins.values().map(|p| p.read(cx).clone()).collect();
+                sorted.sort_by_key(|p| p.id.0);
+                Some((mgr.active_group, sorted))
             });
             let Some((active_group, items)) = snapshot else {
                 return;
@@ -1122,6 +1200,7 @@ impl PinManager {
                         active_group,
                         ..PinBackupManifest::default()
                     };
+                    let mut referenced_cache_files: HashSet<PathBuf> = HashSet::new();
                     for item in items {
                         let payload = match &item.content {
                             PinContent::Image {
@@ -1138,6 +1217,7 @@ impl PinManager {
                                 {
                                     let _ = std::fs::write(&img_path, png);
                                 }
+                                referenced_cache_files.insert(img_path.clone());
                                 PersistedPinPayload::CachedImage {
                                     path: img_path,
                                     width: *width,
@@ -1151,12 +1231,15 @@ impl PinManager {
                                 height,
                                 source_scale,
                                 ..
-                            } => PersistedPinPayload::CachedImage {
-                                path: cache_path.clone(),
-                                width: *width,
-                                height: *height,
-                                source_scale: *source_scale,
-                            },
+                            } => {
+                                referenced_cache_files.insert(cache_path.clone());
+                                PersistedPinPayload::CachedImage {
+                                    path: cache_path.clone(),
+                                    width: *width,
+                                    height: *height,
+                                    source_scale: *source_scale,
+                                }
+                            }
                             PinContent::PlainText { text, font_size } => {
                                 PersistedPinPayload::PlainText {
                                     text: text.clone(),
@@ -1195,6 +1278,18 @@ impl PinManager {
                     }
                     if let Err(err) = manifest.save_atomic(&backup_file) {
                         tracing::warn!(%err, "failed to persist pin backup manifest");
+                    } else if let Ok(entries) = std::fs::read_dir(&pins_cache_dir) {
+                        // Sweep orphaned `pin_*.png` cache files from destroyed pins!
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            let is_pin_cache = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|n| n.starts_with("pin_") && n.ends_with(".png"));
+                            if is_pin_cache && !referenced_cache_files.contains(&path) {
+                                let _ = std::fs::remove_file(&path);
+                            }
+                        }
                     }
                 })
                 .await;
@@ -1202,25 +1297,30 @@ impl PinManager {
         .detach();
     }
 
-    /// Restore previously backed-up pins on app launch.
+    /// Restore previously backed-up pins on app launch — preserving ALL groups and hidden pins
+    /// in memory (reusing their `(created_at_ms, id)` cache filenames without duplicate re-encoding)
+    /// while opening live GPU windows ONLY for visible pins in `active_group` (capped to `max_live_gpu_windows`).
     pub fn restore_from_backup(entity: Entity<Self>, cx: &mut App) {
         let backup_file = cx.global::<AppServices>().paths.pin_backup_file.clone();
         if !backup_file.exists() {
             return;
         }
-        let platform = Arc::clone(&cx.global::<AppServices>().platform);
+        let max_live = cx
+            .global::<AppStore>()
+            .config
+            .read(cx)
+            .config
+            .pin
+            .max_live_gpu_windows
+            .max(1);
 
         cx.spawn(async move |cx: &mut AsyncApp| {
             let restored = cx
                 .background_executor()
                 .spawn(async move {
                     let manifest = PinBackupManifest::load_or_default(&backup_file);
-                    let monitors = platform.capturer.list_monitors().unwrap_or_default();
-                    let mut out = Vec::new();
+                    let mut items = Vec::with_capacity(manifest.pins.len());
                     for rec in manifest.pins {
-                        if !rec.visible {
-                            continue;
-                        }
                         let content_opt = match rec.payload {
                             PersistedPinPayload::CachedImage {
                                 path, source_scale, ..
@@ -1260,60 +1360,72 @@ impl PinManager {
                             for item in rec.annotations {
                                 layer.push_item(item);
                             }
-                            out.push((
+                            items.push(PinItem {
+                                id: rec.id,
+                                group_id: rec.group_id,
                                 content,
-                                rec.group_id,
-                                rec.transform,
-                                rec.opacity,
-                                rec.thumbnail_mode,
-                                layer,
-                            ));
+                                transform: rec.transform,
+                                opacity: rec.opacity.clamp(0.1, 1.0),
+                                click_through: false,
+                                visible: rec.visible,
+                                thumbnail_mode: rec.thumbnail_mode,
+                                color_picker_active: false,
+                                color_format: ColorFormat::Hex,
+                                annotations: layer,
+                                created_at_ms: rec.created_at_ms,
+                            });
                         }
                     }
-                    (manifest.active_group, monitors, out)
+                    (manifest.active_group, items)
                 })
                 .await;
 
-            let (active_group, monitors, items) = restored;
-            cx.update(|cx| {
+            let (active_group, mut items) = restored;
+            items.sort_by_key(|p| p.id.0);
+
+            // If more than `max_live` pins in `active_group` were marked visible, keep the newest
+            // `max_live` open and gracefully park older ones hidden in memory.
+            let active_visible_ids: Vec<PinId> = items
+                .iter()
+                .filter(|p| p.group_id == active_group && p.visible)
+                .map(|p| p.id)
+                .collect();
+            let overflow = active_visible_ids.len().saturating_sub(max_live);
+            let parked_ids: HashSet<PinId> =
+                active_visible_ids.into_iter().take(overflow).collect();
+            for item in &mut items {
+                if parked_ids.contains(&item.id) {
+                    item.visible = false;
+                }
+            }
+
+            let to_open: Vec<(PinId, Entity<PinItem>)> = cx.update(|cx| {
+                let mut open_list = Vec::new();
                 entity.update(cx, |this, cx| {
                     this.active_group = active_group;
+                    for mut item in items {
+                        if item.id.0 == 0 || this.pins.contains_key(&item.id) {
+                            this.next_pin_id += 1;
+                            item.id = PinId(this.next_pin_id);
+                        } else {
+                            this.next_pin_id = this.next_pin_id.max(item.id.0);
+                        }
+                        let id = item.id;
+                        let should_open = item.visible && item.group_id == active_group;
+                        let pin_entity = cx.new(|_| item);
+                        this.pins.insert(id, pin_entity.clone());
+                        if should_open {
+                            open_list.push((id, pin_entity));
+                        }
+                    }
                     cx.notify();
                 });
+                open_list
             });
-            for (content, group_id, transform, opacity, thumbnail_mode, annotations) in items {
-                let (w, h) = if thumbnail_mode {
-                    (PinItem::THUMBNAIL_SIZE, PinItem::THUMBNAIL_SIZE)
-                } else {
-                    let (bw, bh) = content.logical_base_size();
-                    let swapped = transform.rotation_deg.rem_euclid(180) == 90;
-                    if swapped {
-                        (
-                            (bh * transform.scale).max(48.0),
-                            (bw * transform.scale).max(48.0),
-                        )
-                    } else {
-                        (
-                            (bw * transform.scale).max(48.0),
-                            (bh * transform.scale).max(48.0),
-                        )
-                    }
-                };
-                let bounds = LogicalRect::new(transform.origin.x, transform.origin.y, w, h);
-                let mon = pick_monitor_for_point(&monitors, Some(transform.origin));
+
+            if !to_open.is_empty() {
                 cx.update(|cx| {
-                    Self::spawn_pin_with_state(
-                        entity.clone(),
-                        content,
-                        group_id,
-                        bounds,
-                        transform,
-                        opacity,
-                        thumbnail_mode,
-                        annotations,
-                        mon.as_ref(),
-                        cx,
-                    );
+                    Self::reopen_pin_entities(entity, to_open, cx);
                 });
             }
         })
@@ -1548,34 +1660,43 @@ impl PinManager {
         monitor: Option<&MonitorInfo>,
         cx: &mut App,
     ) {
-        // Respect max_live_gpu_windows cap by gracefully hiding the oldest open pin when full.
-        let max_live = cx
-            .global::<AppStore>()
-            .config
-            .read(cx)
-            .config
-            .pin
-            .max_live_gpu_windows
-            .max(1);
-        let oldest_to_hide = {
-            let mgr = entity.read(cx);
-            if mgr.windows.len() >= max_live {
-                mgr.windows.keys().copied().min_by_key(|id| id.0)
-            } else {
-                None
-            }
+        // Respect `max_live_gpu_windows` cap synchronously (counting in-flight opens too!).
+        let (max_live, shadow_enabled) = {
+            let pin_cfg = &cx.global::<AppStore>().config.read(cx).config.pin;
+            (pin_cfg.max_live_gpu_windows.max(1), pin_cfg.shadow_enabled)
         };
-        if let Some(evict_id) = oldest_to_hide {
-            Self::hide_pin_internal(entity.clone(), evict_id, false, cx);
+        let active_group = entity.read(cx).active_group;
+        let open_now = group_id == active_group;
+        if open_now {
+            let evict_ids: Vec<PinId> = {
+                let mgr = entity.read(cx);
+                let live_total = mgr.windows.len() + mgr.pending_opens.len();
+                if live_total >= max_live {
+                    let mut candidates: Vec<PinId> = mgr
+                        .windows
+                        .keys()
+                        .chain(mgr.pending_opens.iter())
+                        .copied()
+                        .collect();
+                    candidates.sort_by_key(|id| id.0);
+                    candidates.dedup();
+                    candidates
+                        .into_iter()
+                        .take(live_total + 1 - max_live)
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            };
+            for evict_id in evict_ids {
+                Self::hide_pin_internal(entity.clone(), evict_id, false, cx);
+            }
         }
 
         let pin_id = entity.update(cx, |this, _| {
             this.next_pin_id += 1;
             PinId(this.next_pin_id)
         });
-
-        let active_group = entity.read(cx).active_group;
-        let open_now = group_id == active_group;
 
         let item = PinItem {
             id: pin_id,
@@ -1584,7 +1705,7 @@ impl PinManager {
             transform,
             opacity: opacity.clamp(0.1, 1.0),
             click_through: false,
-            visible: open_now,
+            visible: true,
             thumbnail_mode,
             color_picker_active: false,
             color_format: ColorFormat::Hex,
@@ -1595,6 +1716,9 @@ impl PinManager {
         let pin_entity = cx.new(|_| item);
         entity.update(cx, |this, cx| {
             this.pins.insert(pin_id, pin_entity.clone());
+            if open_now {
+                this.pending_opens.insert(pin_id);
+            }
             cx.notify();
         });
 
@@ -1615,17 +1739,22 @@ impl PinManager {
 
         cx.spawn(async move |cx: &mut AsyncApp| match open_task.await {
             Ok(handle) => {
-                let still_visible = cx.update(|cx| {
-                    let visible = pin_entity.read(cx).visible;
-                    if visible {
-                        entity.update(cx, |this, cx| {
+                let should_show = cx.update(|cx| {
+                    entity.update(cx, |this, cx| {
+                        let still_pending = this.pending_opens.remove(&pin_id);
+                        let pin_ok = this.pins.get(&pin_id).is_some_and(|p| {
+                            let pr = p.read(cx);
+                            pr.visible && pr.group_id == this.active_group
+                        });
+                        let ok = still_pending && pin_ok;
+                        if ok {
                             this.windows.insert(pin_id, handle);
                             cx.notify();
-                        });
-                    }
-                    visible
+                        }
+                        ok
+                    })
                 });
-                if !still_visible {
+                if !should_show {
                     let _ = cx.update_window(handle.into(), |_, window, _| window.remove_window());
                     return;
                 }
@@ -1633,10 +1762,18 @@ impl PinManager {
                     if let Err(err) = ext.configure_pin_window(raw, bounds) {
                         tracing::warn!(%err, "failed to configure native pin window");
                     }
+                    let _ = ext.set_window_shadow(raw, shadow_enabled);
                     let _ = ext.set_window_opacity(raw, opacity);
                 });
             }
-            Err(err) => tracing::error!(%err, "failed to open floating pin window"),
+            Err(err) => {
+                cx.update(|cx| {
+                    entity.update(cx, |this, _| {
+                        this.pending_opens.remove(&pin_id);
+                    });
+                });
+                tracing::error!(%err, "failed to open floating pin window");
+            }
         })
         .detach();
     }
@@ -1646,15 +1783,29 @@ impl PinManager {
     }
 
     fn hide_pin_internal(entity: Entity<Self>, pin_id: PinId, show_toast: bool, cx: &mut App) {
+        Self::close_pin_window_internal(entity, pin_id, true, show_toast, cx);
+    }
+
+    /// Close a pin's live GPU window. When `mark_hidden` is `true` (user pressed `Esc` / Hide),
+    /// `pin.visible` becomes `false`; when `mark_hidden` is `false` (switching active pin group),
+    /// `pin.visible` is preserved so switching back or restarting restores the pin faithfully!
+    fn close_pin_window_internal(
+        entity: Entity<Self>,
+        pin_id: PinId,
+        mark_hidden: bool,
+        show_toast: bool,
+        cx: &mut App,
+    ) {
         Self::close_context_menu(entity.clone(), cx);
         let (pin_opt, handle_opt) = entity.update(cx, |this, cx| {
+            this.pending_opens.remove(&pin_id);
             let handle = this.windows.remove(&pin_id);
             let pin = this.pins.get(&pin_id).cloned();
             cx.notify();
             (pin, handle)
         });
 
-        if let Some(pin_entity) = pin_opt.clone() {
+        if mark_hidden && let Some(pin_entity) = pin_opt.clone() {
             pin_entity.update(cx, |pin, cx| {
                 pin.visible = false;
                 cx.notify();
@@ -1707,12 +1858,25 @@ impl PinManager {
         cx: &mut App,
     ) {
         Self::close_context_menu(entity.clone(), cx);
-        let handle_opt = entity.update(cx, |this, cx| {
-            this.pins.remove(&pin_id);
+        let (removed_pin, handle_opt) = entity.update(cx, |this, cx| {
+            this.pending_opens.remove(&pin_id);
+            let p = this.pins.remove(&pin_id);
             let h = this.windows.remove(&pin_id);
             cx.notify();
-            h
+            (p, h)
         });
+        if let Some(pin_entity) = removed_pin {
+            let cache_path = {
+                let pin = pin_entity.read(cx);
+                let pins_cache_dir = cx.global::<AppServices>().paths.cache_dir.join("pins");
+                pins_cache_dir.join(format!("pin_{}_{}.png", pin.created_at_ms, pin.id.0))
+            };
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = std::fs::remove_file(cache_path);
+                })
+                .detach();
+        }
         Self::schedule_backup(entity, cx);
 
         if let Some(handle) = handle_opt {
@@ -1763,18 +1927,28 @@ impl PinManager {
         }
     }
 
-    /// Move a pin into another group; hides it if the target group is not currently active.
+    /// Move a pin into another group; parks its window if the target group is inactive (preserving
+    /// `pin.visible = true` so switching to `group_id` reveals it!).
     pub fn set_pin_group(entity: Entity<Self>, pin_id: PinId, group_id: PinGroupId, cx: &mut App) {
         let active_group = entity.read(cx).active_group;
-        if let Some(pin_entity) = entity.read(cx).pins.get(&pin_id).cloned() {
-            pin_entity.update(cx, |pin, cx| {
-                pin.group_id = group_id;
-                cx.notify();
-            });
-        }
+        let Some(pin_entity) = entity.read(cx).pins.get(&pin_id).cloned() else {
+            return;
+        };
+        let is_visible = pin_entity.update(cx, |pin, cx| {
+            pin.group_id = group_id;
+            cx.notify();
+            pin.visible
+        });
         if group_id != active_group {
-            Self::hide_pin_internal(entity, pin_id, false, cx);
+            Self::close_pin_window_internal(entity, pin_id, false, false, cx);
         } else {
+            let already_open = {
+                let mgr = entity.read(cx);
+                mgr.windows.contains_key(&pin_id) || mgr.pending_opens.contains(&pin_id)
+            };
+            if is_visible && !already_open {
+                Self::reopen_pin_entities(entity.clone(), vec![(pin_id, pin_entity)], cx);
+            }
             Self::schedule_backup(entity, cx);
         }
         let (title, group_name) = {
@@ -1784,7 +1958,8 @@ impl PinManager {
         ToastManager::info(title, Some(group_name), cx);
     }
 
-    /// Switch the active pin group, hiding open pins from other groups and revealing pins in `group_id`.
+    /// Switch the active pin group, parking windows from other groups (without clobbering their
+    /// `visible` state!) and opening `visible` pins in `group_id`.
     pub fn switch_active_group(entity: Entity<Self>, group_id: PinGroupId, cx: &mut App) {
         Self::close_context_menu(entity.clone(), cx);
         let prev = entity.update(cx, |this, cx| {
@@ -1797,11 +1972,12 @@ impl PinManager {
             return;
         }
 
-        // Hide currently open pins not in `group_id`.
-        let to_hide: Vec<PinId> = {
+        // Park currently open/pending pins not in `group_id` while preserving `pin.visible = true`.
+        let to_park: Vec<PinId> = {
             let mgr = entity.read(cx);
             mgr.windows
                 .keys()
+                .chain(mgr.pending_opens.iter())
                 .copied()
                 .filter(|id| {
                     mgr.pins
@@ -1810,19 +1986,25 @@ impl PinManager {
                 })
                 .collect()
         };
-        for id in to_hide {
-            Self::hide_pin_internal(entity.clone(), id, false, cx);
+        for id in to_park {
+            Self::close_pin_window_internal(entity.clone(), id, false, false, cx);
         }
 
-        // Show pins belonging to `group_id` that aren't currently open.
-        let to_show: Vec<(PinId, Entity<PinItem>)> = {
+        // Reveal pins belonging to `group_id` whose `visible` flag is `true`.
+        let mut to_show: Vec<(PinId, Entity<PinItem>)> = {
             let mgr = entity.read(cx);
             mgr.pins
                 .iter()
-                .filter(|(id, p)| !mgr.windows.contains_key(id) && p.read(cx).group_id == group_id)
+                .filter(|(id, p)| {
+                    !mgr.windows.contains_key(id)
+                        && !mgr.pending_opens.contains(id)
+                        && p.read(cx).group_id == group_id
+                        && p.read(cx).visible
+                })
                 .map(|(id, p)| (*id, p.clone()))
                 .collect()
         };
+        to_show.sort_by_key(|(id, _)| id.0);
         Self::reopen_pin_entities(entity.clone(), to_show, cx);
         Self::schedule_backup(entity, cx);
         let (title, group_name) = {
@@ -1835,14 +2017,63 @@ impl PinManager {
         ToastManager::info(title, Some(group_name), cx);
     }
 
+    /// Live-apply `config.pin.shadow_enabled` to all currently open floating pin windows.
+    pub fn sync_shadow_for_all_open(entity: Entity<Self>, shadow_enabled: bool, cx: &mut App) {
+        let handles: Vec<WindowHandle<PinWindowView>> =
+            entity.read(cx).windows.values().copied().collect();
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        for handle in handles {
+            let ext_clone = Arc::clone(&ext);
+            gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
+                let _ = ext_clone.set_window_shadow(raw, shadow_enabled);
+            });
+        }
+    }
+
     fn reopen_pin_entities(
         entity: Entity<Self>,
-        items: Vec<(PinId, Entity<PinItem>)>,
+        mut items: Vec<(PinId, Entity<PinItem>)>,
         cx: &mut App,
     ) {
         if items.is_empty() {
             return;
         }
+        items.sort_by_key(|(id, _)| id.0);
+        let (max_live, shadow_enabled) = {
+            let pin_cfg = &cx.global::<AppStore>().config.read(cx).config.pin;
+            (pin_cfg.max_live_gpu_windows.max(1), pin_cfg.shadow_enabled)
+        };
+        if items.len() > max_live {
+            let overflow = items.len() - max_live;
+            for (_, parked) in items.drain(..overflow) {
+                parked.update(cx, |pin, _| pin.visible = false);
+            }
+        }
+        let needed = items.len();
+        let evict_ids: Vec<PinId> = {
+            let mgr = entity.read(cx);
+            let live_total = mgr.windows.len() + mgr.pending_opens.len();
+            if live_total + needed > max_live {
+                let mut candidates: Vec<PinId> = mgr
+                    .windows
+                    .keys()
+                    .chain(mgr.pending_opens.iter())
+                    .copied()
+                    .collect();
+                candidates.sort_by_key(|id| id.0);
+                candidates.dedup();
+                candidates
+                    .into_iter()
+                    .take((live_total + needed).saturating_sub(max_live))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        for evict_id in evict_ids {
+            Self::hide_pin_internal(entity.clone(), evict_id, false, cx);
+        }
+
         let monitors = cx
             .global::<AppServices>()
             .platform
@@ -1852,6 +2083,9 @@ impl PinManager {
         let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
 
         for (id, pin_entity) in items {
+            entity.update(cx, |this, _| {
+                this.pending_opens.insert(id);
+            });
             let item = pin_entity.update(cx, |pin, cx| {
                 pin.visible = true;
                 cx.notify();
@@ -1875,18 +2109,41 @@ impl PinManager {
                 cx.new(|cx| PinWindowView::new(pin_clone, mgr_weak, window, cx))
             });
             let mgr = entity.clone();
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                if let Ok(handle) = open_task.await {
-                    cx.update(|cx| {
+            cx.spawn(async move |cx: &mut AsyncApp| match open_task.await {
+                Ok(handle) => {
+                    let should_show = cx.update(|cx| {
                         mgr.update(cx, |this, cx| {
-                            this.windows.insert(id, handle);
-                            cx.notify();
-                        });
+                            let still_pending = this.pending_opens.remove(&id);
+                            let pin_ok = this.pins.get(&id).is_some_and(|p| {
+                                let pr = p.read(cx);
+                                pr.visible && pr.group_id == this.active_group
+                            });
+                            let ok = still_pending && pin_ok;
+                            if ok {
+                                this.windows.insert(id, handle);
+                                cx.notify();
+                            }
+                            ok
+                        })
                     });
+                    if !should_show {
+                        let _ = cx.update_window(handle.into(), |_, window, _| {
+                            window.remove_window();
+                        });
+                        return;
+                    }
                     gpui_compat::apply_native_window_op_async(handle.into(), cx, move |raw| {
                         let _ = ext_clone.configure_pin_window(raw, bounds);
+                        let _ = ext_clone.set_window_shadow(raw, shadow_enabled);
                         let _ = ext_clone.set_window_opacity(raw, item.opacity);
                         let _ = ext_clone.set_click_through(raw, item.click_through);
+                    });
+                }
+                Err(_) => {
+                    cx.update(|cx| {
+                        mgr.update(cx, |this, _| {
+                            this.pending_opens.remove(&id);
+                        });
                     });
                 }
             })
@@ -1896,12 +2153,21 @@ impl PinManager {
 
     pub fn toggle_all_visibility(entity: Entity<Self>, cx: &mut App) {
         Self::close_context_menu(entity.clone(), cx);
-        let has_open_windows = !entity.read(cx).windows.is_empty();
+        let has_open_windows = {
+            let mgr = entity.read(cx);
+            !mgr.windows.is_empty() || !mgr.pending_opens.is_empty()
+        };
 
         if has_open_windows {
             let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
             let pairs: Vec<(Entity<PinItem>, WindowHandle<PinWindowView>)> =
                 entity.update(cx, |this, cx| {
+                    let pending: Vec<PinId> = this.pending_opens.drain().collect();
+                    for pid in pending {
+                        if let Some(p) = this.pins.get(&pid) {
+                            p.update(cx, |pin, _| pin.visible = false);
+                        }
+                    }
                     let drained: Vec<_> = this.windows.drain().collect();
                     cx.notify();
                     drained

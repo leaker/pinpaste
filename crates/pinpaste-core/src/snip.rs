@@ -727,6 +727,11 @@ pub struct SnipSession {
     pub text_bold: bool,
     pub text_draft: Option<TextDraft>,
     pub polyline_building: bool,
+    /// Shared across all per-display overlays so releasing Space or losing window focus on ANY
+    /// monitor clears Space-pan cleanly without getting stuck on a sibling display.
+    pub space_pressed: bool,
+    /// Coalesces continuous scrubber / color-wheel drag updates into a single Undo command.
+    pub style_coalesce_active: bool,
     pub moving_annotation_before: Option<AnnotationItem>,
     /// Most recently authored item in the active tool so immediate toolbar tweaks live-restyle
     /// even rapid freehand/mosaic/step strokes without cluttering the canvas with selection handles.
@@ -778,6 +783,8 @@ impl SnipSession {
             text_bold,
             text_draft: None,
             polyline_building: false,
+            space_pressed: false,
+            style_coalesce_active: false,
             moving_annotation_before: None,
             last_authored_id: None,
             annotations: AnnotationLayer::default(),
@@ -964,16 +971,88 @@ impl SnipSession {
         false
     }
 
-    /// Delete the currently selected annotation, undoable via `Cmd/Ctrl+Z`.
+    /// Delete the currently selected annotation (and clear any active inline re-edit draft for it),
+    /// undoable via `Cmd/Ctrl+Z`.
     pub fn delete_selected_annotation(&mut self) -> bool {
         if let Some(id) = self.annotations.selected_id {
+            if self
+                .text_draft
+                .as_ref()
+                .and_then(|td| td.editing_item.as_ref())
+                .is_some_and(|ed| ed.id == id)
+            {
+                self.text_draft = None;
+            }
             if self.last_authored_id == Some(id) {
                 self.last_authored_id = None;
             }
-            self.annotations.remove_by_id(id)
+            let removed = self.annotations.remove_by_id(id);
+            if removed {
+                self.sync_step_counter_after_layer_mutation();
+            }
+            removed
         } else {
             false
         }
+    }
+
+    /// Synchronize `step_counter` with remaining `StepNumber` items after Undo / Redo / Delete / Clear.
+    pub fn sync_step_counter_after_layer_mutation(&mut self) {
+        self.step_counter = self.annotations.next_step_number();
+    }
+
+    /// Undo the last committed annotation command and keep `step_counter` & `current_style` synced.
+    pub fn undo_committed_annotation(&mut self) -> bool {
+        self.style_coalesce_active = false;
+        let had_steps = self
+            .annotations
+            .items
+            .iter()
+            .any(|i| matches!(i.geometry, AnnotationGeometry::StepNumber { .. }));
+        if !self.annotations.undo() {
+            return false;
+        }
+        let has_steps_now = self
+            .annotations
+            .items
+            .iter()
+            .any(|i| matches!(i.geometry, AnnotationGeometry::StepNumber { .. }));
+        if had_steps || has_steps_now {
+            self.sync_step_counter_after_layer_mutation();
+        }
+        if let Some(lid) = self.last_authored_id
+            && !self.annotations.items.iter().any(|i| i.id == lid)
+        {
+            self.last_authored_id = None;
+        }
+        if let Some(sid) = self.annotations.selected_id
+            && let Some(item) = self.annotations.items.iter().find(|i| i.id == sid)
+        {
+            self.current_style = item.style;
+        }
+        true
+    }
+
+    /// Redo the last undone annotation command and keep `step_counter` & `current_style` synced.
+    pub fn redo_committed_annotation(&mut self) -> bool {
+        self.style_coalesce_active = false;
+        if !self.annotations.redo() {
+            return false;
+        }
+        if self
+            .annotations
+            .items
+            .iter()
+            .any(|i| matches!(i.geometry, AnnotationGeometry::StepNumber { .. }))
+        {
+            self.sync_step_counter_after_layer_mutation();
+        }
+        if let Some(sid) = self.annotations.selected_id
+            && let Some(item) = self.annotations.items.iter().find(|i| i.id == sid)
+        {
+            self.current_style = item.style;
+        }
+        true
     }
 
     /// Restyle an annotation by id (syncing geometry-backed properties like corner radius,
@@ -988,7 +1067,9 @@ impl SnipSession {
             let mut next_style = after.style;
             f(&mut next_style);
             after.apply_style_sync(next_style);
-            self.annotations.commit_modify(id, before, after);
+            let coalesce = self.style_coalesce_active;
+            self.annotations
+                .commit_modify_with_coalesce(id, before, after, coalesce);
         }
     }
 
@@ -1001,18 +1082,28 @@ impl SnipSession {
         self.restyle_annotation_by_id(id, f);
     }
 
-    /// Set the selected annotation's rotation angle in degrees (undoable via Cmd/Ctrl+Z).
+    /// Set the selected annotation's rotation angle in degrees (undoable via Cmd/Ctrl+Z,
+    /// and live-synced with any active `TextDraft` re-editing that item!).
     pub fn set_selected_rotation_deg(&mut self, deg: f32) {
         let Some(id) = self.annotations.selected_id else {
             return;
         };
+        let rad = normalize_signed_degrees(deg).to_radians();
+        if let Some(ref mut td) = self.text_draft
+            && let Some(ref mut ed) = td.editing_item
+            && ed.id == id
+        {
+            ed.rotation_rad = rad;
+        }
         if let Some(before) = self.annotations.items.iter().find(|i| i.id == id).cloned() {
             if !before.supports_rotation() {
                 return;
             }
             let mut after = before.clone();
-            after.rotation_rad = normalize_signed_degrees(deg).to_radians();
-            self.annotations.commit_modify(id, before, after);
+            after.rotation_rad = rad;
+            let coalesce = self.style_coalesce_active;
+            self.annotations
+                .commit_modify_with_coalesce(id, before, after, coalesce);
         }
     }
 
@@ -1025,9 +1116,122 @@ impl SnipSession {
             let mut after = before.clone();
             if let AnnotationGeometry::StepNumber { ref mut number, .. } = after.geometry {
                 *number = num.clamp(1, 99);
-                self.annotations.commit_modify(id, before, after);
+                let coalesce = self.style_coalesce_active;
+                self.annotations
+                    .commit_modify_with_coalesce(id, before, after, coalesce);
             }
         }
+    }
+
+    /// Deterministically pick a single monitor to own the floating toolbar for `selection`
+    /// (never duplicating on monitor seams and never disappearing when panned partially off-screen
+    /// or into an L-shaped dual-monitor dead zone!).
+    pub fn toolbar_owner_display(&self) -> Option<DisplayId> {
+        let sel = self.selection?;
+        let anchor = LogicalPoint::new(sel.right() - 1.0, sel.bottom() - 1.0);
+        self.owner_display_for_point_or_rect(anchor, sel)
+    }
+
+    /// Deterministically pick a single monitor to own the top-left dimension badge for `rect`.
+    pub fn badge_owner_display(&self, rect: LogicalRect) -> Option<DisplayId> {
+        let anchor = LogicalPoint::new(rect.x + 0.5, rect.y + 0.5);
+        self.owner_display_for_point_or_rect(anchor, rect)
+    }
+
+    fn owner_display_for_point_or_rect(
+        &self,
+        anchor: LogicalPoint,
+        rect: LogicalRect,
+    ) -> Option<DisplayId> {
+        // Half-open containment `[x, right) x [y, bottom)` guarantees <= 1 owner even on exact seams.
+        let mut ids: Vec<DisplayId> = self.displays.keys().copied().collect();
+        ids.sort_by_key(|d| d.0);
+        for id in &ids {
+            let b = self.displays[id].monitor.logical_bounds;
+            if anchor.x >= b.x && anchor.x < b.right() && anchor.y >= b.y && anchor.y < b.bottom() {
+                return Some(*id);
+            }
+        }
+        // Fallback 1: monitor with largest intersection area with `rect`.
+        let best_overlap = ids
+            .iter()
+            .filter_map(|id| {
+                let inter = rect.intersect(self.displays[id].monitor.logical_bounds)?;
+                Some((*id, inter.width * inter.height))
+            })
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(id, _)| id);
+        if best_overlap.is_some() {
+            return best_overlap;
+        }
+        // Fallback 2: nearest monitor center.
+        let rc = LogicalPoint::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+        ids.into_iter().min_by(|a, b| {
+            let ma = self.displays[a].monitor.logical_bounds;
+            let mb = self.displays[b].monitor.logical_bounds;
+            let da = (ma.x + ma.width * 0.5 - rc.x).hypot(ma.y + ma.height * 0.5 - rc.y);
+            let db = (mb.x + mb.width * 0.5 - rc.x).hypot(mb.y + mb.height * 0.5 - rc.y);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+    }
+
+    /// Maximum `scale_factor` across all monitors intersecting `rect` — matching
+    /// `OffscreenCompositor::crop_displays` output pixel dimensions 1:1 on mixed-DPI setups!
+    pub fn effective_scale_for_rect(&self, rect: LogicalRect) -> f32 {
+        let mut max_scale = 0.0_f32;
+        for disp in self.displays.values() {
+            if rect.intersect(disp.monitor.logical_bounds).is_some() {
+                max_scale = max_scale.max(disp.monitor.scale_factor);
+            }
+        }
+        if max_scale > 0.0 {
+            max_scale
+        } else {
+            self.displays
+                .values()
+                .next()
+                .map_or(1.0, |d| d.monitor.scale_factor.max(1.0))
+        }
+    }
+
+    /// Return `(pid, window_bounds)` of the topmost detected application window containing `pos`,
+    /// used to query `AXUIElementCreateApplication(pid)` directly past PinPaste's fullscreen overlay.
+    pub fn topmost_window_at(&self, pos: LogicalPoint) -> Option<(u32, LogicalRect)> {
+        self.detected_windows
+            .iter()
+            .filter(|el| el.bounds_logical.contains(pos))
+            .min_by_key(|el| el.z_order)
+            .and_then(|el| match el.kind {
+                DetectedKind::Window { pid, .. } => Some((pid, el.bounds_logical)),
+                DetectedKind::UiControl { .. } => None,
+            })
+    }
+
+    /// Hit-test annotations in true 3-pass visual compositing z-order:
+    /// Foreground vector/text/badge items (top) -> Spotlights (middle) -> Redactions (bottom).
+    pub fn hit_test_visual_topmost(&self, local: Vec2, tol: f32) -> Option<AnnotationItem> {
+        // Tier 0: Foreground vector / text / step items
+        if let Some(fg) = self.annotations.items.iter().rev().find(|item| {
+            !item.is_redaction()
+                && !matches!(item.geometry, AnnotationGeometry::Spotlight { .. })
+                && item.hit_test(local, tol)
+        }) {
+            return Some(fg.clone());
+        }
+        // Tier 1: Spotlights
+        if let Some(sp) = self.annotations.items.iter().rev().find(|item| {
+            matches!(item.geometry, AnnotationGeometry::Spotlight { .. })
+                && item.hit_test(local, tol)
+        }) {
+            return Some(sp.clone());
+        }
+        // Tier 2: Redactions
+        self.annotations
+            .items
+            .iter()
+            .rev()
+            .find(|item| item.is_redaction() && item.hit_test(local, tol))
+            .cloned()
     }
 
     /// Re-open an existing `Text` annotation at `global` for live inline re-editing (Photoshop-style).
@@ -1251,15 +1455,9 @@ impl SnipSession {
 
                     match tool {
                         AnnotationTool::Select => {
-                            // Hit-test any annotation body in reverse z-order to select & move;
+                            // Hit-test any annotation body in 3-pass visual z-order to select & move;
                             // dragging empty selection space smoothly repositions the selection frame!
-                            let hit = self
-                                .annotations
-                                .items
-                                .iter()
-                                .rev()
-                                .find(|item| item.hit_test(local, 10.0))
-                                .cloned();
+                            let hit = self.hit_test_visual_topmost(local, 10.0);
                             if let Some(item) = hit {
                                 self.annotations.selected_id = Some(item.id);
                                 self.last_authored_id = Some(item.id);
@@ -1358,9 +1556,14 @@ impl SnipSession {
             }
         }
 
-        // Starting a fresh selection resets any previous annotations.
+        // Starting a fresh selection resets any previous annotations and per-snip counters.
         self.commit_text_draft();
+        self.polyline_building = false;
+        self.style_coalesce_active = false;
         self.active_tool = None;
+        self.step_counter = 1;
+        self.last_authored_id = None;
+        self.moving_annotation_before = None;
         self.annotations = AnnotationLayer::default();
         self.phase = SnipPhase::DragSelecting;
         self.drag_anchor = Some(start);
@@ -1614,6 +1817,9 @@ impl SnipSession {
         if let Some(ref mut td) = self.text_draft {
             td.origin.x += dx;
             td.origin.y += dy;
+            if let Some(ref mut ed) = td.editing_item {
+                ed.translate(dx, dy);
+            }
         }
         if let Some(ref mut before) = self.moving_annotation_before {
             before.translate(dx, dy);
@@ -1824,17 +2030,15 @@ impl SnipSession {
 
     fn erase_at(&mut self, local: Vec2) {
         let hit_id = self
-            .annotations
-            .items
-            .iter()
-            .rev()
-            .find(|item| item.hit_test(local, 10.0))
+            .hit_test_visual_topmost(local, 10.0)
             .map(|item| item.id);
         if let Some(id) = hit_id {
             if self.last_authored_id == Some(id) {
                 self.last_authored_id = None;
             }
-            self.annotations.remove_by_id(id);
+            if self.annotations.remove_by_id(id) {
+                self.sync_step_counter_after_layer_mutation();
+            }
         }
     }
 }
@@ -2732,5 +2936,101 @@ mod tests {
             }
             _ => panic!("expected Polyline"),
         }
+    }
+
+    #[test]
+    fn visual_z_order_style_coalescing_step_undo_and_dual_monitor_ownership_are_deterministic() {
+        // Dual monitors: Left 2x Retina (0,0..1440x900) + Right 1x (1440,0..1920x1080)
+        let d_left = CapturedDisplay {
+            monitor: MonitorInfo {
+                id: DisplayId(1),
+                name: "Left-2x".into(),
+                is_primary: true,
+                logical_bounds: LogicalRect::new(0.0, 0.0, 1440.0, 900.0),
+                physical_bounds: crate::geometry::PhysicalRect::new(0, 0, 2880, 1800),
+                scale_factor: 2.0,
+            },
+            frame: BgraFrame::from_rgba(16, 16, &vec![20u8; 16 * 16 * 4]),
+            mosaic_cache: None,
+            blur_cache: None,
+        };
+        let d_right = CapturedDisplay {
+            monitor: MonitorInfo {
+                id: DisplayId(2),
+                name: "Right-1x".into(),
+                is_primary: false,
+                logical_bounds: LogicalRect::new(1440.0, 0.0, 1920.0, 1080.0),
+                physical_bounds: crate::geometry::PhysicalRect::new(2880, 0, 1920, 1080),
+                scale_factor: 1.0,
+            },
+            frame: BgraFrame::from_rgba(16, 16, &vec![40u8; 16 * 16 * 4]),
+            mosaic_cache: None,
+            blur_cache: None,
+        };
+        let mut s = SnipSession::new(99, vec![d_left, d_right], Vec::new());
+
+        // Cross-monitor selection spanning (1200, 100, 500, 300) -> max scale is 2.0 (Retina!),
+        // bottom-right is on Display 2 (toolbar owner), top-left is on Display 1 (badge owner)!
+        let cross_sel = LogicalRect::new(1200.0, 100.0, 500.0, 300.0);
+        s.select_rect(cross_sel);
+        assert_eq!(s.toolbar_owner_display(), Some(DisplayId(2)));
+        assert_eq!(s.badge_owner_display(cross_sel), Some(DisplayId(1)));
+        assert!((s.effective_scale_for_rect(cross_sel) - 2.0).abs() < 1e-4);
+
+        // Even when selection top-left is panned slightly off-screen (-20, -15), BOTH toolbar and
+        // dimension badge still have exactly ONE deterministic owner display!
+        let off_sel = LogicalRect::new(-20.0, -15.0, 300.0, 200.0);
+        s.select_rect(off_sel);
+        assert_eq!(s.toolbar_owner_display(), Some(DisplayId(1)));
+        assert_eq!(s.badge_owner_display(off_sel), Some(DisplayId(1)));
+
+        // Reset to clean selection (100, 100, 400, 300)
+        s.select_rect(LogicalRect::new(100.0, 100.0, 400.0, 300.0));
+
+        // 1. Draw a foreground Rect at desktop (150, 150)..(250, 250) -> local (50, 50)..(150, 150)
+        s.set_active_tool(Some(AnnotationTool::Rect));
+        s.begin_drag(LogicalPoint::new(150.0, 150.0));
+        s.update_drag(LogicalPoint::new(250.0, 250.0));
+        s.finish_drag();
+        let rect_id = s.annotations.items[0].id;
+
+        // 2. Draw a Mosaic RedactRect AFTER the Rect covering the exact same border (higher z_index,
+        //    but rendered in the bottom Redaction pass!)
+        s.set_active_tool(Some(AnnotationTool::Mosaic));
+        s.update_active_style(|st| st.mosaic_shape = crate::annotation::MosaicShape::Rect);
+        s.begin_drag(LogicalPoint::new(140.0, 140.0));
+        s.update_drag(LogicalPoint::new(260.0, 260.0));
+        s.finish_drag();
+
+        // 3. Switch to Select and click on the Rect's top border at desktop (200, 150):
+        //    Visual z-order (`Foreground > Spotlight > Redaction`) MUST pick the foreground Rect!
+        s.set_active_tool(Some(AnnotationTool::Select));
+        s.begin_drag(LogicalPoint::new(200.0, 150.0));
+        s.finish_drag();
+        assert_eq!(s.annotations.selected_id, Some(rect_id));
+
+        // 4. Simulate 15 continuous scrubber/color-wheel drag frames (`style_coalesce_active = true`):
+        //    a SINGLE `undo_committed_annotation()` must revert all 15 frames back to initial width!
+        let initial_width = s.annotations.items[0].style.stroke_width;
+        s.style_coalesce_active = false;
+        for step in 1..=15 {
+            s.update_active_style(|st| st.stroke_width = initial_width + step as f32);
+            s.style_coalesce_active = true;
+        }
+        s.style_coalesce_active = false;
+        assert!((s.annotations.items[0].style.stroke_width - (initial_width + 15.0)).abs() < 1e-4);
+        assert!(s.undo_committed_annotation());
+        assert!((s.annotations.items[0].style.stroke_width - initial_width).abs() < 1e-4);
+
+        // 5. StepNumber undo & delete sync `s.step_counter` immediately!
+        s.set_active_tool(Some(AnnotationTool::StepNumber));
+        assert_eq!(s.step_counter, 1);
+        s.begin_drag(LogicalPoint::new(300.0, 200.0));
+        s.finish_drag();
+        assert_eq!(s.step_counter, 2);
+        assert!(s.undo_committed_annotation());
+        assert_eq!(s.step_counter, 1);
+        assert!(s.redo_committed_annotation());
+        assert_eq!(s.step_counter, 2);
     }
 }

@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use clipboard_rs::common::RustImage;
-use clipboard_rs::{Clipboard, ClipboardContext, ContentFormat, RustImageData};
+use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext, ContentFormat, RustImageData};
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::snip::BgraFrame;
 
@@ -38,13 +39,39 @@ pub trait ClipboardService: Send + Sync {
     }
     fn write_image_png(&self, png_bytes: &[u8]) -> PlatformResult<()>;
     fn write_text(&self, text: &str) -> PlatformResult<()>;
+    fn write_html(&self, _html: &str, plain_fallback: &str) -> PlatformResult<()> {
+        self.write_text(plain_fallback)
+    }
 }
 
-pub struct ClipboardRsService;
+pub struct ClipboardRsService {
+    ctx: Mutex<Option<ClipboardContext>>,
+}
 
 impl ClipboardRsService {
     pub fn new() -> Self {
-        Self
+        Self {
+            ctx: Mutex::new(None),
+        }
+    }
+
+    fn with_ctx<T>(
+        &self,
+        f: impl FnOnce(&ClipboardContext) -> PlatformResult<T>,
+    ) -> PlatformResult<T> {
+        let mut guard = self
+            .ctx
+            .lock()
+            .map_err(|_| PlatformError::Clipboard("clipboard mutex poisoned".into()))?;
+        if guard.is_none() {
+            let created =
+                ClipboardContext::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
+            *guard = Some(created);
+        }
+        let ctx = guard
+            .as_ref()
+            .ok_or_else(|| PlatformError::Clipboard("clipboard context unavailable".into()))?;
+        f(ctx)
     }
 }
 
@@ -115,95 +142,121 @@ fn is_supported_image_file(path: &Path) -> bool {
 
 impl ClipboardService for ClipboardRsService {
     fn read_pinnable_content(&self) -> PlatformResult<Option<ClipboardPayload>> {
-        let ctx = ClipboardContext::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
-
-        // Priority 1: Direct raster image on clipboard.
-        if ctx.has(ContentFormat::Image)
-            && let Ok(img) = ctx.get_image()
-            && let Ok(rgba) = img.to_rgba8()
-        {
-            let (w, h) = rgba.dimensions();
-            if w > 0 && h > 0 {
-                return Ok(Some(ClipboardPayload::Image(BgraFrame::from_rgba(
-                    w,
-                    h,
-                    rgba.as_raw(),
-                ))));
+        self.with_ctx(|ctx| {
+            // Priority 1: Copied local file paths (checked BEFORE `ContentFormat::Image` so
+            // copying an image file in macOS Finder pins the full-resolution image file rather
+            // than Finder's generic file-type icon TIFF, and copying non-image files/folders
+            // does not pin a file icon).
+            let mut has_non_image_local_files = false;
+            if ctx.has(ContentFormat::Files)
+                && let Ok(files) = ctx.get_files()
+            {
+                let existing_paths: Vec<PathBuf> = files
+                    .into_iter()
+                    .map(|raw| parse_clipboard_file_path(&raw))
+                    .filter(|p| p.exists())
+                    .collect();
+                let image_paths: Vec<PathBuf> = existing_paths
+                    .iter()
+                    .filter(|p| is_supported_image_file(p))
+                    .cloned()
+                    .collect();
+                if !image_paths.is_empty() {
+                    return Ok(Some(ClipboardPayload::ImageFiles(image_paths)));
+                }
+                if !existing_paths.is_empty() {
+                    has_non_image_local_files = true;
+                }
             }
-        }
 
-        // Priority 2: Copied file paths pointing to image files (with UTF-8 URL decoding).
-        if ctx.has(ContentFormat::Files)
-            && let Ok(files) = ctx.get_files()
-        {
-            let image_paths: Vec<PathBuf> = files
-                .into_iter()
-                .map(|raw| parse_clipboard_file_path(&raw))
-                .filter(|p| p.exists() && is_supported_image_file(p))
-                .collect();
-            if !image_paths.is_empty() {
-                return Ok(Some(ClipboardPayload::ImageFiles(image_paths)));
+            // Priority 2: Direct raster image on clipboard.
+            if !has_non_image_local_files
+                && ctx.has(ContentFormat::Image)
+                && let Ok(img) = ctx.get_image()
+                && let Ok(rgba) = img.to_rgba8()
+            {
+                let (w, h) = rgba.dimensions();
+                if w > 0 && h > 0 {
+                    return Ok(Some(ClipboardPayload::Image(BgraFrame::from_rgba(
+                        w,
+                        h,
+                        rgba.as_raw(),
+                    ))));
+                }
             }
-        }
 
-        // Priority 3: Color literal in plain text (`#FF6B00`, `rgb(...)`, `rgba(...)`).
-        let plain_text = if ctx.has(ContentFormat::Text) {
-            ctx.get_text().ok().filter(|s| !s.trim().is_empty())
-        } else {
-            None
-        };
+            // Priority 3: Color literal in plain text (`#HEX`, `rgb(...)`, `hsl(...)`).
+            let plain_text = if ctx.has(ContentFormat::Text) {
+                ctx.get_text().ok().filter(|s| !s.trim().is_empty())
+            } else {
+                None
+            };
 
-        if let Some(ref text) = plain_text
-            && let Some(color) = Rgba8::parse_str(text)
-        {
-            return Ok(Some(ClipboardPayload::Color {
-                color,
-                source_text: text.trim().to_string(),
-            }));
-        }
+            if let Some(ref text) = plain_text
+                && let Some(color) = Rgba8::parse_str(text)
+            {
+                return Ok(Some(ClipboardPayload::Color {
+                    color,
+                    source_text: text.trim().to_string(),
+                }));
+            }
 
-        // Priority 4: HTML snippet.
-        if ctx.has(ContentFormat::Html)
-            && let Ok(html) = ctx.get_html()
-            && !html.trim().is_empty()
-        {
-            return Ok(Some(ClipboardPayload::Html {
-                html,
-                plain_fallback: plain_text,
-            }));
-        }
+            // Priority 4: HTML snippet.
+            if ctx.has(ContentFormat::Html)
+                && let Ok(html) = ctx.get_html()
+                && !html.trim().is_empty()
+            {
+                return Ok(Some(ClipboardPayload::Html {
+                    html,
+                    plain_fallback: plain_text,
+                }));
+            }
 
-        // Priority 5: Plain text.
-        if let Some(text) = plain_text {
-            return Ok(Some(ClipboardPayload::PlainText(text)));
-        }
+            // Priority 5: Plain text.
+            if let Some(text) = plain_text {
+                return Ok(Some(ClipboardPayload::PlainText(text)));
+            }
 
-        Ok(None)
+            Ok(None)
+        })
     }
 
     fn read_text(&self) -> PlatformResult<Option<String>> {
-        let ctx = ClipboardContext::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
-        if !ctx.has(ContentFormat::Text) {
-            return Ok(None);
-        }
-        match ctx.get_text() {
-            Ok(t) if !t.is_empty() => Ok(Some(t)),
-            _ => Ok(None),
-        }
+        self.with_ctx(|ctx| {
+            if !ctx.has(ContentFormat::Text) {
+                return Ok(None);
+            }
+            match ctx.get_text() {
+                Ok(t) if !t.is_empty() => Ok(Some(t)),
+                _ => Ok(None),
+            }
+        })
     }
 
     fn write_image_png(&self, png_bytes: &[u8]) -> PlatformResult<()> {
-        let ctx = ClipboardContext::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
         let img = RustImageData::from_bytes(png_bytes)
             .map_err(|e| PlatformError::Clipboard(e.to_string()))?;
-        ctx.set_image(img)
-            .map_err(|e| PlatformError::Clipboard(e.to_string()))
+        self.with_ctx(|ctx| {
+            ctx.set_image(img)
+                .map_err(|e| PlatformError::Clipboard(e.to_string()))
+        })
     }
 
     fn write_text(&self, text: &str) -> PlatformResult<()> {
-        let ctx = ClipboardContext::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
-        ctx.set_text(text.to_string())
+        self.with_ctx(|ctx| {
+            ctx.set_text(text.to_string())
+                .map_err(|e| PlatformError::Clipboard(e.to_string()))
+        })
+    }
+
+    fn write_html(&self, html: &str, plain_fallback: &str) -> PlatformResult<()> {
+        self.with_ctx(|ctx| {
+            ctx.set(vec![
+                ClipboardContent::Html(html.to_string()),
+                ClipboardContent::Text(plain_fallback.to_string()),
+            ])
             .map_err(|e| PlatformError::Clipboard(e.to_string()))
+        })
     }
 }
 

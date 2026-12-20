@@ -219,13 +219,12 @@ pub fn render_snip_toolbar(
     window: &mut Window,
     cx: &mut Context<SnipOverlayView>,
 ) -> Option<AnyElement> {
-    // Only render on the monitor containing the bottom-right corner of the selection (no duplicates).
-    let anchor_x = (full_selection.right() - 1.0).max(full_selection.x);
-    let anchor_y = (full_selection.bottom() - 1.0).max(full_selection.y);
-    let mon = monitor.logical_bounds;
-    if anchor_x < mon.x || anchor_x > mon.right() || anchor_y < mon.y || anchor_y > mon.bottom() {
+    // Render deterministically on exactly ONE monitor (`SnipSession::toolbar_owner_display()`)
+    // — zero duplicate toolbars on Monitor seams and never vanishes when panned near/past an edge!
+    if session_entity.read(cx).toolbar_owner_display() != Some(monitor.id) {
         return None;
     }
+    let mon = monitor.logical_bounds;
 
     let tb = cx
         .global::<AppStore>()
@@ -381,8 +380,7 @@ pub fn render_snip_toolbar(
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
-                this.finish_scrubber_if_active(cx);
-                this.finish_color_picker_drag_if_active(cx);
+                this.finish_all_pointer_drags(cx);
                 cx.stop_propagation();
             }),
         );
@@ -700,8 +698,7 @@ pub fn render_snip_toolbar(
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.finish_scrubber_if_active(cx);
-                    this.finish_color_picker_drag_if_active(cx);
+                    this.finish_all_pointer_drags(cx);
                     cx.stop_propagation();
                 }),
             );
@@ -2237,28 +2234,35 @@ pub fn render_snip_toolbar(
         style_card = style_card.child(style_row);
         wrapper = wrapper.child(style_card);
         if let Some(popover) = picker_popover {
-            let space_below = match placement.vertical {
+            let (space_below, prefer_upward) = match placement.vertical {
                 ToolbarVAnchor::Below {
                     space_below_bar, ..
+                } => (space_below_bar, false),
+                ToolbarVAnchor::Above {
+                    bottom,
+                    space_below_bar,
+                } => {
+                    let space_above_bar = (mon.height - bottom - total_h - 12.0).max(0.0);
+                    (space_below_bar, space_above_bar >= 268.0)
                 }
-                | ToolbarVAnchor::Above {
+                ToolbarVAnchor::InsideBottom {
                     space_below_bar, ..
-                }
-                | ToolbarVAnchor::InsideBottom {
-                    space_below_bar, ..
-                } => space_below_bar,
+                } => (space_below_bar, true),
             };
-            if space_below >= 268.0 {
-                wrapper = wrapper.child(popover);
+            // ALWAYS mount the Color Picker popover out-of-flow (`.absolute()`) so opening it
+            // NEVER alters `wrapper`'s height or launches `ToolbarVAnchor::Above` off the top of the screen!
+            let open_downward = !prefer_upward && space_below >= 268.0;
+            let mut pop_row = if open_downward {
+                div().absolute().top_full().mt_1p5().w_full().flex()
             } else {
-                let mut up_row = div().absolute().bottom_full().mb_1p5().w_full().flex();
-                up_row = match placement.horizontal {
-                    ToolbarHAnchor::LeftClamped { .. } => up_row.justify_start(),
-                    ToolbarHAnchor::Centered { .. } => up_row.justify_center(),
-                    ToolbarHAnchor::RightClamped { .. } => up_row.justify_end(),
-                };
-                wrapper = wrapper.child(up_row.child(popover));
-            }
+                div().absolute().bottom_full().mb_1p5().w_full().flex()
+            };
+            pop_row = match placement.horizontal {
+                ToolbarHAnchor::LeftClamped { .. } => pop_row.justify_start(),
+                ToolbarHAnchor::Centered { .. } => pop_row.justify_center(),
+                ToolbarHAnchor::RightClamped { .. } => pop_row.justify_end(),
+            };
+            wrapper = wrapper.child(pop_row.child(popover));
         }
     } else {
         // Contextual 1-line guidance capsule when no inspector bar is open

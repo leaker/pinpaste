@@ -33,12 +33,19 @@ impl SnipHistoryStore {
             })
             .unwrap_or_default();
 
-        Self {
+        let mut store = Self {
             dir,
             max_items: max_items.max(1),
             entries,
             cursor: None,
+        };
+        let before_len = store.entries.len();
+        store.trim_overflow();
+        store.sweep_orphan_files();
+        if store.entries.len() != before_len {
+            store.persist_index();
         }
+        store
     }
 
     pub fn dir(&self) -> &Path {
@@ -100,6 +107,30 @@ impl SnipHistoryStore {
         while self.entries.len() > self.max_items {
             let removed = self.entries.remove(0);
             let _ = fs::remove_file(&removed.image_path);
+            if let Some(cur) = self.cursor {
+                self.cursor = cur.checked_sub(1);
+            }
+        }
+        if let Some(cur) = self.cursor
+            && cur >= self.entries.len()
+        {
+            self.cursor = None;
+        }
+    }
+
+    fn sweep_orphan_files(&self) {
+        let Ok(read_dir) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            let is_snip_png = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("snip_") && n.ends_with(".png"));
+            if is_snip_png && !self.entries.iter().any(|e| e.image_path == path) {
+                let _ = fs::remove_file(&path);
+            }
         }
     }
 

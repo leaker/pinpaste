@@ -136,6 +136,7 @@ fn main() {
             paths,
             tray_guard: None,
             hotkey_guard: None,
+            event_tx: None,
         });
 
         let config_entity = cx.new(|_| ConfigStore::new(config, temp_config_file.clone()));
@@ -1832,6 +1833,190 @@ async fn run_all_passes(
             return Err(format!(
                 "S12b: session did not restore independent styles: rect={restored_rect:?}, brush={restored_brush:?}"
             ));
+        }
+
+        // -----------------------------------------------------------------
+        // S13: Multi-group + Hidden Pin backup & `restore_from_backup` round-trip
+        // -----------------------------------------------------------------
+        println!("[Pass {pass}] S13: Multi-group & hidden Pin backup + restore_from_backup...");
+        let (pin_a, pin_b, pin_c) = cx.update(|cx| {
+            PinManager::switch_active_group(pins.clone(), PinGroupId(0), cx);
+            PinManager::spawn_pin(
+                pins.clone(),
+                PinContent::ColorSwatch {
+                    color: Rgba8::rgb(239, 68, 68),
+                    source_text: "#EF4444".into(),
+                },
+                LogicalRect::new(
+                    mon0.logical_bounds.x + 120.0,
+                    mon0.logical_bounds.y + 120.0,
+                    160.0,
+                    100.0,
+                ),
+                Some(mon0),
+                cx,
+            );
+            PinManager::spawn_pin(
+                pins.clone(),
+                PinContent::PlainText {
+                    text: "Work Group Pin".into(),
+                    font_size: 14.0,
+                },
+                LogicalRect::new(
+                    mon0.logical_bounds.x + 300.0,
+                    mon0.logical_bounds.y + 120.0,
+                    180.0,
+                    100.0,
+                ),
+                Some(mon0),
+                cx,
+            );
+            PinManager::spawn_pin(
+                pins.clone(),
+                PinContent::PlainText {
+                    text: "Hidden Default Pin".into(),
+                    font_size: 14.0,
+                },
+                LogicalRect::new(
+                    mon0.logical_bounds.x + 500.0,
+                    mon0.logical_bounds.y + 120.0,
+                    180.0,
+                    100.0,
+                ),
+                Some(mon0),
+                cx,
+            );
+            let mut ids: Vec<_> = pins
+                .read(cx)
+                .open_handles()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            // Even if async open tasks are still completing, wait right after; grab sorted IDs later.
+            ids.sort_by_key(|i| i.0);
+            (
+                ids.first().copied(),
+                ids.get(1).copied(),
+                ids.get(2).copied(),
+            )
+        });
+        let _ = (pin_a, pin_b, pin_c);
+        let wins_s13 = wait_for_window_count(cx, 3, 2000).await;
+        if wins_s13.len() != 3 {
+            return Err(format!("S13: expected 3 live pins, got {}", wins_s13.len()));
+        }
+        let sorted_ids: Vec<_> = cx.update(|cx| {
+            let mut ids: Vec<_> = pins
+                .read(cx)
+                .open_handles()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            ids.sort_by_key(|i| i.0);
+            ids
+        });
+        let (_id_a, id_b, id_c) = (sorted_ids[0], sorted_ids[1], sorted_ids[2]);
+        // Move Pin B to Group 1 (Work) -> parked (visible remains true!), and Hide Pin C (visible = false)!
+        cx.update(|cx| {
+            PinManager::set_pin_group(pins.clone(), id_b, PinGroupId(1), cx);
+            PinManager::hide_pin(pins.clone(), id_c, cx);
+        });
+        let wins_s13_after_park = wait_for_window_count(cx, 1, 1500).await;
+        if wins_s13_after_park.len() != 1 {
+            return Err(format!(
+                "S13: expected 1 live pin in Group 0 after moving B & hiding C, got {}",
+                wins_s13_after_park.len()
+            ));
+        }
+        // Wait >550ms for debounced backup to flush to `pins_backup.toml`.
+        sleep_ms(cx, 700).await;
+
+        // Close Pin A's live window and reset `pins` in-place to simulate a fresh app restart!
+        cx.update(|cx| {
+            let old_handles: Vec<_> = pins
+                .read(cx)
+                .open_handles()
+                .into_iter()
+                .map(|(_, h)| h.into())
+                .collect();
+            pinpaste_ui::gpui_compat::close_windows_deferred(old_handles, cx);
+            pins.update(cx, |mgr, cx| {
+                *mgr = PinManager::default();
+                cx.notify();
+            });
+        });
+        let _ = wait_for_window_count(cx, 0, 1500).await;
+
+        // Restore from `pins_backup.toml` -> ALL 3 pins must exist in memory, ONLY Pin A opens in Group 0,
+        // and switching to Group 1 MUST open Pin B!
+        cx.update(|cx| PinManager::restore_from_backup(pins.clone(), cx));
+        let wins_restored_g0 = wait_for_window_count(cx, 1, 2000).await;
+        if wins_restored_g0.len() != 1 {
+            return Err(format!(
+                "S13: expected 1 restored window in Group 0, got {}",
+                wins_restored_g0.len()
+            ));
+        }
+        let total_restored = cx.update(|cx| pins.read(cx).total_pin_count());
+        if total_restored != 3 {
+            return Err(format!(
+                "S13: expected all 3 pins (active + inactive group + hidden) restored in memory, got {total_restored}"
+            ));
+        }
+        cx.update(|cx| PinManager::switch_active_group(pins.clone(), PinGroupId(1), cx));
+        sleep_ms(cx, 300).await;
+        let wins_restored_g1 = wait_for_window_count(cx, 1, 2000).await;
+        if wins_restored_g1.len() != 1 {
+            return Err(format!(
+                "S13: expected Pin B in Group 1 to open upon group switch after restore, got {}",
+                wins_restored_g1.len()
+            ));
+        }
+        // Clean up all 3 pins across Group 1 & Group 0 before next pass / exit
+        cx.update(|cx| {
+            let g1_ids: Vec<_> = pins
+                .read(cx)
+                .open_handles()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            for id in g1_ids {
+                PinManager::close_pin_with_feedback(pins.clone(), id, false, cx);
+            }
+            PinManager::switch_active_group(pins.clone(), PinGroupId(0), cx);
+        });
+        sleep_ms(cx, 250).await;
+        // Now Group 0 has Pin A open and Pin C hidden: destroy Pin A, then toggle to reveal Pin C and destroy Pin C!
+        cx.update(|cx| {
+            let g0_open: Vec<_> = pins
+                .read(cx)
+                .open_handles()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            for id in g0_open {
+                PinManager::close_pin_with_feedback(pins.clone(), id, false, cx);
+            }
+            PinManager::toggle_all_visibility(pins.clone(), cx);
+        });
+        sleep_ms(cx, 250).await;
+        cx.update(|cx| {
+            let g0_rest: Vec<_> = pins
+                .read(cx)
+                .open_handles()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            for id in g0_rest {
+                PinManager::close_pin_with_feedback(pins.clone(), id, false, cx);
+            }
+        });
+        let rem_s13 = wait_for_window_count(cx, 0, 1500).await;
+        if !rem_s13.is_empty() {
+            return Err(format!("S13: leaked windows after cleanup: {rem_s13:?}"));
+        }
+        if cx.update(|cx| pins.read(cx).total_pin_count()) != 0 {
+            return Err("S13: pins not empty after cleanup".into());
         }
 
         println!("========== E2E PASS {pass}/2 PASSED ==========");

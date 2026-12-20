@@ -8,10 +8,14 @@ pub trait WindowInspector: Send + Sync {
     /// excluding our own process.
     fn list_visible_windows(&self, exclude_pid: u32) -> PlatformResult<Vec<DetectedElement>>;
 
-    /// Optional on-demand background hit test for child UI elements (Win32 UIA / macOS AXUIElement).
+    /// Optional on-demand hit test for child UI elements (Win32 UIA / macOS AXUIElement).
+    /// When `target_pid` is provided (`Some(pid)` of the topmost window under `pos`), the
+    /// platform inspector queries that application directly so PinPaste's own fullscreen
+    /// snip overlay never occludes the hit test.
     fn hit_test_ui_element(
         &self,
         _pos: LogicalPoint,
+        _target_pid: Option<u32>,
         _exclude_pid: u32,
     ) -> Option<DetectedElement> {
         None
@@ -45,15 +49,20 @@ impl WindowInspector for NativeWindowInspector {
         }
     }
 
-    fn hit_test_ui_element(&self, pos: LogicalPoint, exclude_pid: u32) -> Option<DetectedElement> {
+    fn hit_test_ui_element(
+        &self,
+        pos: LogicalPoint,
+        target_pid: Option<u32>,
+        exclude_pid: u32,
+    ) -> Option<DetectedElement> {
         #[cfg(target_os = "macos")]
         {
-            crate::macos::hit_test_ui_element(pos, exclude_pid)
+            crate::macos::hit_test_ui_element(pos, target_pid, exclude_pid)
         }
 
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (pos, exclude_pid);
+            let _ = (pos, target_pid, exclude_pid);
             None
         }
     }
@@ -84,17 +93,34 @@ fn list_windows_via_xcap(exclude_pid: u32) -> PlatformResult<Vec<DetectedElement
         if w < 16 || h < 16 {
             continue;
         }
-        let display_id = win
-            .current_monitor()
-            .ok()
+        let current_mon = win.current_monitor().ok();
+        let display_id = current_mon
+            .as_ref()
             .and_then(|m| m.id().ok())
             .map(|id| DisplayId(id as u64))
             .unwrap_or(DisplayId(0));
+        #[cfg(target_os = "windows")]
+        let bounds_logical = {
+            let scale = current_mon
+                .as_ref()
+                .and_then(|m| m.scale_factor().ok())
+                .unwrap_or(1.0)
+                .max(0.25);
+            LogicalRect::new(
+                x as f32 / scale,
+                y as f32 / scale,
+                w as f32 / scale,
+                h as f32 / scale,
+            )
+        };
+        #[cfg(not(target_os = "windows"))]
+        let bounds_logical = LogicalRect::new(x as f32, y as f32, w as f32, h as f32);
+
         let title = win.title().unwrap_or_default();
         let z_order = out.len() as i32;
 
         out.push(DetectedElement {
-            bounds_logical: LogicalRect::new(x as f32, y as f32, w as f32, h as f32),
+            bounds_logical,
             display_id,
             z_order,
             kind: DetectedKind::Window { pid, title },

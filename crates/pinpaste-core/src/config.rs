@@ -204,10 +204,11 @@ pub fn format_output_filename_at(
         .replace("{mm}", &min)
         .replace("{ss}", &ss);
 
-    // Strip any old image extension so the selected OutputImageFormat always wins.
-    for old_ext in [".png", ".jpg", ".jpeg", ".webp", ".PNG", ".JPG", ".WEBP"] {
-        if let Some(stripped) = rendered.strip_suffix(old_ext) {
-            rendered = stripped.to_string();
+    // Strip any old image extension case-insensitively so the selected OutputImageFormat always wins.
+    let lower_rendered = rendered.to_ascii_lowercase();
+    for old_ext in [".jpeg", ".png", ".jpg", ".webp"] {
+        if lower_rendered.ends_with(old_ext) {
+            rendered.truncate(rendered.len() - old_ext.len());
             break;
         }
     }
@@ -256,13 +257,17 @@ pub fn unique_output_path(dir: &Path, filename: &str) -> PathBuf {
         return initial;
     }
     let path = Path::new(filename);
+    let base_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| dir.to_path_buf(), |p| dir.join(p));
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("PinPaste");
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("png");
     for idx in 1..10_000 {
-        let candidate = dir.join(format!("{stem}_{idx}.{ext}"));
+        let candidate = base_dir.join(format!("{stem}_{idx}.{ext}"));
         if !candidate.exists() {
             return candidate;
         }

@@ -16,7 +16,7 @@ alias lint := clippy
 # Run PinPaste in Debug mode (foreground logs, Ctrl+C to exit; macOS bundles .app to preserve permissions & tray)
 [macos]
 run: (bundle "debug")
-    @pkill -x pinpaste 2>/dev/null || true
+    @pkill -x pinpaste 2>/dev/null && for _ in $(seq 1 30); do pgrep -x pinpaste >/dev/null || break; sleep 0.05; done || true
     exec target/bundle/PinPaste.app/Contents/MacOS/pinpaste
 
 [windows]
@@ -30,7 +30,7 @@ run:
 # Run PinPaste with verbose debug logging
 [macos]
 run-debug: (bundle "debug")
-    @pkill -x pinpaste 2>/dev/null || true
+    @pkill -x pinpaste 2>/dev/null && for _ in $(seq 1 30); do pgrep -x pinpaste >/dev/null || break; sleep 0.05; done || true
     RUST_LOG=debug exec target/bundle/PinPaste.app/Contents/MacOS/pinpaste
 
 [windows]
@@ -44,7 +44,7 @@ run-debug:
 # Run PinPaste in Release mode
 [macos]
 run-release: (bundle "release")
-    @pkill -x pinpaste 2>/dev/null || true
+    @pkill -x pinpaste 2>/dev/null && for _ in $(seq 1 30); do pgrep -x pinpaste >/dev/null || break; sleep 0.05; done || true
     exec target/bundle/PinPaste.app/Contents/MacOS/pinpaste
 
 [windows]
@@ -58,7 +58,7 @@ run-release:
 # Launch PinPaste detached in the background
 [macos]
 run-bg profile="debug": (bundle profile)
-    @pkill -x pinpaste 2>/dev/null || true
+    @pkill -x pinpaste 2>/dev/null && for _ in $(seq 1 30); do pgrep -x pinpaste >/dev/null || break; sleep 0.05; done || true
     open target/bundle/PinPaste.app
 
 [windows]

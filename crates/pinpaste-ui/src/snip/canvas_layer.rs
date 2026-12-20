@@ -4,16 +4,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, FontWeight, Hsla, IntoElement, ObjectFit, ParentElement, PathBuilder,
-    Pixels, RenderImage, Styled, StyledImage, Window, canvas, div, fill, img, point, px, rgb, rgba,
-    size,
+    AnyElement, Bounds, Hsla, IntoElement, ObjectFit, ParentElement, PathBuilder, Pixels,
+    RenderImage, Styled, StyledImage, Window, canvas, div, fill, img, point, px, rgb, rgba, size,
 };
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationStyle,
-    ArrowStyle, MosaicEffect, ResizeHandle, STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground,
-    compute_arrow_head, compute_tapered_arrow_polygon, dash_polyline, decorative_ellipse_borders,
+    ArrowStyle, MosaicEffect, ResizeHandle, StrokeDash, compute_arrow_head,
+    compute_tapered_arrow_polygon, dash_polyline, decorative_ellipse_borders,
     decorative_rect_borders, ellipse_points, rotate_vec2, rounded_rect_points,
-    step_badge_digit_color, step_badge_font_size,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo, PhysicalRect, Vec2};
@@ -125,8 +123,8 @@ impl LiveRedactionPreview {
                 if let Some(old) = self.committed_image.replace(new_img) {
                     let _ = window.drop_image(old);
                 }
-                let x = (local_sel.x - monitor.logical_bounds.x) + reg_rect.x as f32 / scale;
-                let y = (local_sel.y - monitor.logical_bounds.y) + reg_rect.y as f32 / scale;
+                let x = (phys_crop.x + reg_rect.x) as f32 / scale;
+                let y = (phys_crop.y + reg_rect.y) as f32 / scale;
                 let w = reg_rect.width as f32 / scale;
                 let h = reg_rect.height as f32 / scale;
                 self.committed_logical = Some(LogicalRect::new(x, y, w, h));
@@ -157,8 +155,8 @@ impl LiveRedactionPreview {
                     if let Some(old) = self.draft_image.replace(new_img) {
                         let _ = window.drop_image(old);
                     }
-                    let x = (local_sel.x - monitor.logical_bounds.x) + d_rect.x as f32 / scale;
-                    let y = (local_sel.y - monitor.logical_bounds.y) + d_rect.y as f32 / scale;
+                    let x = (phys_crop.x + d_rect.x) as f32 / scale;
+                    let y = (phys_crop.y + d_rect.y) as f32 / scale;
                     let w = d_rect.width as f32 / scale;
                     let h = d_rect.height as f32 / scale;
                     self.draft_logical = Some(LogicalRect::new(x, y, w, h));
@@ -716,7 +714,7 @@ pub fn render_annotation_layers(
             rotation_rad,
         };
 
-        if !is_empty && synthetic_draft.needs_rich_text_bitmap() {
+        if !is_empty {
             elements.extend(text_fx_cache.render_draft(
                 offset_x,
                 offset_y,
@@ -730,19 +728,61 @@ pub fn render_annotation_layers(
             ));
         } else {
             text_fx_cache.clear_draft(window);
-            let color = rgba8_to_hsla(style.color, style.opacity);
             let fs = style.font_size.max(10.0);
             let line_h = fs * 1.35;
-            let pad_x = (fs * 0.45).max(7.0);
-            let pad_y = (fs * 0.22).max(4.0);
-            let rad = (fs * 0.32).clamp(4.0, 12.0);
             let caret_h = (fs * 1.12).max(14.0);
-
-            // Zero-width inline caret anchor so moving/blinking the caret NEVER shifts glyphs!
-            let zero_width_caret = |visible: bool| {
+            let top_off = ((line_h - caret_h) * 0.5).max(0.0);
+            if rotation_rad.abs() > 1e-4 {
+                if caret_visible {
+                    let pivot = td
+                        .editing_item
+                        .as_ref()
+                        .and_then(|it| it.pivot())
+                        .unwrap_or(td.origin);
+                    let c_x = td.origin.x + 1.0;
+                    let c_top = td.origin.y + top_off;
+                    elements.push(
+                        canvas(
+                            |bounds, _, _| bounds,
+                            move |_, _, window, _| {
+                                let top_pt =
+                                    rotate_vec2(Vec2::new(c_x, c_top), pivot, rotation_rad);
+                                let bot_pt = rotate_vec2(
+                                    Vec2::new(c_x, c_top + caret_h),
+                                    pivot,
+                                    rotation_rad,
+                                );
+                                stroke_polyline(
+                                    window,
+                                    &[top_pt, bot_pt],
+                                    false,
+                                    offset_x,
+                                    offset_y,
+                                    4.0,
+                                    StrokeDash::Solid,
+                                    rgba(0x0C0C0EB8).into(),
+                                );
+                                stroke_polyline(
+                                    window,
+                                    &[top_pt, bot_pt],
+                                    false,
+                                    offset_x,
+                                    offset_y,
+                                    2.0,
+                                    StrokeDash::Solid,
+                                    rgb(0xFFFFFF).into(),
+                                );
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .into_any_element(),
+                    );
+                }
+            } else {
                 let mut anchor = div().relative().w(px(0.0)).h(px(line_h));
-                if visible {
-                    let top_off = ((line_h - caret_h) * 0.5).max(0.0);
+                if caret_visible {
                     anchor = anchor.child(
                         div()
                             .absolute()
@@ -763,141 +803,17 @@ pub fn render_annotation_layers(
                             ),
                     );
                 }
-                anchor
-            };
-
-            let mut box_el = div()
-                .absolute()
-                .left(px(offset_x + td.origin.x))
-                .top(px(offset_y + td.origin.y))
-                .flex()
-                .flex_col()
-                .text_size(px(fs))
-                .line_height(px(line_h));
-            if style.text_bold {
-                box_el = box_el.font_weight(FontWeight::BOLD);
+                let box_el = div()
+                    .absolute()
+                    .left(px(offset_x + td.origin.x))
+                    .top(px(offset_y + td.origin.y))
+                    .w(px(4.0))
+                    .h(px(line_h))
+                    .flex()
+                    .items_center()
+                    .child(anchor);
+                elements.push(box_el.into_any_element());
             }
-            if style.text_italic {
-                box_el = box_el.italic();
-            }
-
-            match style.text_bg {
-                TextBackground::Filled => {
-                    box_el = box_el
-                        .px(px(pad_x))
-                        .py(px(pad_y))
-                        .rounded(px(rad))
-                        .bg(rgba8_to_hsla(style.fill_color, style.opacity));
-                }
-                TextBackground::Bordered => {
-                    box_el = box_el
-                        .px(px(pad_x))
-                        .py(px(pad_y))
-                        .rounded(px(rad))
-                        .border_2()
-                        .border_color(color)
-                        .bg(rgba8_to_hsla(style.fill_color, style.opacity * 0.88));
-                }
-                TextBackground::None => {}
-            }
-
-            if is_empty {
-                // Compact empty edit anchor: just the blinking vertical caret beam (zero box/border!).
-                box_el = box_el.child(
-                    div()
-                        .w(px(4.0))
-                        .h(px(line_h))
-                        .flex()
-                        .items_center()
-                        .child(zero_width_caret(caret_visible)),
-                );
-            } else {
-                let mut line_start = 0usize;
-                for line in full_text.split('\n') {
-                    let line_end = line_start + line.len();
-                    let has_caret = caret_byte >= line_start && caret_byte <= line_end;
-                    let rel_caret = if has_caret {
-                        Some((caret_byte - line_start).min(line.len()))
-                    } else {
-                        None
-                    };
-                    let rel_sel = selection_range.and_then(|(s, e)| {
-                        if e > line_start && s < line_end {
-                            Some((
-                                s.saturating_sub(line_start).min(line.len()),
-                                e.saturating_sub(line_start).min(line.len()),
-                            ))
-                        } else {
-                            None
-                        }
-                    });
-                    let rel_mk = marked_range.and_then(|(s, e)| {
-                        if e > line_start && s < line_end {
-                            Some((
-                                s.saturating_sub(line_start).min(line.len()),
-                                e.saturating_sub(line_start).min(line.len()),
-                            ))
-                        } else {
-                            None
-                        }
-                    });
-
-                    // Collect sorted byte boundaries inside this line so we emit exact non-overlapping runs.
-                    let mut cuts = vec![0usize, line.len()];
-                    if let Some(c) = rel_caret {
-                        cuts.push(c);
-                    }
-                    if let Some((s, e)) = rel_sel {
-                        cuts.push(s);
-                        cuts.push(e);
-                    }
-                    if let Some((s, e)) = rel_mk {
-                        cuts.push(s);
-                        cuts.push(e);
-                    }
-                    cuts.sort_unstable();
-                    cuts.dedup();
-
-                    let mut row = div()
-                        .h(px(line_h))
-                        .flex()
-                        .items_center()
-                        .whitespace_nowrap();
-                    if line.is_empty() {
-                        if has_caret {
-                            row = row.child(zero_width_caret(caret_visible));
-                        }
-                        row = row.child(div().text_color(color).child(" "));
-                    } else {
-                        if rel_caret == Some(0) {
-                            row = row.child(zero_width_caret(caret_visible));
-                        }
-                        for pair in cuts.windows(2) {
-                            let (a, b) = (pair[0], pair[1]);
-                            if b > a
-                                && let Some(seg) = line.get(a..b)
-                            {
-                                let is_sel = rel_sel.is_some_and(|(s, e)| a >= s && b <= e);
-                                let is_mk = rel_mk.is_some_and(|(s, e)| a >= s && b <= e);
-                                let mut span = div().text_color(color).child(seg.to_string());
-                                if is_sel {
-                                    span = span.bg(rgba(0x3B82F666)).rounded(px(2.0));
-                                }
-                                if is_mk {
-                                    span = span.border_b_1().border_color(rgb(0xF4F4F5));
-                                }
-                                row = row.child(span);
-                            }
-                            if rel_caret == Some(b) && b > 0 {
-                                row = row.child(zero_width_caret(caret_visible));
-                            }
-                        }
-                    }
-                    box_el = box_el.child(row);
-                    line_start = line_end + 1;
-                }
-            }
-            elements.push(box_el.into_any_element());
         }
     } else {
         text_fx_cache.clear_draft(window);
@@ -932,7 +848,7 @@ pub fn render_pin_annotation_layers(
         0.0,
         vp_w,
         vp_h,
-        display_scale,
+        1.0,
         window.scale_factor().max(1.0),
         &scaled_items,
         scaled_draft.as_ref(),
@@ -977,18 +893,10 @@ fn render_items_internal(
     }
 
     let selected_item = selected_id.and_then(|sid| all_items.iter().find(|i| i.id == sid).cloned());
-    // Inline selection chrome is ONLY used for unrotated plain Text (zero effects, zero rotation).
-    let inline_plain_text_selection = selected_item.as_ref().is_some_and(|it| {
-        matches!(it.geometry, AnnotationGeometry::Text { .. }) && !it.needs_rich_text_bitmap()
-    });
 
     if !all_items.is_empty() {
         let paint_items = all_items.clone();
-        let canvas_selected = if inline_plain_text_selection {
-            None
-        } else {
-            selected_item.clone()
-        };
+        let canvas_selected = selected_item.clone();
 
         let vec_canvas = canvas(
             |bounds, _, _| bounds,
@@ -1034,7 +942,7 @@ fn render_items_internal(
         elements.push(vec_canvas.into_any_element());
     }
 
-    // Rich-effect / rotated Text annotations rendered at Retina quality via resvg cache (1:1 with export).
+    // Text & StepNumber annotations rendered at Retina quality via resvg cache (100% 1:1 with export).
     elements.extend(text_fx_cache.render_items(
         offset_x,
         offset_y,
@@ -1045,131 +953,9 @@ fn render_items_internal(
         window,
     ));
 
-    // Plain unrotated Text & StepNumber digit overlays.
-    for item in &all_items {
-        if Some(item.id) == editing_text_id {
-            continue;
-        }
-        match &item.geometry {
-            AnnotationGeometry::Text {
-                origin,
-                content,
-                bold,
-                ..
-            } => {
-                if item.needs_rich_text_bitmap() {
-                    continue;
-                }
-                let color = rgba8_to_hsla(item.style.color, item.style.opacity);
-                let fs = item.style.font_size.max(10.0);
-                let line_h = fs * 1.35;
-                let mut text_box = div()
-                    .flex()
-                    .flex_col()
-                    .text_size(px(fs))
-                    .line_height(px(line_h))
-                    .text_color(color);
-
-                if *bold || item.style.text_bold {
-                    text_box = text_box.font_weight(FontWeight::BOLD);
-                }
-                if item.style.text_italic {
-                    text_box = text_box.italic();
-                }
-
-                let pad_x = (fs * 0.45).max(7.0);
-                let pad_y = (fs * 0.22).max(4.0);
-                let rad = (fs * 0.32).clamp(4.0, 12.0);
-                match item.style.text_bg {
-                    TextBackground::Filled => {
-                        text_box = text_box
-                            .px(px(pad_x))
-                            .py(px(pad_y))
-                            .rounded(px(rad))
-                            .bg(rgba8_to_hsla(item.style.fill_color, item.style.opacity));
-                    }
-                    TextBackground::Bordered => {
-                        text_box = text_box
-                            .px(px(pad_x))
-                            .py(px(pad_y))
-                            .rounded(px(rad))
-                            .border_2()
-                            .border_color(color)
-                            .bg(rgba8_to_hsla(
-                                item.style.fill_color,
-                                item.style.opacity * 0.88,
-                            ));
-                    }
-                    TextBackground::None => {}
-                }
-
-                for line in content.split('\n') {
-                    text_box = text_box.child(
-                        div()
-                            .whitespace_nowrap()
-                            .child(if line.is_empty() { " " } else { line }.to_string()),
-                    );
-                }
-
-                let mut wrapper = div()
-                    .absolute()
-                    .left(px(offset_x + origin.x))
-                    .top(px(offset_y + origin.y))
-                    .child(text_box);
-
-                // Attach 8-point + rotate handle chrome inline around the real laid-out plain Text box
-                // so CJK / Emoji / Bold / Italic pill edges align to 0.0px!
-                if inline_plain_text_selection && selected_id == Some(item.id) {
-                    wrapper = wrapper.child(
-                        render_inline_text_selection_chrome(hovered_corner_rotate)
-                            .top(px(-4.0))
-                            .bottom(px(-4.0))
-                            .left(px(-4.0))
-                            .right(px(-4.0)),
-                    );
-                }
-                elements.push(wrapper.into_any_element());
-            }
-            AnnotationGeometry::StepNumber {
-                center,
-                number,
-                radius,
-            } => {
-                if item.needs_rich_text_bitmap() {
-                    continue;
-                }
-                let r = radius.max(8.0);
-                let text_size = step_badge_font_size(r, *number);
-                let num_color =
-                    rgba8_to_hsla(step_badge_digit_color(item.style.color), item.style.opacity);
-                elements.push(
-                    div()
-                        .absolute()
-                        .left(px(offset_x + center.x - r))
-                        .top(px(offset_y + center.y - r))
-                        .w(px(r * 2.0))
-                        .h(px(r * 2.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .font_family(STEP_BADGE_FONT_FAMILY)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(text_size))
-                        .line_height(px(text_size))
-                        .text_color(num_color)
-                        .child(number.to_string())
-                        .into_any_element(),
-                );
-            }
-            _ => {}
-        }
-    }
-
     // Interactive handle knobs (Arrow endpoints, Polyline vertices, 8 oriented resize handles,
     // circular Rotate lollipop knob, Photoshop outer-corner rotate indicator, and live degree readout).
-    if let Some(ref sel_it) = selected_item
-        && !inline_plain_text_selection
-    {
+    if let Some(ref sel_it) = selected_item {
         elements.extend(render_selection_handle_knobs(
             offset_x,
             offset_y,
@@ -1208,117 +994,6 @@ fn render_items_internal(
     }
 
     elements
-}
-
-/// Inline selection chrome for unrotated plain Text (4 corners + 4 edge midpoints + rotate knob
-/// + floating Photoshop outer-corner rotation affordance when hovering outside any corner).
-fn render_inline_text_selection_chrome(hovered_corner_rotate: Option<ResizeHandle>) -> gpui::Div {
-    let dot = || {
-        div()
-            .absolute()
-            .w(px(8.0))
-            .h(px(8.0))
-            .rounded_full()
-            .bg(rgb(0xFFFFFF))
-            .border_2()
-            .border_color(rgb(0x27272A))
-    };
-    let rotate_icon_fg = gpui::Rgba {
-        r: 0.15,
-        g: 0.15,
-        b: 0.17,
-        a: 1.0,
-    };
-    let mut chrome = div()
-        .absolute()
-        .child(
-            div()
-                .absolute()
-                .top(px(-1.0))
-                .bottom(px(-1.0))
-                .left(px(-1.0))
-                .right(px(-1.0))
-                .rounded_sm()
-                .border_1()
-                .border_color(rgba(0x18181B88)),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded_sm()
-                .border_2()
-                .border_color(rgb(0xF4F4F5))
-                .bg(rgba(0xFFFFFF12)),
-        )
-        // Top stem + circular Rotate lollipop handle
-        .child(
-            div()
-                .absolute()
-                .left_1_2()
-                .top(px(-24.0))
-                .ml(px(-1.0))
-                .w(px(2.0))
-                .h(px(24.0))
-                .bg(rgb(0xF4F4F5)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left_1_2()
-                .top(px(-32.0))
-                .ml(px(-8.0))
-                .w(px(16.0))
-                .h(px(16.0))
-                .rounded_full()
-                .bg(rgb(0xFFFFFF))
-                .border_1()
-                .border_color(rgb(0x27272A))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::Rotate.render(10.0, rotate_icon_fg)),
-        )
-        // 4 corners + 4 edge midpoints (matches all 8 interactive resize handles)
-        .child(dot().top(px(-3.0)).left(px(-3.0)))
-        .child(dot().top(px(-3.0)).right(px(-3.0)))
-        .child(dot().bottom(px(-3.0)).left(px(-3.0)))
-        .child(dot().bottom(px(-3.0)).right(px(-3.0)))
-        .child(dot().top(px(-3.0)).left_1_2().ml(px(-4.0)))
-        .child(dot().bottom(px(-3.0)).left_1_2().ml(px(-4.0)))
-        .child(dot().top_1_2().mt(px(-4.0)).left(px(-3.0)))
-        .child(dot().top_1_2().mt(px(-4.0)).right(px(-3.0)));
-
-    if let Some(corner) = hovered_corner_rotate {
-        let icon_fg = gpui::Rgba {
-            r: 0.96,
-            g: 0.96,
-            b: 0.97,
-            a: 1.0,
-        };
-        let badge = div()
-            .absolute()
-            .w(px(18.0))
-            .h(px(18.0))
-            .rounded_full()
-            .bg(rgba(0x18181BD9))
-            .border_1()
-            .border_color(rgba(0xFFFFFF66))
-            .shadow_sm()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Icon::Rotate.render(11.0, icon_fg));
-        let badge = match corner {
-            ResizeHandle::NorthWest => badge.top(px(-24.0)).left(px(-24.0)),
-            ResizeHandle::NorthEast => badge.top(px(-24.0)).right(px(-24.0)),
-            ResizeHandle::SouthWest => badge.bottom(px(-24.0)).left(px(-24.0)),
-            ResizeHandle::SouthEast => badge.bottom(px(-24.0)).right(px(-24.0)),
-            _ => badge,
-        };
-        chrome = chrome.child(badge);
-    }
-    chrome
 }
 
 /// Paint the oriented selection bounding polygon & rotation connector stem on the GPU canvas.
@@ -2133,8 +1808,32 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             points,
             is_highlighter,
         } => {
-            if points.len() >= 2 {
-                let draw_w = if *is_highlighter { sw_f.max(4.0) } else { sw_f };
+            let draw_w = if *is_highlighter { sw_f.max(4.0) } else { sw_f };
+            if points.len() == 1 {
+                let pt = rotate_points_if_needed(vec![points[0].pos], item)[0];
+                let r = (draw_w * 0.5).max(0.75);
+                if ow > 0.5 {
+                    let outer_pts: Vec<gpui::Point<Pixels>> =
+                        ellipse_points(pt, Vec2::new(r + ow, r + ow), 24)
+                            .into_iter()
+                            .map(to_pt)
+                            .collect();
+                    let mut pb = PathBuilder::fill();
+                    pb.add_polygon(&outer_pts, true);
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, outline_color);
+                    }
+                }
+                let inner_pts: Vec<gpui::Point<Pixels>> = ellipse_points(pt, Vec2::new(r, r), 24)
+                    .into_iter()
+                    .map(to_pt)
+                    .collect();
+                let mut pb = PathBuilder::fill();
+                pb.add_polygon(&inner_pts, true);
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, color);
+                }
+            } else if points.len() >= 2 {
                 let pts: Vec<Vec2> =
                     rotate_points_if_needed(points.iter().map(|p| p.pos).collect(), item);
                 if ow > 0.5 {
