@@ -15,7 +15,7 @@ use pinpaste_core::annotation::{
     rotate_vec2,
 };
 use pinpaste_core::color::Rgba8;
-use pinpaste_core::geometry::{LogicalPoint, MonitorInfo, Vec2};
+use pinpaste_core::geometry::{LogicalPoint, LogicalRect, MonitorInfo, Vec2};
 use pinpaste_core::snip::{
     BgraFrame, ResizeHandle, SnipDragMode, SnipPhase, SnipSession, TextDraft,
     hit_test_resize_handle,
@@ -74,6 +74,7 @@ pub struct SnipOverlayView {
     last_native_reticle: Option<CursorReticleSpec>,
     last_rendered_cursor: CursorStyle,
     last_hovered_corner_rotate: Option<ResizeHandle>,
+    last_backdrop_state: Option<(SnipPhase, bool)>,
     last_focus_request: Instant,
 }
 
@@ -96,8 +97,25 @@ impl SnipOverlayView {
             .platform
             .window_ext
             .supports_native_reticle_cursor();
-        cx.observe(&cfg, |_, _, cx| cx.notify()).detach();
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&cfg, |this, _, cx| {
+            this.last_backdrop_state = None;
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&session, |this, session, cx| {
+            let next_state = this.static_backdrop_state(session.read(cx));
+            // Skip redundant full-screen repaints on sibling monitors whose entire viewport
+            // remains a pure static dimmed backdrop while the user draws on another display.
+            if let Some((prev_phase, true)) = this.last_backdrop_state
+                && next_state == (prev_phase, true)
+                && !this.color_picker.open
+                && !this.scrubber.is_typing()
+            {
+                return;
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active()
                 && this.session.read(cx).space_pressed
@@ -132,8 +150,26 @@ impl SnipOverlayView {
             last_native_reticle: None,
             last_rendered_cursor: CursorStyle::Arrow,
             last_hovered_corner_rotate: None,
+            last_backdrop_state: None,
             last_focus_request: Instant::now() - Duration::from_secs(1),
         }
+    }
+
+    fn static_backdrop_state(&self, s: &SnipSession) -> (SnipPhase, bool) {
+        let mon = self.monitor.logical_bounds;
+        let active_rect = s.selection.or(s.active_hover_rect);
+        let touches_rect = active_rect.is_some_and(|r| {
+            let padded =
+                LogicalRect::new(r.x - 80.0, r.y - 80.0, r.width + 160.0, r.height + 160.0);
+            padded.intersect(mon).is_some()
+        });
+        let owns_toolbar =
+            s.phase == SnipPhase::Editing && s.toolbar_owner_display() == Some(self.monitor.id);
+        let owns_badge =
+            active_rect.is_some_and(|r| s.badge_owner_display(r) == Some(self.monitor.id));
+        let cursor_here = mon.contains(s.cursor_pos);
+        let is_pure_static = !touches_rect && !owns_toolbar && !owns_badge && !cursor_here;
+        (s.phase, is_pure_static)
     }
 
     fn sync_ime_state(&mut self, desired: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1932,18 +1968,16 @@ impl Render for SnipOverlayView {
             color_format,
             active_tool,
             current_style,
-            items,
-            draft,
             selected_id,
-            text_draft,
             is_editing_text,
+            backdrop_state,
             show_magnifier,
             mask_opacity,
             border_color_rgb,
-            mag_strings,
             theme_mode,
         ) = {
             let session = self.session.read(cx);
+            let backdrop_state = self.static_backdrop_state(session);
             let cfg_store = cx.global::<AppStore>().config.read(cx);
             let cfg = &cfg_store.config.snip;
             let bc = cfg.border_color;
@@ -1957,18 +1991,16 @@ impl Render for SnipOverlayView {
                 session.color_format,
                 session.active_tool,
                 session.current_style,
-                session.annotations.items.clone(),
-                session.annotations.draft.clone(),
                 session.annotations.selected_id,
-                session.text_draft.clone(),
                 session.is_editing_text(),
+                backdrop_state,
                 cfg.show_magnifier,
                 cfg.mask_opacity,
                 bc_hex,
-                cfg_store.strings.magnifier.clone(),
                 cfg_store.config.general.theme,
             )
         };
+        self.last_backdrop_state = Some(backdrop_state);
         let palette = ThemePalette::resolve(theme_mode);
 
         let mon_bounds = self.monitor.logical_bounds;
@@ -2184,21 +2216,7 @@ impl Render for SnipOverlayView {
             );
         }
 
-        // Live O(1)-incremental GPU redaction layers (committed + active draft, 1:1 with export).
-        if let Some(sel) = selection {
-            for redaction_img in self.redaction_preview.render_for_snip(
-                &self.source_frame,
-                &self.monitor,
-                sel,
-                &items,
-                draft.as_ref(),
-                window,
-            ) {
-                root = root.child(redaction_img);
-            }
-        }
-
-        // Live vector/spotlight/step/text annotations + Photoshop transform handles (incl. outer-corner rotate).
+        // Live O(1)-incremental GPU redaction layers + vector/text layers (zero deep cloning!).
         let active_rotate_handle = match drag_mode {
             Some(SnipDragMode::TransformAnnotation(
                 h @ (AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_)),
@@ -2211,23 +2229,52 @@ impl Render for SnipOverlayView {
             None
         };
         self.last_hovered_corner_rotate = hovered_corner_rotate;
+
         if let Some(sel) = selection {
-            for layer in render_annotation_layers(
-                &self.monitor,
-                sel,
-                &items,
-                draft.as_ref(),
-                selected_id,
-                text_draft.as_ref(),
-                current_style,
-                active_rotate_handle,
-                hovered_corner_rotate,
-                self.caret_visible,
-                &mut self.text_fx_cache,
-                window,
-            ) {
-                root = root.child(layer);
+            let padded_sel = LogicalRect::new(
+                sel.x - 80.0,
+                sel.y - 80.0,
+                sel.width + 160.0,
+                sel.height + 160.0,
+            );
+            if padded_sel.intersect(mon_bounds).is_some() {
+                let (redaction_imgs, vector_layers) = {
+                    let s_ref = self.session.read(cx);
+                    let redactions = self.redaction_preview.render_for_snip(
+                        &self.source_frame,
+                        &self.monitor,
+                        sel,
+                        &s_ref.annotations.items,
+                        s_ref.annotations.draft.as_ref(),
+                        window,
+                    );
+                    let vectors = render_annotation_layers(
+                        &self.monitor,
+                        sel,
+                        &s_ref.annotations.items,
+                        s_ref.annotations.draft.as_ref(),
+                        selected_id,
+                        s_ref.text_draft.as_ref(),
+                        current_style,
+                        active_rotate_handle,
+                        hovered_corner_rotate,
+                        self.caret_visible,
+                        &mut self.text_fx_cache,
+                        window,
+                    );
+                    (redactions, vectors)
+                };
+                for redaction_img in redaction_imgs {
+                    root = root.child(redaction_img);
+                }
+                for layer in vector_layers {
+                    root = root.child(layer);
+                }
+            } else {
+                self.text_fx_cache.clear_all(window);
             }
+        } else {
+            self.text_fx_cache.clear_all(window);
         }
 
         let mask_alpha = (mask_opacity.clamp(0.1, 0.85) * 255.0).round() as u32;
@@ -2410,18 +2457,22 @@ impl Render for SnipOverlayView {
                     | (SnipPhase::DragSelecting, _)
                     | (_, Some(SnipDragMode::ResizeSelection(_)))
             );
-        if show_mag_now
-            && let Some(mag) = render_magnifier(
-                &self.monitor,
-                &self.source_frame,
-                cursor_pos,
-                color_format,
-                &mag_strings.hint,
-                &mag_strings.select_hint,
-                palette,
-            )
-        {
-            root = root.child(mag);
+        if show_mag_now {
+            let mag_el = {
+                let mag_strings = &cx.global::<AppStore>().config.read(cx).strings.magnifier;
+                render_magnifier(
+                    &self.monitor,
+                    &self.source_frame,
+                    cursor_pos,
+                    color_format,
+                    &mag_strings.hint,
+                    &mag_strings.select_hint,
+                    palette,
+                )
+            };
+            if let Some(mag) = mag_el {
+                root = root.child(mag);
+            }
         }
 
         // Software fallback cursor reticle (only on platforms without native hardware `NSCursor`).

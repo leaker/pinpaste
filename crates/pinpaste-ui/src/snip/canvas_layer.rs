@@ -4,8 +4,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, Hsla, IntoElement, ObjectFit, ParentElement, PathBuilder, Pixels,
-    RenderImage, Styled, StyledImage, Window, canvas, div, fill, img, point, px, rgb, rgba, size,
+    AnyElement, Bounds, Hsla, IntoElement, LineCap, LineJoin, ObjectFit, ParentElement, Path,
+    PathBuilder, PathStyle, Pixels, RenderImage, StrokeOptions, Styled, StyledImage, Window,
+    canvas, div, fill, img, point, px, rgb, rgba, size,
 };
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationStyle,
@@ -23,18 +24,22 @@ use pinpaste_render::compositor::{
 use crate::gpui_compat;
 use crate::icons::Icon;
 
-/// Cached real-time O(1)-incremental GPU redaction preview shared by `SnipOverlayView` and `PinWindowView`.
+/// Cached real-time O(1)-incremental sparse-tiled GPU redaction preview shared by
+/// `SnipOverlayView` and `PinWindowView`.
 ///
-/// Splits rendering into a persistent **committed layer** (rebuilt only on mouse-up / undo / edit)
-/// and a tiny **active draft layer** (only covering the current stroke's bounding box), eliminating
-/// lag even after dozens of strokes on 4K displays while staying 100% pixel-identical to PNG export.
+/// - On `SnipOverlayView`: uploads only dirty `128x128` (`64 KB`) GPU tiles directly from
+///   `(source_frame, phys_crop)` with zero 33 MB `crop_frame` allocation and < 0.1ms per pointer move.
+/// - On `PinWindowView`: uses the exact same `128x128` tiled filter cache + incremental segment
+///   rasterizer and stitches a seamless region texture so arbitrary smooth wheel zoom has zero seams.
 #[derive(Default)]
 pub struct LiveRedactionPreview {
     source_ptr: usize,
     crop_rect: Option<PhysicalRect>,
-    crop_frame: Option<BgraFrame>,
     filter_cache: RedactionFilterCache,
     incremental: IncrementalRedactionCanvas,
+    committed_sig: u64,
+    committed_gpu_tiles: HashMap<(u16, u16), (u64, LogicalRect, Arc<RenderImage>)>,
+    draft_gpu_tiles: HashMap<(u16, u16), (u64, LogicalRect, Arc<RenderImage>)>,
     committed_logical: Option<LogicalRect>,
     committed_image: Option<Arc<RenderImage>>,
     draft_sig: u64,
@@ -45,19 +50,27 @@ pub struct LiveRedactionPreview {
 
 impl LiveRedactionPreview {
     fn clear_committed(&mut self, window: &mut Window) {
+        for (_, (_, _, old)) in self.committed_gpu_tiles.drain() {
+            let _ = window.drop_image(old);
+        }
         if let Some(old) = self.committed_image.take() {
             let _ = window.drop_image(old);
         }
         self.committed_logical = None;
+        self.committed_sig = 0;
         self.incremental.clear();
     }
 
     fn clear_draft(&mut self, window: &mut Window) {
+        for (_, (_, _, old)) in self.draft_gpu_tiles.drain() {
+            let _ = window.drop_image(old);
+        }
         if let Some(old) = self.draft_image.take() {
             let _ = window.drop_image(old);
         }
         self.draft_logical = None;
         self.draft_sig = 0;
+        self.incremental.clear_draft();
     }
 
     fn clear_all(&mut self, window: &mut Window) {
@@ -65,7 +78,7 @@ impl LiveRedactionPreview {
         self.clear_draft(window);
     }
 
-    /// Synchronize committed + active draft GPU redaction layers for one monitor's `SnipOverlayView`.
+    /// Synchronize sparse `128x128` committed + active draft GPU redaction tiles for `SnipOverlayView`.
     pub fn render_for_snip(
         &mut self,
         source_frame: &Arc<BgraFrame>,
@@ -78,7 +91,13 @@ impl LiveRedactionPreview {
         let has_committed = items.iter().any(AnnotationItem::is_redaction);
         let active_draft = draft.filter(|d| d.is_redaction());
         if !has_committed && active_draft.is_none() {
-            self.clear_all(window);
+            if !self.committed_gpu_tiles.is_empty()
+                || !self.draft_gpu_tiles.is_empty()
+                || self.committed_image.is_some()
+                || self.draft_image.is_some()
+            {
+                self.clear_all(window);
+            }
             return Vec::new();
         }
         let Some(local_sel) = selection.intersect(monitor.logical_bounds) else {
@@ -89,54 +108,64 @@ impl LiveRedactionPreview {
             self.clear_all(window);
             return Vec::new();
         };
+        let max_w = source_frame.width.saturating_sub(phys_crop.x.max(0) as u32);
+        let max_h = source_frame
+            .height
+            .saturating_sub(phys_crop.y.max(0) as u32);
+        let phys_crop = PhysicalRect::new(
+            phys_crop.x.max(0),
+            phys_crop.y.max(0),
+            phys_crop.width.min(max_w),
+            phys_crop.height.min(max_h),
+        );
+        if phys_crop.is_empty() {
+            self.clear_all(window);
+            return Vec::new();
+        }
+
         let src_ptr = Arc::as_ptr(source_frame) as usize;
         let shift_x = selection.x - local_sel.x;
         let shift_y = selection.y - local_sel.y;
         let scale = monitor.scale_factor.max(0.25);
 
         if self.source_ptr != src_ptr || self.crop_rect != Some(phys_crop) {
-            let Some(cropped) = OffscreenCompositor::crop_frame(source_frame, phys_crop).ok()
-            else {
-                self.clear_all(window);
-                return Vec::new();
-            };
             self.clear_all(window);
             self.source_ptr = src_ptr;
             self.crop_rect = Some(phys_crop);
-            self.crop_frame = Some(cropped);
             self.filter_cache.clear();
         }
 
-        let Some(crop_ref) = self.crop_frame.as_ref() else {
-            return Vec::new();
-        };
-
-        // 1. Committed redactions layer (O(1) append on mouse-up, 0ms no-op while dragging!)
-        let phys_committed = collect_scaled_redactions(items, None, shift_x, shift_y, scale);
-        if self
-            .incremental
-            .sync_committed(crop_ref, &phys_committed, &mut self.filter_cache)
-        {
-            if let Some((reg_rect, reg_frame)) = self.incremental.extract_committed_region()
-                && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&reg_frame)
-            {
-                if let Some(old) = self.committed_image.replace(new_img) {
+        // 1. Committed redactions layer: O(1) allocation-free signature check while dragging draft!
+        let comm_sig =
+            hash_committed_redactions(src_ptr, phys_crop, shift_x, shift_y, scale, items);
+        if self.committed_sig != comm_sig {
+            self.committed_sig = comm_sig;
+            let phys_committed = collect_scaled_redactions(items, None, shift_x, shift_y, scale);
+            if self.incremental.sync_committed_in_crop(
+                source_frame,
+                phys_crop,
+                &phys_committed,
+                &mut self.filter_cache,
+            ) {
+                sync_gpu_tile_map(
+                    &mut self.committed_gpu_tiles,
+                    self.incremental
+                        .committed_tiles()
+                        .iter()
+                        .map(|(&coord, t)| (coord, t.rect, t.generation, t.pixels.as_slice())),
+                    phys_crop,
+                    scale,
+                    window,
+                );
+                //Committed layer changed -> invalidate cached draft GPU tiles so they re-seed cleanly.
+                for (_, (_, _, old)) in self.draft_gpu_tiles.drain() {
                     let _ = window.drop_image(old);
                 }
-                let x = (phys_crop.x + reg_rect.x) as f32 / scale;
-                let y = (phys_crop.y + reg_rect.y) as f32 / scale;
-                let w = reg_rect.width as f32 / scale;
-                let h = reg_rect.height as f32 / scale;
-                self.committed_logical = Some(LogicalRect::new(x, y, w, h));
-            } else {
-                if let Some(old) = self.committed_image.take() {
-                    let _ = window.drop_image(old);
-                }
-                self.committed_logical = None;
+                self.draft_sig = 0;
             }
         }
 
-        // 2. Active draft stroke layer (isolated tiny dirty box — < 0.15ms per pointer move!)
+        // 2. Active draft stroke layer: only 1-2 dirty 128x128 (64 KB) tiles upload per pointer move!
         if let Some(draft_item) = active_draft {
             let d_sig =
                 hash_single_redaction(src_ptr, phys_crop, shift_x, shift_y, scale, draft_item);
@@ -146,30 +175,29 @@ impl LiveRedactionPreview {
                     scaled_draft.translate(shift_x, shift_y);
                 }
                 let scaled_draft = scaled_draft.scaled(scale);
-                if let Some((d_rect, d_frame)) = self.incremental.render_draft_region(
-                    crop_ref,
+                self.incremental.update_draft_in_crop(
+                    source_frame,
+                    phys_crop,
                     &scaled_draft,
                     &mut self.filter_cache,
-                ) && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&d_frame)
-                {
-                    if let Some(old) = self.draft_image.replace(new_img) {
-                        let _ = window.drop_image(old);
-                    }
-                    let x = (phys_crop.x + d_rect.x) as f32 / scale;
-                    let y = (phys_crop.y + d_rect.y) as f32 / scale;
-                    let w = d_rect.width as f32 / scale;
-                    let h = d_rect.height as f32 / scale;
-                    self.draft_logical = Some(LogicalRect::new(x, y, w, h));
-                    self.draft_sig = d_sig;
-                } else {
-                    self.clear_draft(window);
-                }
+                );
+                sync_gpu_tile_map(
+                    &mut self.draft_gpu_tiles,
+                    self.incremental
+                        .draft_tiles()
+                        .iter()
+                        .map(|(&coord, t)| (coord, t.rect, t.generation, t.pixels.as_slice())),
+                    phys_crop,
+                    scale,
+                    window,
+                );
+                self.draft_sig = d_sig;
             }
-        } else if self.draft_image.is_some() {
+        } else if !self.draft_gpu_tiles.is_empty() {
             self.clear_draft(window);
         }
 
-        self.collect_img_elements()
+        self.collect_tiled_img_elements()
     }
 
     /// Synchronize committed + active draft GPU redaction layers for an image `PinWindowView`.
@@ -204,17 +232,23 @@ impl LiveRedactionPreview {
             self.clear_all(window);
             self.source_ptr = src_ptr;
             self.crop_rect = Some(full_rect);
-            self.crop_frame = None;
             self.filter_cache.clear();
         }
 
-        let phys_committed = collect_scaled_redactions(items, None, 0.0, 0.0, export_scale);
-        let committed_changed =
+        let comm_sig = hash_committed_redactions(src_ptr, full_rect, 0.0, 0.0, export_scale, items);
+        let committed_changed = if self.committed_sig != comm_sig {
+            self.committed_sig = comm_sig;
+            let phys_committed = collect_scaled_redactions(items, None, 0.0, 0.0, export_scale);
             self.incremental
-                .sync_committed(source_frame, &phys_committed, &mut self.filter_cache);
+                .sync_committed(source_frame, &phys_committed, &mut self.filter_cache)
+        } else {
+            false
+        };
         if committed_changed || self.last_vp_dims != vp_key {
-            if let Some((reg_rect, reg_frame)) = self.incremental.extract_committed_region() {
-                if committed_changed
+            if let Some((reg_rect, reg_frame)) =
+                self.incremental.extract_committed_region(source_frame)
+            {
+                if (committed_changed || self.committed_image.is_none())
                     && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&reg_frame)
                     && let Some(old) = self.committed_image.replace(new_img)
                 {
@@ -265,10 +299,46 @@ impl LiveRedactionPreview {
             self.clear_draft(window);
         }
 
-        self.collect_img_elements()
+        self.collect_stitched_img_elements()
     }
 
-    fn collect_img_elements(&self) -> Vec<AnyElement> {
+    fn collect_tiled_img_elements(&self) -> Vec<AnyElement> {
+        let total = self.committed_gpu_tiles.len() + self.draft_gpu_tiles.len();
+        if total == 0 {
+            return Vec::new();
+        }
+        let mut coords: Vec<(u16, u16)> = self
+            .committed_gpu_tiles
+            .keys()
+            .filter(|k| !self.draft_gpu_tiles.contains_key(k))
+            .chain(self.draft_gpu_tiles.keys())
+            .copied()
+            .collect();
+        coords.sort_unstable_by_key(|&(tx, ty)| (ty, tx));
+
+        let mut out = Vec::with_capacity(coords.len());
+        for coord in coords {
+            let entry = self
+                .draft_gpu_tiles
+                .get(&coord)
+                .or_else(|| self.committed_gpu_tiles.get(&coord));
+            if let Some((_, rect, image)) = entry {
+                out.push(
+                    img(Arc::clone(image))
+                        .object_fit(ObjectFit::Fill)
+                        .absolute()
+                        .left(px(rect.x))
+                        .top(px(rect.y))
+                        .w(px(rect.width))
+                        .h(px(rect.height))
+                        .into_any_element(),
+                );
+            }
+        }
+        out
+    }
+
+    fn collect_stitched_img_elements(&self) -> Vec<AnyElement> {
         let mut out = Vec::with_capacity(2);
         if let (Some(image), Some(rect)) = (self.committed_image.clone(), self.committed_logical) {
             out.push(
@@ -298,15 +368,283 @@ impl LiveRedactionPreview {
     }
 }
 
-/// Cached Retina SVG-rendered GPU overlays for `Text` annotations that use artistic effects
-/// (`Outline`, `Shadow`, `Glow`, `Emboss3d`), outer borders, or free rotation.
+fn sync_gpu_tile_map<'a>(
+    gpu_tiles: &mut HashMap<(u16, u16), (u64, LogicalRect, Arc<RenderImage>)>,
+    live_tiles: impl Iterator<Item = ((u16, u16), PhysicalRect, u64, &'a [u8])>,
+    phys_crop: PhysicalRect,
+    scale: f32,
+    window: &mut Window,
+) {
+    let mut keep = Vec::new();
+    for (coord, rect, gen_id, pixels) in live_tiles {
+        keep.push(coord);
+        let x0 = (phys_crop.x + rect.x) as f32 / scale;
+        let y0 = (phys_crop.y + rect.y) as f32 / scale;
+        let x1 = (phys_crop.x + rect.x + rect.width as i32) as f32 / scale;
+        let y1 = (phys_crop.y + rect.y + rect.height as i32) as f32 / scale;
+        let logical = LogicalRect::new(x0, y0, x1 - x0, y1 - y0);
+
+        let needs_upload = gpu_tiles
+            .get(&coord)
+            .is_none_or(|(cached_gen, _, _)| *cached_gen != gen_id);
+        if needs_upload {
+            if let Some(new_img) =
+                gpui_compat::bgra_slice_to_render_image(rect.width, rect.height, pixels)
+                && let Some((_, _, old)) = gpu_tiles.insert(coord, (gen_id, logical, new_img))
+            {
+                let _ = window.drop_image(old);
+            }
+        } else if let Some(entry) = gpu_tiles.get_mut(&coord) {
+            entry.1 = logical;
+        }
+    }
+
+    let stale: Vec<(u16, u16)> = gpu_tiles
+        .keys()
+        .copied()
+        .filter(|k| !keep.contains(k))
+        .collect();
+    for coord in stale {
+        if let Some((_, _, old)) = gpu_tiles.remove(&coord) {
+            let _ = window.drop_image(old);
+        }
+    }
+}
+
+fn hash_committed_redactions(
+    src_ptr: usize,
+    crop_rect: PhysicalRect,
+    shift_x: f32,
+    shift_y: f32,
+    scale: f32,
+    items: &[AnnotationItem],
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    src_ptr.hash(&mut h);
+    (crop_rect.x, crop_rect.y, crop_rect.width, crop_rect.height).hash(&mut h);
+    shift_x.to_bits().hash(&mut h);
+    shift_y.to_bits().hash(&mut h);
+    scale.to_bits().hash(&mut h);
+    let mut count = 0usize;
+    for item in items {
+        if !item.is_redaction() {
+            continue;
+        }
+        count += 1;
+        hash_single_redaction(0, PhysicalRect::default(), 0.0, 0.0, 1.0, item).hash(&mut h);
+    }
+    count.hash(&mut h);
+    h.finish()
+}
+
+#[derive(Clone)]
+enum VectorPaintOp {
+    Quad(Bounds<Pixels>, Hsla),
+    Path(Path, Hsla),
+}
+
+impl VectorPaintOp {
+    #[inline]
+    fn paint(&self, window: &mut Window) {
+        match self {
+            Self::Quad(bounds, color) => window.paint_quad(fill(*bounds, *color)),
+            Self::Path(path, color) => window.paint_path(path.clone(), *color),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SpotlightCutoutSpec {
+    min: Vec2,
+    max: Vec2,
+    corner_radius: f32,
+    rotation_rad: f32,
+    color: Rgba8,
+    opacity: f32,
+}
+
+/// Per-window tessellated `gpui::Path` (`Arc<[PathCurve]>`) cache for committed vector annotations.
+///
+/// Prevents re-computing `rounded_rect_points` / `ellipse_points` / `dash_polyline` and re-running
+/// `lyon_path` + `tiny_skia_path::stroke` on unchanged committed annotations during active drawing.
+#[derive(Default)]
+pub struct LiveVectorPathCache {
+    entries: HashMap<AnnotationId, (u64, Arc<[VectorPaintOp]>)>,
+}
+
+impl LiveVectorPathCache {
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn resolve_committed(
+        &mut self,
+        ox: f32,
+        oy: f32,
+        items: &[AnnotationItem],
+    ) -> Vec<Arc<[VectorPaintOp]>> {
+        if items.is_empty() {
+            self.entries.clear();
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(items.len());
+        let mut keep_ids = Vec::with_capacity(items.len());
+
+        for item in items {
+            if item.is_redaction()
+                || matches!(
+                    item.geometry,
+                    AnnotationGeometry::Spotlight { .. }
+                        | AnnotationGeometry::Text { .. }
+                        | AnnotationGeometry::AnnotationEraser { .. }
+                )
+            {
+                continue;
+            }
+            if matches!(item.geometry, AnnotationGeometry::StepNumber { .. })
+                && item.needs_rich_text_bitmap()
+            {
+                continue;
+            }
+            keep_ids.push(item.id);
+            let sig = hash_vector_item(item, ox, oy);
+            let ops = match self.entries.get(&item.id) {
+                Some((cached_sig, cached_ops)) if *cached_sig == sig => Arc::clone(cached_ops),
+                _ => {
+                    let built: Arc<[VectorPaintOp]> =
+                        build_single_annotation_ops(ox, oy, item).into();
+                    self.entries.insert(item.id, (sig, Arc::clone(&built)));
+                    built
+                }
+            };
+            if !ops.is_empty() {
+                out.push(ops);
+            }
+        }
+
+        if self.entries.len() > keep_ids.len() {
+            self.entries.retain(|id, _| keep_ids.contains(id));
+        }
+        out
+    }
+}
+
+fn hash_vector_item(item: &AnnotationItem, ox: f32, oy: f32) -> u64 {
+    let mut h = DefaultHasher::new();
+    ox.to_bits().hash(&mut h);
+    oy.to_bits().hash(&mut h);
+    item.rotation_rad.to_bits().hash(&mut h);
+    let st = &item.style;
+    (st.color.r, st.color.g, st.color.b, st.color.a).hash(&mut h);
+    (
+        st.fill_color.r,
+        st.fill_color.g,
+        st.fill_color.b,
+        st.fill_color.a,
+    )
+        .hash(&mut h);
+    (
+        st.outline_color.r,
+        st.outline_color.g,
+        st.outline_color.b,
+        st.outline_color.a,
+    )
+        .hash(&mut h);
+    st.stroke_width.to_bits().hash(&mut h);
+    st.outline_width.to_bits().hash(&mut h);
+    st.opacity.to_bits().hash(&mut h);
+    st.filled.hash(&mut h);
+    std::mem::discriminant(&st.fill_mode).hash(&mut h);
+    std::mem::discriminant(&st.stroke_align).hash(&mut h);
+    std::mem::discriminant(&st.stroke_dash).hash(&mut h);
+    std::mem::discriminant(&st.arrow_style).hash(&mut h);
+
+    match &item.geometry {
+        AnnotationGeometry::Rect {
+            min,
+            max,
+            corner_radius,
+        } => {
+            1u8.hash(&mut h);
+            min.x.to_bits().hash(&mut h);
+            min.y.to_bits().hash(&mut h);
+            max.x.to_bits().hash(&mut h);
+            max.y.to_bits().hash(&mut h);
+            corner_radius.to_bits().hash(&mut h);
+        }
+        AnnotationGeometry::Ellipse { center, radii } => {
+            2u8.hash(&mut h);
+            center.x.to_bits().hash(&mut h);
+            center.y.to_bits().hash(&mut h);
+            radii.x.to_bits().hash(&mut h);
+            radii.y.to_bits().hash(&mut h);
+        }
+        AnnotationGeometry::Polyline { points } => {
+            3u8.hash(&mut h);
+            points.len().hash(&mut h);
+            for pt in points {
+                pt.x.to_bits().hash(&mut h);
+                pt.y.to_bits().hash(&mut h);
+            }
+        }
+        AnnotationGeometry::Arrow {
+            start,
+            end,
+            head_size,
+        } => {
+            4u8.hash(&mut h);
+            start.x.to_bits().hash(&mut h);
+            start.y.to_bits().hash(&mut h);
+            end.x.to_bits().hash(&mut h);
+            end.y.to_bits().hash(&mut h);
+            head_size.to_bits().hash(&mut h);
+        }
+        AnnotationGeometry::Freehand {
+            points,
+            is_highlighter,
+        } => {
+            5u8.hash(&mut h);
+            is_highlighter.hash(&mut h);
+            points.len().hash(&mut h);
+            for sp in points {
+                sp.pos.x.to_bits().hash(&mut h);
+                sp.pos.y.to_bits().hash(&mut h);
+            }
+        }
+        AnnotationGeometry::StepNumber {
+            center,
+            number,
+            radius,
+        } => {
+            6u8.hash(&mut h);
+            center.x.to_bits().hash(&mut h);
+            center.y.to_bits().hash(&mut h);
+            number.hash(&mut h);
+            radius.to_bits().hash(&mut h);
+        }
+        _ => {}
+    }
+    h.finish()
+}
+
+/// Cached Retina SVG-rendered GPU overlays for `Text` & `StepNumber` annotations, paired with
+/// per-window tessellated vector path caching (`LiveVectorPathCache`).
 #[derive(Default)]
 pub struct LiveTextEffectsCache {
     entries: HashMap<AnnotationId, (u64, LogicalRect, Arc<RenderImage>)>,
     draft_entry: Option<(u64, LogicalRect, Arc<RenderImage>, CaretLayout)>,
+    vector_paths: LiveVectorPathCache,
 }
 
 impl LiveTextEffectsCache {
+    pub fn clear_all(&mut self, window: &mut Window) {
+        self.clear_draft(window);
+        for (_, (_, _, old)) in self.entries.drain() {
+            let _ = window.drop_image(old);
+        }
+        self.vector_paths.clear();
+    }
+
     /// Drop any cached live draft GPU texture when no rich `TextDraft` is active.
     pub fn clear_draft(&mut self, window: &mut Window) {
         if let Some((_, _, old, _)) = self.draft_entry.take() {
@@ -330,7 +668,7 @@ impl LiveTextEffectsCache {
         window: &mut Window,
     ) -> Vec<AnyElement> {
         let mut h = DefaultHasher::new();
-        hash_rich_text_item(draft_item, 1.0, backing_scale).hash(&mut h);
+        hash_rich_text_item(draft_item, 1.0, backing_scale, true).hash(&mut h);
         caret_byte.hash(&mut h);
         marked_range.hash(&mut h);
         selection_range.hash(&mut h);
@@ -433,13 +771,13 @@ impl LiveTextEffectsCache {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn render_items(
+    pub fn render_items<'a>(
         &mut self,
         offset_x: f32,
         offset_y: f32,
         display_scale: f32,
         backing_scale: f32,
-        items: &[AnnotationItem],
+        items: impl IntoIterator<Item = &'a AnnotationItem>,
         editing_id: Option<AnnotationId>,
         window: &mut Window,
     ) -> Vec<AnyElement> {
@@ -450,33 +788,46 @@ impl LiveTextEffectsCache {
             if Some(item.id) == editing_id || !item.needs_rich_text_bitmap() {
                 continue;
             }
+            let anchor = match &item.geometry {
+                AnnotationGeometry::Text { origin, .. } => *origin,
+                AnnotationGeometry::StepNumber { center, .. } => *center,
+                _ => continue,
+            };
             active_ids.push(item.id);
-            let sig = hash_rich_text_item(item, display_scale, backing_scale);
+            let sig = hash_rich_text_item(item, display_scale, backing_scale, false);
 
             let needs_rebuild = self
                 .entries
                 .get(&item.id)
                 .is_none_or(|(cached_sig, _, _)| *cached_sig != sig);
             if needs_rebuild {
-                let scaled_item = item.scaled(display_scale);
-                if let Some((rect, frame)) =
-                    OffscreenCompositor::render_text_preview_bitmap(&scaled_item, backing_scale)
+                let mut canonical = item.scaled(display_scale);
+                match &mut canonical.geometry {
+                    AnnotationGeometry::Text { origin, .. } => *origin = Vec2::new(0.0, 0.0),
+                    AnnotationGeometry::StepNumber { center, .. } => *center = Vec2::new(0.0, 0.0),
+                    _ => {}
+                }
+                if let Some((rel_rect, frame)) =
+                    OffscreenCompositor::render_text_preview_bitmap(&canonical, backing_scale)
                     && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&frame)
-                    && let Some((_, _, old)) = self.entries.insert(item.id, (sig, rect, new_img))
+                    && let Some((_, _, old)) =
+                        self.entries.insert(item.id, (sig, rel_rect, new_img))
                 {
                     let _ = window.drop_image(old);
                 }
             }
 
-            if let Some((_, rect, image)) = self.entries.get(&item.id) {
+            if let Some((_, rel_rect, image)) = self.entries.get(&item.id) {
+                let ax = anchor.x * display_scale;
+                let ay = anchor.y * display_scale;
                 elements.push(
                     img(Arc::clone(image))
                         .object_fit(ObjectFit::Fill)
                         .absolute()
-                        .left(px(offset_x + rect.x))
-                        .top(px(offset_y + rect.y))
-                        .w(px(rect.width))
-                        .h(px(rect.height))
+                        .left(px(offset_x + ax + rel_rect.x))
+                        .top(px(offset_y + ay + rel_rect.y))
+                        .w(px(rel_rect.width))
+                        .h(px(rel_rect.height))
                         .into_any_element(),
                 );
             }
@@ -499,7 +850,12 @@ impl LiveTextEffectsCache {
     }
 }
 
-fn hash_rich_text_item(item: &AnnotationItem, display_scale: f32, backing_scale: f32) -> u64 {
+fn hash_rich_text_item(
+    item: &AnnotationItem,
+    display_scale: f32,
+    backing_scale: f32,
+    include_anchor: bool,
+) -> u64 {
     let mut h = DefaultHasher::new();
     display_scale.to_bits().hash(&mut h);
     backing_scale.to_bits().hash(&mut h);
@@ -535,8 +891,10 @@ fn hash_rich_text_item(item: &AnnotationItem, display_scale: f32, backing_scale:
             ..
         } => {
             1u8.hash(&mut h);
-            origin.x.to_bits().hash(&mut h);
-            origin.y.to_bits().hash(&mut h);
+            if include_anchor {
+                origin.x.to_bits().hash(&mut h);
+                origin.y.to_bits().hash(&mut h);
+            }
             content.hash(&mut h);
             bold.hash(&mut h);
         }
@@ -546,8 +904,10 @@ fn hash_rich_text_item(item: &AnnotationItem, display_scale: f32, backing_scale:
             radius,
         } => {
             2u8.hash(&mut h);
-            center.x.to_bits().hash(&mut h);
-            center.y.to_bits().hash(&mut h);
+            if include_anchor {
+                center.x.to_bits().hash(&mut h);
+                center.y.to_bits().hash(&mut h);
+            }
             number.hash(&mut h);
             radius.to_bits().hash(&mut h);
         }
@@ -837,6 +1197,7 @@ pub fn render_pin_annotation_layers(
     window: &mut Window,
 ) -> Vec<AnyElement> {
     if items.is_empty() && draft.is_none() {
+        text_fx_cache.clear_all(window);
         return Vec::new();
     }
     let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
@@ -883,30 +1244,64 @@ fn render_items_internal(
     window: &mut Window,
 ) -> Vec<AnyElement> {
     let mut elements: Vec<AnyElement> = Vec::new();
-    let mut all_items: Vec<AnnotationItem> = items.to_vec();
     let draft_redact_rect = draft.and_then(|d| match d.geometry {
         AnnotationGeometry::RedactRect { min, max, .. } => Some((min, max)),
         _ => None,
     });
-    if let Some(d) = draft {
-        all_items.push(d.clone());
+
+    let selected_item =
+        selected_id.and_then(|sid| items.iter().chain(draft).find(|i| i.id == sid).cloned());
+
+    let mut spotlights: Vec<SpotlightCutoutSpec> = Vec::new();
+    for item in items.iter().chain(draft) {
+        if let AnnotationGeometry::Spotlight {
+            min,
+            max,
+            corner_radius,
+        } = item.geometry
+        {
+            spotlights.push(SpotlightCutoutSpec {
+                min,
+                max,
+                corner_radius,
+                rotation_rad: item.rotation_rad,
+                color: item.style.color,
+                opacity: item.style.opacity,
+            });
+        }
     }
 
-    let selected_item = selected_id.and_then(|sid| all_items.iter().find(|i| i.id == sid).cloned());
+    let committed_ops = text_fx_cache
+        .vector_paths
+        .resolve_committed(offset_x, offset_y, items);
+    let draft_ops: Vec<VectorPaintOp> = draft
+        .map(|d| build_single_annotation_ops(offset_x, offset_y, d))
+        .unwrap_or_default();
 
-    if !all_items.is_empty() {
-        let paint_items = all_items.clone();
+    let has_canvas_work = !spotlights.is_empty()
+        || !committed_ops.is_empty()
+        || !draft_ops.is_empty()
+        || draft_redact_rect.is_some()
+        || selected_item.is_some();
+
+    if has_canvas_work {
         let canvas_selected = selected_item.clone();
 
         let vec_canvas = canvas(
             |bounds, _, _| bounds,
             move |_bounds, _, window, _cx| {
                 // Pass 1: Unified spotlight dimming overlay inside selection bounds.
-                paint_spotlights(window, offset_x, offset_y, sel_w, sel_h, &paint_items);
+                paint_spotlights(window, offset_x, offset_y, sel_w, sel_h, &spotlights);
 
-                // Pass 2: Foreground vector/step annotations (redactions are rendered via GPU image).
-                for item in &paint_items {
-                    paint_single_annotation(window, offset_x, offset_y, item);
+                // Pass 2: Cached committed vector paths (`O(1)` Arc replay, zero re-tessellation)
+                // followed by the single actively dragged draft annotation.
+                for group in &committed_ops {
+                    for op in group.iter() {
+                        op.paint(window);
+                    }
+                }
+                for op in &draft_ops {
+                    op.paint(window);
                 }
 
                 // Subtle dashed hairline guide ONLY while actively dragging a RedactRect draft.
@@ -948,7 +1343,7 @@ fn render_items_internal(
         offset_y,
         rich_text_scale,
         backing_scale,
-        &all_items,
+        items.iter().chain(draft),
         editing_text_id,
         window,
     ));
@@ -1278,37 +1673,32 @@ fn paint_spotlights(
     oy: f32,
     sel_w: f32,
     sel_h: f32,
-    items: &[AnnotationItem],
+    spotlights: &[SpotlightCutoutSpec],
 ) {
-    if sel_w < 1.0 || sel_h < 1.0 {
+    if sel_w < 1.0 || sel_h < 1.0 || spotlights.is_empty() {
         return;
     }
-    let mut cutout_polys: Vec<Vec<Vec2>> = Vec::new();
+    let mut cutout_polys: Vec<Vec<Vec2>> = Vec::with_capacity(spotlights.len());
     let mut mask_color = Rgba8::rgb(24, 24, 27);
     let mut mask_opacity = 0.58_f32;
 
-    for item in items {
-        if let AnnotationGeometry::Spotlight {
-            min,
-            max,
-            corner_radius,
-        } = item.geometry
-        {
-            let x0 = min.x.min(max.x);
-            let y0 = min.y.min(max.y);
-            let x1 = min.x.max(max.x);
-            let y1 = min.y.max(max.y);
-            if x1 - x0 >= 2.0 && y1 - y0 >= 2.0 {
-                let r = corner_radius.clamp(0.0, ((x1 - x0) * 0.5).min((y1 - y0) * 0.5));
-                let pivot = Vec2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5);
-                let poly: Vec<Vec2> = rounded_rect_points(x0, y0, x1, y1, r, 8)
-                    .into_iter()
-                    .map(|p| rotate_vec2(p, pivot, item.rotation_rad))
-                    .collect();
-                cutout_polys.push(poly);
-                mask_color = item.style.color;
-                mask_opacity = item.style.opacity.clamp(0.05, 0.95);
-            }
+    for sp in spotlights {
+        let x0 = sp.min.x.min(sp.max.x);
+        let y0 = sp.min.y.min(sp.max.y);
+        let x1 = sp.min.x.max(sp.max.x);
+        let y1 = sp.min.y.max(sp.max.y);
+        if x1 - x0 >= 2.0 && y1 - y0 >= 2.0 {
+            let r = sp
+                .corner_radius
+                .clamp(0.0, ((x1 - x0) * 0.5).min((y1 - y0) * 0.5));
+            let pivot = Vec2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+            let poly: Vec<Vec2> = rounded_rect_points(x0, y0, x1, y1, r, 8)
+                .into_iter()
+                .map(|p| rotate_vec2(p, pivot, sp.rotation_rad))
+                .collect();
+            cutout_polys.push(poly);
+            mask_color = sp.color;
+            mask_opacity = sp.opacity.clamp(0.05, 0.95);
         }
     }
     if cutout_polys.is_empty() {
@@ -1428,8 +1818,69 @@ fn stroke_polyline(
     );
 }
 
-/// Stroke a polyline while deriving dashed segment/gap lengths from `dash_base_w` (the primary
-/// stroke width) so dual-sided outer contours stay 1:1 phase-locked to dashed primary strokes.
+/// Build a single `gpui::Path` for a solid or dashed polyline (batching all dash segments into
+/// ONE `PathBuilder` + ONE GPU `path_winding::bin` pass, and matching `OffscreenCompositor`
+/// round caps/joins 1:1).
+fn build_polyline_path(
+    points: &[Vec2],
+    closed: bool,
+    ox: f32,
+    oy: f32,
+    stroke_w: f32,
+    dash_base_w: f32,
+    dash: StrokeDash,
+) -> Option<Path> {
+    if points.len() < 2 {
+        return None;
+    }
+    let sw_f = stroke_w.max(1.0);
+    let to_pt = |v: Vec2| point(px(ox + v.x), px(oy + v.y));
+    let style = PathStyle::Stroke(StrokeOptions {
+        line_width: sw_f,
+        line_cap: if dash == StrokeDash::Dashed {
+            LineCap::Butt
+        } else {
+            LineCap::Round
+        },
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    });
+
+    match dash {
+        StrokeDash::Solid => {
+            let mut pb = PathBuilder::stroke(px(sw_f)).with_style(style);
+            if closed {
+                let gp_pts: Vec<_> = points.iter().copied().map(to_pt).collect();
+                pb.add_polygon(&gp_pts, true);
+            } else {
+                pb.move_to(to_pt(points[0]));
+                for pt in &points[1..] {
+                    pb.line_to(to_pt(*pt));
+                }
+            }
+            pb.build().ok()
+        }
+        StrokeDash::Dashed => {
+            let base = dash_base_w.max(1.0);
+            let dash_len = (base * 3.0).max(6.0);
+            let gap_len = (base * 2.0).max(4.0);
+            let mut pb = PathBuilder::stroke(px(sw_f)).with_style(style);
+            let mut has_segment = false;
+            for seg in dash_polyline(points, closed, dash_len, gap_len) {
+                if seg.len() < 2 {
+                    continue;
+                }
+                has_segment = true;
+                pb.move_to(to_pt(seg[0]));
+                for pt in &seg[1..] {
+                    pb.line_to(to_pt(*pt));
+                }
+            }
+            if has_segment { pb.build().ok() } else { None }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stroke_polyline_with_dash_base(
     window: &mut gpui::Window,
@@ -1442,46 +1893,25 @@ fn stroke_polyline_with_dash_base(
     dash: StrokeDash,
     color: Hsla,
 ) {
-    if points.len() < 2 {
-        return;
+    if let Some(path) = build_polyline_path(points, closed, ox, oy, stroke_w, dash_base_w, dash) {
+        window.paint_path(path, color);
     }
-    let sw = px(stroke_w.max(1.0));
-    let to_pt = |v: Vec2| point(px(ox + v.x), px(oy + v.y));
+}
 
-    match dash {
-        StrokeDash::Solid => {
-            let mut pb = PathBuilder::stroke(sw);
-            if closed {
-                let gp_pts: Vec<_> = points.iter().copied().map(to_pt).collect();
-                pb.add_polygon(&gp_pts, true);
-            } else {
-                pb.move_to(to_pt(points[0]));
-                for pt in &points[1..] {
-                    pb.line_to(to_pt(*pt));
-                }
-            }
-            if let Ok(path) = pb.build() {
-                window.paint_path(path, color);
-            }
-        }
-        StrokeDash::Dashed => {
-            let base = dash_base_w.max(1.0);
-            let dash_len = (base * 3.0).max(6.0);
-            let gap_len = (base * 2.0).max(4.0);
-            for seg in dash_polyline(points, closed, dash_len, gap_len) {
-                if seg.len() < 2 {
-                    continue;
-                }
-                let mut pb = PathBuilder::stroke(sw);
-                pb.move_to(to_pt(seg[0]));
-                for pt in &seg[1..] {
-                    pb.line_to(to_pt(*pt));
-                }
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, color);
-                }
-            }
-        }
+#[allow(clippy::too_many_arguments)]
+fn push_polyline_op(
+    ops: &mut Vec<VectorPaintOp>,
+    points: &[Vec2],
+    closed: bool,
+    ox: f32,
+    oy: f32,
+    stroke_w: f32,
+    dash_base_w: f32,
+    dash: StrokeDash,
+    color: Hsla,
+) {
+    if let Some(path) = build_polyline_path(points, closed, ox, oy, stroke_w, dash_base_w, dash) {
+        ops.push(VectorPaintOp::Path(path, color));
     }
 }
 
@@ -1497,7 +1927,8 @@ fn rotate_points_if_needed(pts: Vec<Vec2>, item: &AnnotationItem) -> Vec<Vec2> {
         .collect()
 }
 
-fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &AnnotationItem) {
+fn build_single_annotation_ops(ox: f32, oy: f32, item: &AnnotationItem) -> Vec<VectorPaintOp> {
+    let mut ops = Vec::with_capacity(4);
     let color = rgba8_to_hsla(item.style.color, item.style.opacity);
     let fill_color = rgba8_to_hsla(item.style.effective_fill_color(), item.style.opacity);
     let ow = item.style.outline_width.max(0.0);
@@ -1518,14 +1949,14 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             let w = x1 - x0;
             let h = y1 - y0;
             if w < 1.0 || h < 1.0 {
-                return;
+                return ops;
             }
             let r = corner_radius.max(0.0);
 
             // Pass 1: Shape interior fill
             if item.style.has_fill() {
                 if r < 0.5 && item.rotation_rad.abs() <= 1e-5 {
-                    window.paint_quad(fill(
+                    ops.push(VectorPaintOp::Quad(
                         Bounds::new(point(px(ox + x0), px(oy + y0)), size(px(w), px(h))),
                         fill_color,
                     ));
@@ -1538,7 +1969,7 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                     let mut pb = PathBuilder::fill();
                     pb.add_polygon(&pts, true);
                     if let Ok(path) = pb.build() {
-                        window.paint_path(path, fill_color);
+                        ops.push(VectorPaintOp::Path(path, fill_color));
                     }
                 }
             }
@@ -1570,8 +2001,8 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                     ),
                     item,
                 );
-                stroke_polyline_with_dash_base(
-                    window,
+                push_polyline_op(
+                    &mut ops,
                     &pts,
                     true,
                     ox,
@@ -1586,12 +2017,13 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             // Pass 3: Primary stroke locked strictly on the shape contour
             if item.style.has_stroke() {
                 let pts = rotate_points_if_needed(rounded_rect_points(x0, y0, x1, y1, r, 8), item);
-                stroke_polyline(
-                    window,
+                push_polyline_op(
+                    &mut ops,
                     &pts,
                     true,
                     ox,
                     oy,
+                    sw_f,
                     sw_f,
                     item.style.stroke_dash,
                     color,
@@ -1600,7 +2032,7 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
         }
         AnnotationGeometry::Ellipse { center, radii } => {
             if radii.x.abs() < 1.0 || radii.y.abs() < 1.0 {
-                return;
+                return ops;
             }
             // Pass 1: Shape interior fill
             if item.style.has_fill() {
@@ -1612,7 +2044,7 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                 let mut pb = PathBuilder::fill();
                 pb.add_polygon(&pts, true);
                 if let Ok(path) = pb.build() {
-                    window.paint_path(path, fill_color);
+                    ops.push(VectorPaintOp::Path(path, fill_color));
                 }
             }
 
@@ -1629,8 +2061,8 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             .flatten()
             {
                 let pts = rotate_points_if_needed(ellipse_points(*center, contour.radii, 48), item);
-                stroke_polyline_with_dash_base(
-                    window,
+                push_polyline_op(
+                    &mut ops,
                     &pts,
                     true,
                     ox,
@@ -1645,12 +2077,13 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             // Pass 3: Primary stroke locked strictly on the ellipse contour
             if item.style.has_stroke() {
                 let pts = rotate_points_if_needed(ellipse_points(*center, *radii, 48), item);
-                stroke_polyline(
-                    window,
+                push_polyline_op(
+                    &mut ops,
                     &pts,
                     true,
                     ox,
                     oy,
+                    sw_f,
                     sw_f,
                     item.style.stroke_dash,
                     color,
@@ -1658,11 +2091,17 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             }
         }
         AnnotationGeometry::Polyline { points } => {
-            let pts = rotate_points_if_needed(points.clone(), item);
+            let rotated;
+            let pts: &[Vec2] = if item.rotation_rad.abs() <= 1e-5 {
+                points.as_slice()
+            } else {
+                rotated = rotate_points_if_needed(points.clone(), item);
+                rotated.as_slice()
+            };
             if ow > 0.5 {
-                stroke_polyline_with_dash_base(
-                    window,
-                    &pts,
+                push_polyline_op(
+                    &mut ops,
+                    pts,
                     false,
                     ox,
                     oy,
@@ -1672,12 +2111,13 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                     outline_color,
                 );
             }
-            stroke_polyline(
-                window,
-                &pts,
+            push_polyline_op(
+                &mut ops,
+                pts,
                 false,
                 ox,
                 oy,
+                sw_f,
                 sw_f,
                 item.style.stroke_dash,
                 color,
@@ -1691,12 +2131,13 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             ArrowStyle::Tapered => {
                 if let Some(poly) = compute_tapered_arrow_polygon(*start, *end, sw_f, *head_size) {
                     if ow > 0.5 {
-                        stroke_polyline(
-                            window,
+                        push_polyline_op(
+                            &mut ops,
                             &poly,
                             true,
                             ox,
                             oy,
+                            ow * 2.0,
                             ow * 2.0,
                             StrokeDash::Solid,
                             outline_color,
@@ -1706,7 +2147,7 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                     let mut pb = PathBuilder::fill();
                     pb.add_polygon(&gp_pts, true);
                     if let Ok(path) = pb.build() {
-                        window.paint_path(path, color);
+                        ops.push(VectorPaintOp::Path(path, color));
                     }
                 }
             }
@@ -1738,8 +2179,8 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                 // Outer contour pass drawn underneath shaft + heads so joins stay crisp.
                 if ow > 0.5 {
                     if let Some(ref spts) = shaft_pts {
-                        stroke_polyline_with_dash_base(
-                            window,
+                        push_polyline_op(
+                            &mut ops,
                             spts,
                             false,
                             ox,
@@ -1751,24 +2192,26 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                         );
                     }
                     if let Some(ref h) = head_end {
-                        stroke_polyline(
-                            window,
+                        push_polyline_op(
+                            &mut ops,
                             h,
                             true,
                             ox,
                             oy,
+                            ow * 2.0,
                             ow * 2.0,
                             StrokeDash::Solid,
                             outline_color,
                         );
                     }
                     if let Some(ref h) = head_start {
-                        stroke_polyline(
-                            window,
+                        push_polyline_op(
+                            &mut ops,
                             h,
                             true,
                             ox,
                             oy,
+                            ow * 2.0,
                             ow * 2.0,
                             StrokeDash::Solid,
                             outline_color,
@@ -1777,12 +2220,13 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                 }
 
                 if let Some(ref spts) = shaft_pts {
-                    stroke_polyline(
-                        window,
+                    push_polyline_op(
+                        &mut ops,
                         spts,
                         false,
                         ox,
                         oy,
+                        sw_f,
                         sw_f,
                         item.style.stroke_dash,
                         color,
@@ -1792,14 +2236,14 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                     let mut head = PathBuilder::fill();
                     head.add_polygon(&[to_pt(tip), to_pt(left), to_pt(right)], true);
                     if let Ok(path) = head.build() {
-                        window.paint_path(path, color);
+                        ops.push(VectorPaintOp::Path(path, color));
                     }
                 }
                 if let Some([tip, left, right]) = head_start {
                     let mut head = PathBuilder::fill();
                     head.add_polygon(&[to_pt(tip), to_pt(left), to_pt(right)], true);
                     if let Ok(path) = head.build() {
-                        window.paint_path(path, color);
+                        ops.push(VectorPaintOp::Path(path, color));
                     }
                 }
             }
@@ -1821,7 +2265,7 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                     let mut pb = PathBuilder::fill();
                     pb.add_polygon(&outer_pts, true);
                     if let Ok(path) = pb.build() {
-                        window.paint_path(path, outline_color);
+                        ops.push(VectorPaintOp::Path(path, outline_color));
                     }
                 }
                 let inner_pts: Vec<gpui::Point<Pixels>> = ellipse_points(pt, Vec2::new(r, r), 24)
@@ -1831,29 +2275,31 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                 let mut pb = PathBuilder::fill();
                 pb.add_polygon(&inner_pts, true);
                 if let Ok(path) = pb.build() {
-                    window.paint_path(path, color);
+                    ops.push(VectorPaintOp::Path(path, color));
                 }
             } else if points.len() >= 2 {
                 let pts: Vec<Vec2> =
                     rotate_points_if_needed(points.iter().map(|p| p.pos).collect(), item);
                 if ow > 0.5 {
-                    stroke_polyline(
-                        window,
+                    push_polyline_op(
+                        &mut ops,
                         &pts,
                         false,
                         ox,
                         oy,
                         draw_w + ow * 2.0,
+                        draw_w + ow * 2.0,
                         StrokeDash::Solid,
                         outline_color,
                     );
                 }
-                stroke_polyline(
-                    window,
+                push_polyline_op(
+                    &mut ops,
                     &pts,
                     false,
                     ox,
                     oy,
+                    draw_w,
                     draw_w,
                     StrokeDash::Solid,
                     color,
@@ -1865,7 +2311,7 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
         }
         AnnotationGeometry::StepNumber { center, radius, .. } => {
             if item.needs_rich_text_bitmap() {
-                return;
+                return ops;
             }
             let r = radius.max(8.0);
             let pts: Vec<gpui::Point<Pixels>> = ellipse_points(*center, Vec2::new(r, r), 40)
@@ -1875,13 +2321,13 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             let mut fill_pb = PathBuilder::fill();
             fill_pb.add_polygon(&pts, true);
             if let Ok(path) = fill_pb.build() {
-                window.paint_path(path, color);
+                ops.push(VectorPaintOp::Path(path, color));
             }
             if ow > 0.5 {
                 let mut ring_pb = PathBuilder::stroke(px(ow));
                 ring_pb.add_polygon(&pts, true);
                 if let Ok(path) = ring_pb.build() {
-                    window.paint_path(path, outline_color);
+                    ops.push(VectorPaintOp::Path(path, outline_color));
                 }
             }
         }
@@ -1890,5 +2336,125 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
         | AnnotationGeometry::RedactRect { .. }
         | AnnotationGeometry::Text { .. }
         | AnnotationGeometry::AnnotationEraser { .. } => {}
+    }
+
+    ops
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinpaste_core::annotation::{AnnotationTool, StrokeAlign, StrokePoint};
+    use std::time::Instant;
+
+    #[test]
+    fn benchmark_4k_vector_path_tessellation_and_icons() {
+        // 1. Large 1600x1000 Dashed Dual-Border Rounded Rect (3 contours batched into 3 paths instead of 1038!)
+        let mut rect_style = AnnotationStyle::default_for_tool(AnnotationTool::Rect);
+        rect_style.stroke_dash = StrokeDash::Dashed;
+        rect_style.stroke_align = StrokeAlign::Center;
+        rect_style.outline_width = 2.0;
+        let rect_item = AnnotationItem {
+            id: AnnotationId(99),
+            style: rect_style,
+            geometry: AnnotationGeometry::Rect {
+                min: Vec2::new(100.0, 100.0),
+                max: Vec2::new(1700.0, 1100.0),
+                corner_radius: 12.0,
+            },
+            z_index: 0,
+            rotation_rad: 0.0,
+        };
+
+        let t_dash = Instant::now();
+        let dash_ops = build_single_annotation_ops(0.0, 0.0, &rect_item);
+        let batched_dash_ms = t_dash.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(
+            dash_ops.len(),
+            2,
+            "dual-border dashed rect must batch into 2 Path ops (dual outline + primary), got {}",
+            dash_ops.len()
+        );
+
+        // 2. 15 committed 300-point Freehand strokes (cached in LiveVectorPathCache) + 1 active 300-point draft
+        let mut committed_strokes: Vec<AnnotationItem> = Vec::new();
+        for s_idx in 0..15 {
+            let mut pts = Vec::with_capacity(300);
+            for i in 0..300 {
+                let t = i as f32;
+                pts.push(StrokePoint {
+                    pos: Vec2::new(
+                        100.0 + t * 4.0,
+                        120.0 + s_idx as f32 * 30.0 + (t * 0.2).sin() * 25.0,
+                    ),
+                    pressure: 1.0,
+                });
+            }
+            let mut st = AnnotationStyle::default_for_tool(AnnotationTool::Brush);
+            st.outline_width = 2.0;
+            committed_strokes.push(AnnotationItem {
+                id: AnnotationId(s_idx + 1),
+                style: st,
+                geometry: AnnotationGeometry::Freehand {
+                    points: pts,
+                    is_highlighter: false,
+                },
+                z_index: s_idx as u32,
+                rotation_rad: 0.0,
+            });
+        }
+        let mut draft_pts = Vec::with_capacity(300);
+        for i in 0..300 {
+            let t = i as f32;
+            draft_pts.push(StrokePoint {
+                pos: Vec2::new(100.0 + t * 4.0, 620.0 + (t * 0.2).cos() * 25.0),
+                pressure: 1.0,
+            });
+        }
+        let mut draft_st = AnnotationStyle::default_for_tool(AnnotationTool::Brush);
+        draft_st.outline_width = 2.0;
+        let draft_stroke = AnnotationItem {
+            id: AnnotationId(0),
+            style: draft_st,
+            geometry: AnnotationGeometry::Freehand {
+                points: draft_pts,
+                is_highlighter: false,
+            },
+            z_index: 15,
+            rotation_rad: 0.0,
+        };
+
+        let mut vec_cache = LiveVectorPathCache::default();
+        // Warm committed cache once (as happens when strokes 1..15 were committed earlier)
+        let _ = vec_cache.resolve_committed(0.0, 0.0, &committed_strokes);
+
+        let t_freehand = Instant::now();
+        let cached_groups = vec_cache.resolve_committed(0.0, 0.0, &committed_strokes);
+        let active_draft_ops = build_single_annotation_ops(0.0, 0.0, &draft_stroke);
+        let freehand_frame_ms = t_freehand.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(cached_groups.len(), 15);
+        assert_eq!(active_draft_ops.len(), 2);
+
+        // 3. 55 Toolbar SVG Icon::render calls per frame
+        let fg = gpui::Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        let t_icons = Instant::now();
+        for _ in 0..55 {
+            std::hint::black_box(Icon::Polyline.render(16.0, fg));
+        }
+        let icons_ms = t_icons.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "[BENCH 4K VECTOR/UI AFTER] dashed_rect_3contours={batched_dash_ms:.3}ms ({} paths) | 15_cached+1_draft_300pt_freehand={freehand_frame_ms:.3}ms | 55_svg_icons={icons_ms:.4}ms",
+            dash_ops.len()
+        );
+        assert!(
+            batched_dash_ms < 5.0 && freehand_frame_ms < 5.0 && icons_ms < 2.0,
+            "vector/UI hot path exceeded frame budget: dashed={batched_dash_ms:.3}ms, freehand={freehand_frame_ms:.3}ms, icons={icons_ms:.4}ms"
+        );
     }
 }

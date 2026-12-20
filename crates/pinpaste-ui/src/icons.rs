@@ -1,12 +1,38 @@
+use std::borrow::Cow;
+
 use gpui::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Rgba, Styled, Svg,
-    Window, div, px, svg,
+    AnyView, App, AppContext, AssetSource, Context, IntoElement, ParentElement, Render, Result,
+    Rgba, SharedString, Styled, Svg, Window, div, px, svg,
 };
 
 use crate::theme::ThemePalette;
 
-/// Embedded Lucide-style monochrome 24x24 vector icons rendered via GPUI's native `svg().data(...)`
-/// pipeline (cached in GPU texture atlas and tinted dynamically with `.text_color(...)`).
+/// Zero-allocation static `AssetSource` serving PinPaste's embedded vector icons by static path.
+///
+/// Using `svg().path(icon.asset_path())` instead of `svg().data(bytes)` avoids hashing full SVG
+/// byte slices, running `format!("__binary_svg__{hash}")`, and heap-allocating `Arc<[u8]>` on
+/// every icon on every frame during 120Hz/240Hz canvas drawing.
+pub struct PinPasteAssets;
+
+impl AssetSource for PinPasteAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(Icon::from_asset_path(path).map(|icon| Cow::Borrowed(icon.svg_bytes())))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        if path.is_empty() || path == "icons" || path == "icons/" {
+            Ok(Icon::ALL
+                .iter()
+                .map(|i| SharedString::from(i.asset_path()))
+                .collect())
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// Embedded Lucide-style monochrome 24x24 vector icons rendered via GPUI's native `svg().path(...)`
+/// pipeline (cached once in GPU texture atlas and tinted dynamically with `.text_color(...)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Select,
@@ -62,6 +88,170 @@ pub enum Icon {
 }
 
 impl Icon {
+    pub const ALL: [Self; 50] = [
+        Self::Select,
+        Self::Rect,
+        Self::Ellipse,
+        Self::Arrow,
+        Self::Polyline,
+        Self::Brush,
+        Self::Highlighter,
+        Self::Spotlight,
+        Self::StepNumber,
+        Self::Mosaic,
+        Self::Blur,
+        Self::Text,
+        Self::Eraser,
+        Self::Undo,
+        Self::Redo,
+        Self::Ocr,
+        Self::Save,
+        Self::SaveAs,
+        Self::Pin,
+        Self::Cancel,
+        Self::Check,
+        Self::Trash,
+        Self::Hollow,
+        Self::Filled,
+        Self::StrokeAndFill,
+        Self::AlignInside,
+        Self::AlignCenter,
+        Self::AlignOutside,
+        Self::StrokeSolid,
+        Self::StrokeDashed,
+        Self::ArrowDouble,
+        Self::ArrowTapered,
+        Self::Bold,
+        Self::Italic,
+        Self::TextBgNone,
+        Self::TextBgFilled,
+        Self::TextBgBordered,
+        Self::TextOutline,
+        Self::TextShadow,
+        Self::TextGlow,
+        Self::Text3d,
+        Self::Outline,
+        Self::Rotate,
+        Self::CornerRadius,
+        Self::Sliders,
+        Self::Crop,
+        Self::Folder,
+        Self::Keyboard,
+        Self::ChevronDown,
+        Self::ChevronsUpDown,
+    ];
+
+    pub const fn asset_path(self) -> &'static str {
+        match self {
+            Self::Select => "icons/select.svg",
+            Self::Rect => "icons/rect.svg",
+            Self::Ellipse => "icons/ellipse.svg",
+            Self::Arrow => "icons/arrow.svg",
+            Self::Polyline => "icons/polyline.svg",
+            Self::Brush => "icons/brush.svg",
+            Self::Highlighter => "icons/highlighter.svg",
+            Self::Spotlight => "icons/spotlight.svg",
+            Self::StepNumber => "icons/step_number.svg",
+            Self::Mosaic => "icons/mosaic.svg",
+            Self::Blur => "icons/blur.svg",
+            Self::Text => "icons/text.svg",
+            Self::Eraser => "icons/eraser.svg",
+            Self::Undo => "icons/undo.svg",
+            Self::Redo => "icons/redo.svg",
+            Self::Ocr => "icons/ocr.svg",
+            Self::Save => "icons/save.svg",
+            Self::SaveAs => "icons/save_as.svg",
+            Self::Pin => "icons/pin.svg",
+            Self::Cancel => "icons/cancel.svg",
+            Self::Check => "icons/check.svg",
+            Self::Trash => "icons/trash.svg",
+            Self::Hollow => "icons/hollow.svg",
+            Self::Filled => "icons/filled.svg",
+            Self::StrokeAndFill => "icons/stroke_and_fill.svg",
+            Self::AlignInside => "icons/align_inside.svg",
+            Self::AlignCenter => "icons/align_center.svg",
+            Self::AlignOutside => "icons/align_outside.svg",
+            Self::StrokeSolid => "icons/stroke_solid.svg",
+            Self::StrokeDashed => "icons/stroke_dashed.svg",
+            Self::ArrowDouble => "icons/arrow_double.svg",
+            Self::ArrowTapered => "icons/arrow_tapered.svg",
+            Self::Bold => "icons/bold.svg",
+            Self::Italic => "icons/italic.svg",
+            Self::TextBgNone => "icons/text_bg_none.svg",
+            Self::TextBgFilled => "icons/text_bg_filled.svg",
+            Self::TextBgBordered => "icons/text_bg_bordered.svg",
+            Self::TextOutline => "icons/text_outline.svg",
+            Self::TextShadow => "icons/text_shadow.svg",
+            Self::TextGlow => "icons/text_glow.svg",
+            Self::Text3d => "icons/text_3d.svg",
+            Self::Outline => "icons/outline.svg",
+            Self::Rotate => "icons/rotate.svg",
+            Self::CornerRadius => "icons/corner_radius.svg",
+            Self::Sliders => "icons/sliders.svg",
+            Self::Crop => "icons/crop.svg",
+            Self::Folder => "icons/folder.svg",
+            Self::Keyboard => "icons/keyboard.svg",
+            Self::ChevronDown => "icons/chevron_down.svg",
+            Self::ChevronsUpDown => "icons/chevrons_up_down.svg",
+        }
+    }
+
+    pub fn from_asset_path(path: &str) -> Option<Self> {
+        match path {
+            "icons/select.svg" => Some(Self::Select),
+            "icons/rect.svg" => Some(Self::Rect),
+            "icons/ellipse.svg" => Some(Self::Ellipse),
+            "icons/arrow.svg" => Some(Self::Arrow),
+            "icons/polyline.svg" => Some(Self::Polyline),
+            "icons/brush.svg" => Some(Self::Brush),
+            "icons/highlighter.svg" => Some(Self::Highlighter),
+            "icons/spotlight.svg" => Some(Self::Spotlight),
+            "icons/step_number.svg" => Some(Self::StepNumber),
+            "icons/mosaic.svg" => Some(Self::Mosaic),
+            "icons/blur.svg" => Some(Self::Blur),
+            "icons/text.svg" => Some(Self::Text),
+            "icons/eraser.svg" => Some(Self::Eraser),
+            "icons/undo.svg" => Some(Self::Undo),
+            "icons/redo.svg" => Some(Self::Redo),
+            "icons/ocr.svg" => Some(Self::Ocr),
+            "icons/save.svg" => Some(Self::Save),
+            "icons/save_as.svg" => Some(Self::SaveAs),
+            "icons/pin.svg" => Some(Self::Pin),
+            "icons/cancel.svg" => Some(Self::Cancel),
+            "icons/check.svg" => Some(Self::Check),
+            "icons/trash.svg" => Some(Self::Trash),
+            "icons/hollow.svg" => Some(Self::Hollow),
+            "icons/filled.svg" => Some(Self::Filled),
+            "icons/stroke_and_fill.svg" => Some(Self::StrokeAndFill),
+            "icons/align_inside.svg" => Some(Self::AlignInside),
+            "icons/align_center.svg" => Some(Self::AlignCenter),
+            "icons/align_outside.svg" => Some(Self::AlignOutside),
+            "icons/stroke_solid.svg" => Some(Self::StrokeSolid),
+            "icons/stroke_dashed.svg" => Some(Self::StrokeDashed),
+            "icons/arrow_double.svg" => Some(Self::ArrowDouble),
+            "icons/arrow_tapered.svg" => Some(Self::ArrowTapered),
+            "icons/bold.svg" => Some(Self::Bold),
+            "icons/italic.svg" => Some(Self::Italic),
+            "icons/text_bg_none.svg" => Some(Self::TextBgNone),
+            "icons/text_bg_filled.svg" => Some(Self::TextBgFilled),
+            "icons/text_bg_bordered.svg" => Some(Self::TextBgBordered),
+            "icons/text_outline.svg" => Some(Self::TextOutline),
+            "icons/text_shadow.svg" => Some(Self::TextShadow),
+            "icons/text_glow.svg" => Some(Self::TextGlow),
+            "icons/text_3d.svg" => Some(Self::Text3d),
+            "icons/outline.svg" => Some(Self::Outline),
+            "icons/rotate.svg" => Some(Self::Rotate),
+            "icons/corner_radius.svg" => Some(Self::CornerRadius),
+            "icons/sliders.svg" => Some(Self::Sliders),
+            "icons/crop.svg" => Some(Self::Crop),
+            "icons/folder.svg" => Some(Self::Folder),
+            "icons/keyboard.svg" => Some(Self::Keyboard),
+            "icons/chevron_down.svg" => Some(Self::ChevronDown),
+            "icons/chevrons_up_down.svg" => Some(Self::ChevronsUpDown),
+            _ => None,
+        }
+    }
+
     pub const fn svg_bytes(self) -> &'static [u8] {
         match self {
             Self::Select => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-6.8 1.6L9.5 20 5 3z"/></svg>"##,
@@ -119,7 +309,7 @@ impl Icon {
 
     pub fn render(self, size_px: f32, color: Rgba) -> Svg {
         svg()
-            .data(self.svg_bytes())
+            .path(self.asset_path())
             .size(px(size_px))
             .flex_shrink_0()
             .text_color(color)
@@ -193,59 +383,12 @@ mod tests {
 
     #[test]
     fn all_embedded_svg_icons_are_well_formed() {
-        let all = [
-            Icon::Select,
-            Icon::Rect,
-            Icon::Ellipse,
-            Icon::Arrow,
-            Icon::Polyline,
-            Icon::Brush,
-            Icon::Highlighter,
-            Icon::Spotlight,
-            Icon::StepNumber,
-            Icon::Mosaic,
-            Icon::Blur,
-            Icon::Text,
-            Icon::Eraser,
-            Icon::Undo,
-            Icon::Redo,
-            Icon::Ocr,
-            Icon::Save,
-            Icon::SaveAs,
-            Icon::Pin,
-            Icon::Cancel,
-            Icon::Check,
-            Icon::Trash,
-            Icon::Hollow,
-            Icon::Filled,
-            Icon::StrokeAndFill,
-            Icon::AlignInside,
-            Icon::AlignCenter,
-            Icon::AlignOutside,
-            Icon::StrokeSolid,
-            Icon::StrokeDashed,
-            Icon::ArrowDouble,
-            Icon::ArrowTapered,
-            Icon::Bold,
-            Icon::Italic,
-            Icon::TextBgNone,
-            Icon::TextBgFilled,
-            Icon::TextBgBordered,
-            Icon::TextOutline,
-            Icon::TextShadow,
-            Icon::TextGlow,
-            Icon::Text3d,
-            Icon::Outline,
-            Icon::Rotate,
-            Icon::CornerRadius,
-            Icon::Sliders,
-            Icon::Crop,
-            Icon::Folder,
-            Icon::Keyboard,
-            Icon::ChevronDown,
-            Icon::ChevronsUpDown,
-        ];
-        for icon in all {
+        for icon in Icon::ALL {
+            let loaded = PinPasteAssets
+                .load(icon.asset_path())
+                .expect("asset load ok")
+                .expect("icon registered in PinPasteAssets");
+            assert_eq!(&*loaded, icon.svg_bytes());
             let s = std::str::from_utf8(icon.svg_bytes()).expect("valid utf-8 svg");
             assert!(s.starts_with("<svg "), "missing <svg> prefix for {icon:?}");
             assert!(s.ends_with("</svg>"), "missing </svg> suffix for {icon:?}");

@@ -226,13 +226,7 @@ pub fn render_snip_toolbar(
     }
     let mon = monitor.logical_bounds;
 
-    let tb = cx
-        .global::<AppStore>()
-        .config
-        .read(cx)
-        .strings
-        .toolbar
-        .clone();
+    let tb = std::sync::Arc::clone(&cx.global::<AppStore>().config.read(cx).strings.toolbar);
     let (
         active_tool,
         current_style,
@@ -242,6 +236,7 @@ pub fn render_snip_toolbar(
         selected_item,
         is_polyline_building,
         is_editing_text,
+        is_canvas_dragging,
     ) = {
         let session = session_entity.read(cx);
         let sel = session.annotations.selected_id.and_then(|id| {
@@ -270,8 +265,10 @@ pub fn render_snip_toolbar(
             sel,
             session.polyline_building,
             session.is_editing_text(),
+            session.drag_mode.is_some() || scrubber.is_dragging() || color_picker.is_dragging(),
         )
     };
+    let show_tooltips = !is_canvas_dragging;
     let has_selected_item = selected_item.is_some();
 
     // When `Select` mode has an active annotation selected, expose that item's FULL tool inspector!
@@ -312,44 +309,34 @@ pub fn render_snip_toolbar(
     let k_copy = tb.copy_hint_keys.clone();
     let k_cancel = tb.cancel_hint_keys.clone();
 
-    let tools: [(AnnotationTool, Icon, String, &'static str); 12] = [
-        (AnnotationTool::Select, Icon::Select, tb.select.clone(), "V"),
-        (AnnotationTool::Rect, Icon::Rect, tb.rect.clone(), "1"),
-        (
-            AnnotationTool::Ellipse,
-            Icon::Ellipse,
-            tb.ellipse.clone(),
-            "2",
-        ),
-        (AnnotationTool::Arrow, Icon::Arrow, tb.arrow.clone(), "3"),
-        (
-            AnnotationTool::Polyline,
-            Icon::Polyline,
-            tb.line.clone(),
-            "4",
-        ),
-        (AnnotationTool::Brush, Icon::Brush, tb.brush.clone(), "5"),
+    let tools: [(AnnotationTool, Icon, &str, &'static str); 12] = [
+        (AnnotationTool::Select, Icon::Select, &tb.select, "V"),
+        (AnnotationTool::Rect, Icon::Rect, &tb.rect, "1"),
+        (AnnotationTool::Ellipse, Icon::Ellipse, &tb.ellipse, "2"),
+        (AnnotationTool::Arrow, Icon::Arrow, &tb.arrow, "3"),
+        (AnnotationTool::Polyline, Icon::Polyline, &tb.line, "4"),
+        (AnnotationTool::Brush, Icon::Brush, &tb.brush, "5"),
         (
             AnnotationTool::Highlighter,
             Icon::Highlighter,
-            tb.highlighter.clone(),
+            &tb.highlighter,
             "6",
         ),
         (
             AnnotationTool::Spotlight,
             Icon::Spotlight,
-            tb.spotlight.clone(),
+            &tb.spotlight,
             "H",
         ),
         (
             AnnotationTool::StepNumber,
             Icon::StepNumber,
-            tb.step_number.clone(),
+            &tb.step_number,
             "N",
         ),
-        (AnnotationTool::Mosaic, Icon::Mosaic, tb.mosaic.clone(), "7"),
-        (AnnotationTool::Text, Icon::Text, tb.text.clone(), "8"),
-        (AnnotationTool::Eraser, Icon::Eraser, tb.eraser.clone(), "0"),
+        (AnnotationTool::Mosaic, Icon::Mosaic, &tb.mosaic, "7"),
+        (AnnotationTool::Text, Icon::Text, &tb.text, "8"),
+        (AnnotationTool::Eraser, Icon::Eraser, &tb.eraser, "0"),
     ];
 
     let mut primary_row = div()
@@ -392,39 +379,43 @@ pub fn render_snip_toolbar(
         } else {
             palette.text_primary
         };
-        primary_row = primary_row.child(
-            div()
-                .id(("snip-tool", idx))
-                .w(px(28.0))
-                .h(px(28.0))
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .bg(if selected {
-                    palette.accent
+        let mut btn = div()
+            .id(("snip-tool", idx))
+            .w(px(28.0))
+            .h(px(28.0))
+            .rounded_md()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(if selected {
+                palette.accent
+            } else {
+                rgba(0x00000000)
+            })
+            .hover(move |s| {
+                if selected {
+                    s.bg(palette.accent_hover)
                 } else {
-                    rgba(0x00000000)
-                })
-                .hover(move |s| {
-                    if selected {
-                        s.bg(palette.accent_hover)
-                    } else {
-                        s.bg(palette.surface_hover)
-                    }
-                })
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(label, Some(shortcut), palette))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.select_tool(tool, cx);
-                    }),
-                )
-                .child(icon.render(16.0, fg)),
-        );
+                    s.bg(palette.surface_hover)
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.select_tool(tool, cx);
+                }),
+            )
+            .child(icon.render(16.0, fg));
+        if show_tooltips {
+            btn = btn.tooltip_show_delay(TOOLTIP_DELAY).tooltip(build_tooltip(
+                label.to_string(),
+                Some(shortcut),
+                palette,
+            ));
+        }
+        primary_row = primary_row.child(btn);
     }
 
     // Divider

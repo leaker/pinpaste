@@ -112,10 +112,28 @@ unsafe_op_in_unsafe_fn = "warn"
 [workspace.lints.clippy]
 all = "warn"
 
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package.pinpaste-core]
+opt-level = 3
+
 [profile.dev.package.pinpaste-render]
 opt-level = 3
 
 [profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+[profile.dev.package.lyon_path]
+opt-level = 3
+
+[profile.dev.package.lyon_geom]
+opt-level = 3
+
+[profile.dev.package.etagere]
 opt-level = 3
 
 [profile.dev.package.resvg]
@@ -125,16 +143,19 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.gpui]
-opt-level = 2
+opt-level = 3
+
+[profile.dev.package.gpui_platform_apple]
+opt-level = 3
 
 [profile.dev.package.gpui_platform_macos]
-opt-level = 2
+opt-level = 3
 
 [profile.dev.package.taffy]
-opt-level = 2
+opt-level = 3
 
 [profile.dev.package.usvg]
-opt-level = 2
+opt-level = 3
 
 [profile.release]
 lto = "thin"

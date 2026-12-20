@@ -232,6 +232,7 @@ pub fn configure_snip_overlay(
             | NSWindowCollectionBehavior::FullScreenAuxiliary
             | NSWindowCollectionBehavior::Stationary,
     );
+    window.setOpaque(true);
     window.setHasShadow(false);
     window.setHidesOnDeactivate(false);
     window.setAcceptsMouseMovedEvents(true);

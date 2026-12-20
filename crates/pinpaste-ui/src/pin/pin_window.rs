@@ -1767,7 +1767,7 @@ impl PinWindowView {
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.surface_hover))
                     .tooltip_show_delay(delay)
-                    .tooltip(build_tooltip(tb.undo, Some(k_undo), palette))
+                    .tooltip(build_tooltip(tb.undo.clone(), Some(k_undo), palette))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -1806,7 +1806,7 @@ impl PinWindowView {
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.surface_hover))
                     .tooltip_show_delay(delay)
-                    .tooltip(build_tooltip(tb.redo, Some(k_redo), palette))
+                    .tooltip(build_tooltip(tb.redo.clone(), Some(k_redo), palette))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -1846,7 +1846,7 @@ impl PinWindowView {
                     .bg(palette.success)
                     .hover(|s| s.bg(rgb(0x15803D)))
                     .tooltip_show_delay(delay)
-                    .tooltip(build_tooltip(tb.done, Some("Space"), palette))
+                    .tooltip(build_tooltip(tb.done.clone(), Some("Space"), palette))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -2077,8 +2077,6 @@ impl Render for PinWindowView {
             pin_scale,
             content_clone,
             eff_base_w,
-            pin_ann_items,
-            pin_ann_draft,
             pin_ann_selected,
         ) = {
             let pin = self.pin.read(cx);
@@ -2091,8 +2089,6 @@ impl Render for PinWindowView {
                 pin.transform.scale,
                 pin.content.clone(),
                 bw,
-                pin.annotations.items.clone(),
-                pin.annotations.draft.clone(),
                 pin.annotations.selected_id,
             )
         };
@@ -2439,41 +2435,48 @@ impl Render for PinWindowView {
             }
         }
 
-        // Render live non-destructive pin annotations over Image/ImageFile pins.
+        // Render live non-destructive pin annotations over Image/ImageFile pins (zero Vec cloning!).
         if !thumbnail_mode && let Some(ref frame_arc) = self.cached_frame {
             let vp = window.viewport_size();
             let vp_w = f32::from(vp.width);
             let vp_h = f32::from(vp.height);
-            for redaction_img in self.redaction_preview.render_for_pin(
-                frame_arc,
-                eff_base_w,
-                vp_w,
-                vp_h,
-                &pin_ann_items,
-                pin_ann_draft.as_ref(),
-                window,
-            ) {
-                container = container.child(redaction_img);
-            }
             let is_rotating = matches!(
                 self.transform_handle,
                 Some(AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_))
             );
-            for layer in render_pin_annotation_layers(
-                eff_base_w,
-                vp_w,
-                vp_h,
-                &pin_ann_items,
-                pin_ann_draft.as_ref(),
-                if self.annotating {
-                    pin_ann_selected
-                } else {
-                    None
-                },
-                is_rotating,
-                &mut self.text_fx_cache,
-                window,
-            ) {
+            let active_selected = if self.annotating {
+                pin_ann_selected
+            } else {
+                None
+            };
+            let (redaction_imgs, vector_layers) = {
+                let pin_ref = self.pin.read(cx);
+                let redactions = self.redaction_preview.render_for_pin(
+                    frame_arc,
+                    eff_base_w,
+                    vp_w,
+                    vp_h,
+                    &pin_ref.annotations.items,
+                    pin_ref.annotations.draft.as_ref(),
+                    window,
+                );
+                let vectors = render_pin_annotation_layers(
+                    eff_base_w,
+                    vp_w,
+                    vp_h,
+                    &pin_ref.annotations.items,
+                    pin_ref.annotations.draft.as_ref(),
+                    active_selected,
+                    is_rotating,
+                    &mut self.text_fx_cache,
+                    window,
+                );
+                (redactions, vectors)
+            };
+            for redaction_img in redaction_imgs {
+                container = container.child(redaction_img);
+            }
+            for layer in vector_layers {
                 container = container.child(layer);
             }
         }

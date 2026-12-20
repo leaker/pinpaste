@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::Deserialize;
 
 use crate::config::Locale;
@@ -364,12 +366,21 @@ pub struct SettingsStrings {
     pub hotkey_conflict_prefix: String,
 }
 
+fn deserialize_arc<'de, D, T>(deserializer: D) -> Result<Arc<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Arc::new)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Strings {
     pub app_name: String,
     pub tray: TrayStrings,
     pub status: StatusStrings,
-    pub toolbar: ToolbarStrings,
+    #[serde(deserialize_with = "deserialize_arc")]
+    pub toolbar: Arc<ToolbarStrings>,
     pub magnifier: MagnifierStrings,
     pub pin_menu: PinMenuStrings,
     pub hud: HudStrings,

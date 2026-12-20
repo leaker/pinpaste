@@ -1,4 +1,245 @@
+use pinpaste_core::geometry::PhysicalRect;
 use pinpaste_core::snip::BgraFrame;
+
+/// Generate block-averaged pixelation mosaic strictly for `sub` (in `crop`-local coordinates)
+/// directly from `source`, producing 100% bit-for-bit identical pixels to `generate_mosaic` on the
+/// full cropped frame without allocating or filtering untouched screen regions.
+pub fn generate_mosaic_subregion(
+    source: &BgraFrame,
+    crop: PhysicalRect,
+    sub: PhysicalRect,
+    block_size: u32,
+) -> Vec<u8> {
+    let sw = sub.width as usize;
+    let sh = sub.height as usize;
+    if sw == 0 || sh == 0 || crop.width == 0 || crop.height == 0 {
+        return vec![0u8; sw * sh * 4];
+    }
+    let bs = block_size.max(2);
+    let cw = crop.width;
+    let ch = crop.height;
+    let crop_x0 = crop.x.max(0) as u32;
+    let crop_y0 = crop.y.max(0) as u32;
+    let sx0 = (sub.x.max(0) as u32).min(cw);
+    let sy0 = (sub.y.max(0) as u32).min(ch);
+    let sx1 = (sx0 + sub.width).min(cw);
+    let sy1 = (sy0 + sub.height).min(ch);
+
+    let mut out = vec![0u8; sw * sh * 4];
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return out;
+    }
+
+    let first_by = (sy0 / bs) * bs;
+    let first_bx = (sx0 / bs) * bs;
+    let dst_stride = sw * 4;
+
+    for by in (first_by..sy1).step_by(bs as usize) {
+        let y_end = (by + bs).min(ch);
+        for bx in (first_bx..sx1).step_by(bs as usize) {
+            let x_end = (bx + bs).min(cw);
+            let mut sum_b = 0u64;
+            let mut sum_g = 0u64;
+            let mut sum_r = 0u64;
+            let mut sum_a = 0u64;
+            let mut count = 0u64;
+
+            for y in by..y_end {
+                let row = ((crop_y0 + y) * source.stride) as usize;
+                for x in bx..x_end {
+                    let idx = row + ((crop_x0 + x) as usize) * 4;
+                    sum_b += source.pixels[idx] as u64;
+                    sum_g += source.pixels[idx + 1] as u64;
+                    sum_r += source.pixels[idx + 2] as u64;
+                    sum_a += source.pixels[idx + 3] as u64;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let half = count / 2;
+            let pixel = [
+                ((sum_b + half) / count) as u8,
+                ((sum_g + half) / count) as u8,
+                ((sum_r + half) / count) as u8,
+                ((sum_a + half) / count) as u8,
+            ];
+
+            let wy0 = by.max(sy0);
+            let wy1 = y_end.min(sy1);
+            let wx0 = bx.max(sx0);
+            let wx1 = x_end.min(sx1);
+            for y in wy0..wy1 {
+                let dst_row = (y - sy0) as usize * dst_stride;
+                for x in wx0..wx1 {
+                    let d = dst_row + (x - sx0) as usize * 4;
+                    out[d..d + 4].copy_from_slice(&pixel);
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Generate optical Gaussian blur strictly for `sub` (in `crop`-local coordinates) directly from
+/// `source` with exact halo padding, producing 100% bit-for-bit identical pixels to
+/// `generate_gaussian_blur_sigma` on the full cropped frame in O(tile_area).
+pub fn generate_gaussian_blur_subregion(
+    source: &BgraFrame,
+    crop: PhysicalRect,
+    sub: PhysicalRect,
+    sigma: f32,
+) -> Vec<u8> {
+    let sw = sub.width as usize;
+    let sh = sub.height as usize;
+    let cw = crop.width as usize;
+    let ch = crop.height as usize;
+    if sw == 0 || sh == 0 || cw == 0 || ch == 0 {
+        return vec![0u8; sw * sh * 4];
+    }
+    let sx0 = (sub.x.max(0) as usize).min(cw);
+    let sy0 = (sub.y.max(0) as usize).min(ch);
+    if sx0 + sw > cw || sy0 + sh > ch {
+        return vec![0u8; sw * sh * 4];
+    }
+
+    let sigma = sigma.clamp(0.5, 48.0);
+    let crop_x0 = crop.x.max(0) as usize;
+    let crop_y0 = crop.y.max(0) as usize;
+
+    if sigma <= 7.0 {
+        let kernel = build_gaussian_half_kernel(sigma);
+        let r = kernel.len() - 1;
+        let w0 = kernel[0];
+
+        // Vertical pass only reads columns `[sx0 .. sx0 + sw)` across halo rows `[hy0 .. hy1)`.
+        let hy0 = sy0.saturating_sub(r);
+        let hy1 = (sy0 + sh + r).min(ch);
+        let hh = hy1 - hy0;
+        let tmp_stride = sw * 4;
+        let mut tmp = vec![0u8; hh * tmp_stride];
+        let max_x = (cw - 1) as isize;
+
+        for hy in 0..hh {
+            let y = hy0 + hy;
+            let src_row_off = (crop_y0 + y) * source.stride as usize + crop_x0 * 4;
+            let src_row = &source.pixels[src_row_off..src_row_off + cw * 4];
+            let tmp_row = &mut tmp[hy * tmp_stride..(hy + 1) * tmp_stride];
+
+            for lx in 0..sw {
+                let x = sx0 + lx;
+                let c_idx = x * 4;
+                let mut acc = [
+                    src_row[c_idx] as f32 * w0,
+                    src_row[c_idx + 1] as f32 * w0,
+                    src_row[c_idx + 2] as f32 * w0,
+                    src_row[c_idx + 3] as f32 * w0,
+                ];
+                if x >= r && x + r < cw {
+                    for (k, &wk) in kernel.iter().enumerate().skip(1) {
+                        let l_idx = (x - k) * 4;
+                        let r_idx = (x + k) * 4;
+                        acc[0] += (src_row[l_idx] as f32 + src_row[r_idx] as f32) * wk;
+                        acc[1] += (src_row[l_idx + 1] as f32 + src_row[r_idx + 1] as f32) * wk;
+                        acc[2] += (src_row[l_idx + 2] as f32 + src_row[r_idx + 2] as f32) * wk;
+                        acc[3] += (src_row[l_idx + 3] as f32 + src_row[r_idx + 3] as f32) * wk;
+                    }
+                } else {
+                    let xi = x as isize;
+                    for (k, &wk) in kernel.iter().enumerate().skip(1) {
+                        let ki = k as isize;
+                        let lx_c = (xi - ki).clamp(0, max_x) as usize * 4;
+                        let rx_c = (xi + ki).clamp(0, max_x) as usize * 4;
+                        acc[0] += (src_row[lx_c] as f32 + src_row[rx_c] as f32) * wk;
+                        acc[1] += (src_row[lx_c + 1] as f32 + src_row[rx_c + 1] as f32) * wk;
+                        acc[2] += (src_row[lx_c + 2] as f32 + src_row[rx_c + 2] as f32) * wk;
+                        acc[3] += (src_row[lx_c + 3] as f32 + src_row[rx_c + 3] as f32) * wk;
+                    }
+                }
+                let out_c = lx * 4;
+                tmp_row[out_c] = acc[0].round().clamp(0.0, 255.0) as u8;
+                tmp_row[out_c + 1] = acc[1].round().clamp(0.0, 255.0) as u8;
+                tmp_row[out_c + 2] = acc[2].round().clamp(0.0, 255.0) as u8;
+                tmp_row[out_c + 3] = acc[3].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+
+        let mut out = vec![0u8; sh * tmp_stride];
+        let mut acc_row = vec![0.0_f32; tmp_stride];
+        let max_y = (ch - 1) as isize;
+
+        for ly in 0..sh {
+            let y = sy0 + ly;
+            let ty = y - hy0;
+            let center_row = &tmp[ty * tmp_stride..(ty + 1) * tmp_stride];
+            for (acc, &c) in acc_row.iter_mut().zip(center_row.iter()) {
+                *acc = c as f32 * w0;
+            }
+            if y >= r && y + r < ch {
+                for (k, &wk) in kernel.iter().enumerate().skip(1) {
+                    let up_row = &tmp[(ty - k) * tmp_stride..(ty - k + 1) * tmp_stride];
+                    let dn_row = &tmp[(ty + k) * tmp_stride..(ty + k + 1) * tmp_stride];
+                    for i in 0..tmp_stride {
+                        acc_row[i] += (up_row[i] as f32 + dn_row[i] as f32) * wk;
+                    }
+                }
+            } else {
+                let yi = y as isize;
+                for (k, &wk) in kernel.iter().enumerate().skip(1) {
+                    let ki = k as isize;
+                    let uy = (yi - ki).clamp(0, max_y) as usize - hy0;
+                    let dy = (yi + ki).clamp(0, max_y) as usize - hy0;
+                    let up_row = &tmp[uy * tmp_stride..(uy + 1) * tmp_stride];
+                    let dn_row = &tmp[dy * tmp_stride..(dy + 1) * tmp_stride];
+                    for i in 0..tmp_stride {
+                        acc_row[i] += (up_row[i] as f32 + dn_row[i] as f32) * wk;
+                    }
+                }
+            }
+            let dst_row = &mut out[ly * tmp_stride..(ly + 1) * tmp_stride];
+            for (d, &a) in dst_row.iter_mut().zip(acc_row.iter()) {
+                *d = a.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        out
+    } else {
+        let boxes = boxes_for_gauss(sigma, 3);
+        let halo: usize = boxes.iter().map(|&bw| (bw / 2).max(1)).sum();
+        let wx0 = sx0.saturating_sub(halo);
+        let wx1 = (sx0 + sw + halo).min(cw);
+        let wy0 = sy0.saturating_sub(halo);
+        let wy1 = (sy0 + sh + halo).min(ch);
+        let ww = wx1 - wx0;
+        let wh = wy1 - wy0;
+
+        let mut buf = vec![0u8; ww * wh * 4];
+        for wy in 0..wh {
+            let s = (crop_y0 + wy0 + wy) * source.stride as usize + (crop_x0 + wx0) * 4;
+            let d = wy * ww * 4;
+            buf[d..d + ww * 4].copy_from_slice(&source.pixels[s..s + ww * 4]);
+        }
+        let mut tmp = vec![0u8; ww * wh * 4];
+        for box_w in boxes {
+            let r = (box_w / 2).max(1);
+            box_blur_horizontal(&buf, &mut tmp, ww, wh, r);
+            box_blur_vertical(&tmp, &mut buf, ww, wh, r);
+        }
+
+        let mut out = vec![0u8; sw * sh * 4];
+        let x_in_win = (sx0 - wx0) * 4;
+        let y_in_win = sy0 - wy0;
+        let dst_stride = sw * 4;
+        let win_stride = ww * 4;
+        for ly in 0..sh {
+            let s = (y_in_win + ly) * win_stride + x_in_win;
+            let d = ly * dst_stride;
+            out[d..d + dst_stride].copy_from_slice(&buf[s..s + dst_stride]);
+        }
+        out
+    }
+}
 
 /// Generate a crisp block-averaged pixelation mosaic of a BGRA frame (rounded half-up).
 pub fn generate_mosaic(frame: &BgraFrame, block_size: u32) -> BgraFrame {
@@ -177,45 +418,37 @@ fn gaussian_vertical(src: &[u8], dst: &mut [u8], w: usize, h: usize, kernel: &[f
     let w0 = kernel[0];
     let stride = w * 4;
     let max_y = (h - 1) as isize;
+    let mut acc_row = vec![0.0_f32; stride];
+
     for y in 0..h {
-        let dst_row = y * stride;
-        let interior = y >= r && y + r < h;
-        let yi = y as isize;
-        for x in 0..w {
-            let col = x * 4;
-            let c_idx = dst_row + col;
-            let mut acc = [
-                src[c_idx] as f32 * w0,
-                src[c_idx + 1] as f32 * w0,
-                src[c_idx + 2] as f32 * w0,
-                src[c_idx + 3] as f32 * w0,
-            ];
-            if interior {
-                for (k, &wk) in kernel.iter().enumerate().skip(1) {
-                    let u_idx = (y - k) * stride + col;
-                    let d_idx = (y + k) * stride + col;
-                    acc[0] += (src[u_idx] as f32 + src[d_idx] as f32) * wk;
-                    acc[1] += (src[u_idx + 1] as f32 + src[d_idx + 1] as f32) * wk;
-                    acc[2] += (src[u_idx + 2] as f32 + src[d_idx + 2] as f32) * wk;
-                    acc[3] += (src[u_idx + 3] as f32 + src[d_idx + 3] as f32) * wk;
-                }
-            } else {
-                for (k, &wk) in kernel.iter().enumerate().skip(1) {
-                    let ki = k as isize;
-                    let uy = (yi - ki).clamp(0, max_y) as usize;
-                    let dy = (yi + ki).clamp(0, max_y) as usize;
-                    let u_idx = uy * stride + col;
-                    let d_idx = dy * stride + col;
-                    acc[0] += (src[u_idx] as f32 + src[d_idx] as f32) * wk;
-                    acc[1] += (src[u_idx + 1] as f32 + src[d_idx + 1] as f32) * wk;
-                    acc[2] += (src[u_idx + 2] as f32 + src[d_idx + 2] as f32) * wk;
-                    acc[3] += (src[u_idx + 3] as f32 + src[d_idx + 3] as f32) * wk;
+        let center_row = &src[y * stride..(y + 1) * stride];
+        for (acc, &c) in acc_row.iter_mut().zip(center_row.iter()) {
+            *acc = c as f32 * w0;
+        }
+        if y >= r && y + r < h {
+            for (k, &wk) in kernel.iter().enumerate().skip(1) {
+                let up_row = &src[(y - k) * stride..(y - k + 1) * stride];
+                let dn_row = &src[(y + k) * stride..(y + k + 1) * stride];
+                for i in 0..stride {
+                    acc_row[i] += (up_row[i] as f32 + dn_row[i] as f32) * wk;
                 }
             }
-            dst[c_idx] = acc[0].round().clamp(0.0, 255.0) as u8;
-            dst[c_idx + 1] = acc[1].round().clamp(0.0, 255.0) as u8;
-            dst[c_idx + 2] = acc[2].round().clamp(0.0, 255.0) as u8;
-            dst[c_idx + 3] = acc[3].round().clamp(0.0, 255.0) as u8;
+        } else {
+            let yi = y as isize;
+            for (k, &wk) in kernel.iter().enumerate().skip(1) {
+                let ki = k as isize;
+                let uy = (yi - ki).clamp(0, max_y) as usize;
+                let dy = (yi + ki).clamp(0, max_y) as usize;
+                let up_row = &src[uy * stride..(uy + 1) * stride];
+                let dn_row = &src[dy * stride..(dy + 1) * stride];
+                for i in 0..stride {
+                    acc_row[i] += (up_row[i] as f32 + dn_row[i] as f32) * wk;
+                }
+            }
+        }
+        let dst_row = &mut dst[y * stride..(y + 1) * stride];
+        for (d, &a) in dst_row.iter_mut().zip(acc_row.iter()) {
+            *d = a.round().clamp(0.0, 255.0) as u8;
         }
     }
 }
@@ -344,5 +577,73 @@ mod tests {
             mid > 110 && mid < 170,
             "expected smooth midpoint around ~128, got {mid}"
         );
+    }
+
+    #[test]
+    fn tiled_subregion_filters_match_full_frame_bit_for_bit() {
+        use crate::compositor::OffscreenCompositor;
+
+        // Asymmetric prime-ish dimensions + non-zero crop offset so block & halo edges hit every seam.
+        let src_w = 340u32;
+        let src_h = 260u32;
+        let mut rgba = vec![0u8; (src_w * src_h * 4) as usize];
+        for y in 0..src_h {
+            for x in 0..src_w {
+                let idx = ((y * src_w + x) * 4) as usize;
+                rgba[idx] = ((x * 37 + y * 13) ^ (x * y)) as u8;
+                rgba[idx + 1] = ((x * 11 + y * 53 + 71) ^ (y << 2)) as u8;
+                rgba[idx + 2] = ((x * 89 + y * 29 + 19) ^ (x << 1)) as u8;
+                rgba[idx + 3] = 255;
+            }
+        }
+        let source = BgraFrame::from_rgba(src_w, src_h, &rgba);
+        let crop = PhysicalRect::new(17, 23, 277, 193);
+        let cropped = OffscreenCompositor::crop_frame(&source, crop).unwrap();
+
+        const TILE: u32 = 128;
+
+        for bs in [3u32, 5, 10, 16, 24] {
+            let expected = generate_mosaic(&cropped, bs);
+            for ty in (0..crop.height).step_by(TILE as usize) {
+                let th = TILE.min(crop.height - ty);
+                for tx in (0..crop.width).step_by(TILE as usize) {
+                    let tw = TILE.min(crop.width - tx);
+                    let sub = PhysicalRect::new(tx as i32, ty as i32, tw, th);
+                    let got = generate_mosaic_subregion(&source, crop, sub, bs);
+                    for ly in 0..th {
+                        let exp_off = (((ty + ly) * expected.width + tx) * 4) as usize;
+                        let got_off = ((ly * tw) * 4) as usize;
+                        let row_bytes = (tw * 4) as usize;
+                        assert_eq!(
+                            &got[got_off..got_off + row_bytes],
+                            &expected.pixels[exp_off..exp_off + row_bytes],
+                            "mosaic tile mismatch at bs={bs}, tile=({tx},{ty}), row={ly}"
+                        );
+                    }
+                }
+            }
+        }
+
+        for sigma in [1.5_f32, 4.0, 6.5, 7.0, 8.5, 12.0, 24.0] {
+            let expected = generate_gaussian_blur_sigma(&cropped, sigma);
+            for ty in (0..crop.height).step_by(TILE as usize) {
+                let th = TILE.min(crop.height - ty);
+                for tx in (0..crop.width).step_by(TILE as usize) {
+                    let tw = TILE.min(crop.width - tx);
+                    let sub = PhysicalRect::new(tx as i32, ty as i32, tw, th);
+                    let got = generate_gaussian_blur_subregion(&source, crop, sub, sigma);
+                    for ly in 0..th {
+                        let exp_off = (((ty + ly) * expected.width + tx) * 4) as usize;
+                        let got_off = ((ly * tw) * 4) as usize;
+                        let row_bytes = (tw * 4) as usize;
+                        assert_eq!(
+                            &got[got_off..got_off + row_bytes],
+                            &expected.pixels[exp_off..exp_off + row_bytes],
+                            "gaussian blur tile mismatch at sigma={sigma}, tile=({tx},{ty}), row={ly}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

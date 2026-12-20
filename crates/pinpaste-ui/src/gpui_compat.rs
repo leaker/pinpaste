@@ -13,7 +13,9 @@ use pinpaste_core::snip::BgraFrame;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub fn run_application(on_ready: impl FnOnce(&mut App) + 'static) {
-    gpui_platform::application().run(on_ready);
+    gpui_platform::application()
+        .with_assets(crate::icons::PinPasteAssets)
+        .run(on_ready);
 }
 
 /// Build display-local GPUI `WindowOptions` targeting a specific physical monitor.
@@ -43,7 +45,10 @@ pub fn snip_overlay_window_options(monitor: &MonitorInfo, focus: bool) -> Window
         inactive_frame_interval: None,
         low_power_frame_interval: None,
         thermal_frame_interval: None,
-        window_background: WindowBackgroundAppearance::Transparent,
+        // SnipOverlayView covers 100% of the monitor with an opaque frozen screenshot; marking
+        // the Metal surface Opaque enables Direct-to-Display hardware scanout on 4K/Retina displays
+        // instead of forcing WindowServer alpha-compositing over underlying desktop windows.
+        window_background: WindowBackgroundAppearance::Opaque,
         app_id: Some("dev.pinpaste.snip".into()),
         ..Default::default()
     }
@@ -218,23 +223,36 @@ pub fn close_windows_deferred(handles: Vec<AnyWindowHandle>, cx: &mut App) {
     .detach();
 }
 
+/// Convert a tightly packed `width * height * 4` BGRA byte slice directly into a GPUI `RenderImage`.
+pub fn bgra_slice_to_render_image(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Option<Arc<RenderImage>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if width == 0 || height == 0 || bgra.len() != expected {
+        return None;
+    }
+    let img = RgbaImage::from_raw(width, height, bgra.to_vec())?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(img)])))
+}
+
 /// Convert a BGRA pixel buffer directly into a GPUI `RenderImage` (which expects BGRA bytes).
 pub fn bgra_frame_to_render_image(frame: &BgraFrame) -> Option<Arc<RenderImage>> {
     if frame.width == 0 || frame.height == 0 {
         return None;
     }
     let row_len = (frame.width * 4) as usize;
-    let packed = if frame.stride as usize == row_len {
-        frame.pixels.to_vec()
-    } else {
-        let mut out = Vec::with_capacity(row_len * frame.height as usize);
-        for y in 0..frame.height as usize {
-            let start = y * frame.stride as usize;
-            out.extend_from_slice(&frame.pixels[start..start + row_len]);
-        }
-        out
-    };
-
-    let img = RgbaImage::from_raw(frame.width, frame.height, packed)?;
+    if frame.stride as usize == row_len {
+        return bgra_slice_to_render_image(frame.width, frame.height, &frame.pixels);
+    }
+    let mut out = Vec::with_capacity(row_len * frame.height as usize);
+    for y in 0..frame.height as usize {
+        let start = y * frame.stride as usize;
+        out.extend_from_slice(&frame.pixels[start..start + row_len]);
+    }
+    let img = RgbaImage::from_raw(frame.width, frame.height, out)?;
     Some(Arc::new(RenderImage::new(vec![Frame::new(img)])))
 }
