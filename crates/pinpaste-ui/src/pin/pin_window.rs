@@ -1654,6 +1654,10 @@ impl PinWindowView {
             b: 1.0,
             a: 1.0,
         };
+        #[cfg(target_os = "macos")]
+        let (k_undo, k_redo) = ("⌘Z", "⇧⌘Z");
+        #[cfg(not(target_os = "macos"))]
+        let (k_undo, k_redo) = ("Ctrl+Z", "Ctrl+Shift+Z");
         bar = bar
             .child(div().w(px(1.0)).h(px(14.0)).mx_1().bg(palette.divider))
             .child(
@@ -1668,7 +1672,7 @@ impl PinWindowView {
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.surface_hover))
                     .tooltip_show_delay(delay)
-                    .tooltip(build_tooltip(tb.undo, Some("⌘Z"), palette))
+                    .tooltip(build_tooltip(tb.undo, Some(k_undo), palette))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -1707,7 +1711,7 @@ impl PinWindowView {
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.surface_hover))
                     .tooltip_show_delay(delay)
-                    .tooltip(build_tooltip(tb.redo, Some("⇧⌘Z"), palette))
+                    .tooltip(build_tooltip(tb.redo, Some(k_redo), palette))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {

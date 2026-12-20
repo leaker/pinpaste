@@ -1179,6 +1179,34 @@ fn render_items_internal(
         ));
     }
 
+    // Live vertex anchor dots while constructing a multi-vertex Polyline so users clearly see
+    // each locked vertex and the rubber-band continuation mode.
+    if let Some(draft_item) = draft
+        && let AnnotationGeometry::Polyline { points } = &draft_item.geometry
+        && points.len() >= 2
+    {
+        let stroke_hex = ((draft_item.style.color.r as u32) << 16)
+            | ((draft_item.style.color.g as u32) << 8)
+            | (draft_item.style.color.b as u32);
+        for (idx, &pt) in points[..points.len() - 1].iter().enumerate() {
+            let sz = if idx == 0 { 9.0 } else { 8.0 };
+            let half = sz * 0.5;
+            elements.push(
+                div()
+                    .absolute()
+                    .left(px(offset_x + pt.x - half))
+                    .top(px(offset_y + pt.y - half))
+                    .w(px(sz))
+                    .h(px(sz))
+                    .rounded_full()
+                    .bg(rgb(0xFFFFFF))
+                    .border_2()
+                    .border_color(rgb(stroke_hex))
+                    .into_any_element(),
+            );
+        }
+    }
+
     elements
 }
 

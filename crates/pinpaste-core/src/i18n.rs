@@ -174,11 +174,35 @@ pub struct ToolbarStrings {
     pub scrubber_hint: String,
     pub opacity: String,
     pub text_placeholder: String,
+    pub delete_selected: String,
+    pub copy_hint_keys: String,
+    pub pin_hint_keys: String,
+    pub cancel_hint_keys: String,
+    pub hex_input_hint: String,
+    pub idle_selection_hint: String,
+    pub select_idle_hint: String,
+    pub rect_hint: String,
+    pub ellipse_hint: String,
+    pub shape_selected_hint: String,
+    pub arrow_hint: String,
+    pub arrow_selected_hint: String,
+    pub polyline_idle_hint: String,
+    pub polyline_building_hint: String,
+    pub polyline_selected_hint: String,
+    pub polyline_finish: String,
+    pub spotlight_hint: String,
+    pub mosaic_rect_hint: String,
+    pub text_idle_hint: String,
+    pub text_selected_hint: String,
+    pub eraser_hint: String,
+    pub step_next_hint: String,
+    pub toggle_off_suffix: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct MagnifierStrings {
     pub hint: String,
+    pub select_hint: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -22,9 +22,9 @@ use pinpaste_platform::PlatformBundle;
 use pinpaste_render::codec::encode_frame;
 use pinpaste_render::compositor::OffscreenCompositor;
 use pinpaste_ui::actions::{
-    CancelSnip, SelectToolArrow, SelectToolBrush, SelectToolEllipse, SelectToolLine,
-    SelectToolMosaic, SelectToolRect, SelectToolSpotlight, SelectToolStepNumber, SelectToolText,
-    TogglePinAnnotate, register_default_keybindings,
+    CancelSnip, SelectToolArrow, SelectToolBrush, SelectToolEllipse, SelectToolEraser,
+    SelectToolLine, SelectToolMosaic, SelectToolRect, SelectToolSpotlight, SelectToolStepNumber,
+    SelectToolText, TogglePinAnnotate, register_default_keybindings,
 };
 use pinpaste_ui::gpui_compat;
 use pinpaste_ui::settings::settings_window::SettingsTab;
@@ -310,7 +310,7 @@ async fn capture_all(
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(490.0, 390.0, 230.0, 270.0),
+        LogicalRect::new(490.0, 390.0, 265.0, 285.0),
         &out_dir.join("09_snip_magnifier_hsl.png"),
     )?;
 
@@ -2193,6 +2193,125 @@ async fn capture_all(
         platform,
         LogicalRect::new(520.0, 225.0, 760.0, 420.0),
         &out_dir.join("19j_default_arrow_and_ellipse.png"),
+    )?;
+
+    // 19k: Idle selection (`active_tool = None`) showing compact 1-line `#snip-toolbar-guide` capsule
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            s.set_active_tool(None);
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 470.0, 760.0, 140.0),
+        &out_dir.join("19k_guide_idle_selection.png"),
+    )?;
+
+    // 19l: Polyline idle (before placing vertices) — verify Row 2 `polyline_idle_hint` stays <= Row 1 width
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolLine), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Polyline);
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 470.0, 760.0, 175.0),
+        &out_dir.join("19l_guide_polyline_idle.png"),
+    )?;
+
+    // 19m & 19n: Polyline actively building multi-vertex path (3 placed anchor vertices + rubber-band
+    // segment to 4th hover point + green `[✓ Finish]` button + hint in ZhCn and EnUs)
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            // Click 1
+            s.begin_drag(LogicalPoint::new(690.0, 410.0));
+            s.finish_drag();
+            // Click 2
+            s.update_hover(LogicalPoint::new(820.0, 300.0));
+            s.begin_drag(LogicalPoint::new(820.0, 300.0));
+            s.finish_drag();
+            // Click 3
+            s.update_hover(LogicalPoint::new(960.0, 405.0));
+            s.begin_drag(LogicalPoint::new(960.0, 405.0));
+            s.finish_drag();
+            // Hover 4th live preview endpoint
+            s.update_hover(LogicalPoint::new(1110.0, 315.0));
+            assert!(s.polyline_building, "Polyline must remain in building mode");
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19m_guide_polyline_building_zh.png"),
+    )?;
+
+    // Check English locale width budget on active Polyline building too!
+    cx.update(|cx| {
+        config_store.update(cx, |s, cx| {
+            s.config.general.locale = Locale::en_us();
+            s.strings = Strings::for_locale(&Locale::en_us());
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 470.0, 760.0, 175.0),
+        &out_dir.join("19n_guide_polyline_building_en.png"),
+    )?;
+    // Restore ZhCn and finish the active polyline cleanly via `finish_active_polyline`
+    cx.update(|cx| {
+        config_store.update(cx, |s, cx| {
+            s.config.general.locale = Locale::zh_cn();
+            s.strings = Strings::for_locale(&Locale::zh_cn());
+            cx.notify();
+        });
+    });
+    let _ = cx.update_window(ov0.into(), |view, _, cx| {
+        let v = view.downcast::<SnipOverlayView>().unwrap();
+        v.update(cx, |ov, cx| ov.finish_active_polyline(cx));
+    });
+
+    // 19o: Text idle (before clicking canvas) + 19p: Eraser guide capsule
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolText), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.selected_id = None;
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 470.0, 760.0, 175.0),
+        &out_dir.join("19o_guide_text_idle.png"),
+    )?;
+
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolEraser), cx);
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 470.0, 760.0, 140.0),
+        &out_dir.join("19p_guide_eraser.png"),
     )?;
 
     let _ = cx.update_window(ov0.into(), |_, w, cx| {

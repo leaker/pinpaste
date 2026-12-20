@@ -15,12 +15,14 @@ fn rgba8_to_hsla(c: Rgba8) -> Hsla {
 }
 
 /// Render the Snipaste-style pixel magnifier and live RGB/HEX/HSL color picker near the cursor.
+#[allow(clippy::too_many_arguments)]
 pub fn render_magnifier(
     monitor: &MonitorInfo,
     source_frame: &BgraFrame,
     cursor_global: LogicalPoint,
     color_format: ColorFormat,
     hint: &str,
+    select_hint: &str,
     palette: ThemePalette,
 ) -> Option<AnyElement> {
     if !monitor.logical_bounds.contains(cursor_global) {
@@ -36,8 +38,8 @@ pub fn render_magnifier(
     const RADIUS: i32 = 5; // 11x11 grid
     const CELL_PX: f32 = 13.0;
     const GRID_PX: f32 = 11.0 * CELL_PX; // 143px
-    const PANEL_W: f32 = 166.0;
-    const PANEL_H: f32 = 214.0;
+    const PANEL_W: f32 = 220.0;
+    const PANEL_H: f32 = 228.0;
 
     let sample = sample_magnifier(source_frame, phys_x, phys_y, RADIUS);
     let center = sample.center_color;
@@ -138,6 +140,7 @@ pub fn render_magnifier(
             div()
                 .w(px(GRID_PX))
                 .h(px(GRID_PX))
+                .mx_auto()
                 .overflow_hidden()
                 .rounded_sm()
                 .border_1()
@@ -173,7 +176,15 @@ pub fn render_magnifier(
             div()
                 .text_size(px(10.0))
                 .text_color(palette.text_muted)
+                .whitespace_nowrap()
                 .child(hint.to_string()),
+        )
+        .child(
+            div()
+                .text_size(px(9.5))
+                .text_color(palette.text_muted)
+                .whitespace_nowrap()
+                .child(select_hint.to_string()),
         );
 
     Some(panel.into_any_element())

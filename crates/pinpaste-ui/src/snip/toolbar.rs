@@ -234,7 +234,16 @@ pub fn render_snip_toolbar(
         .strings
         .toolbar
         .clone();
-    let (active_tool, current_style, step_counter, can_undo, can_redo, selected_item) = {
+    let (
+        active_tool,
+        current_style,
+        step_counter,
+        can_undo,
+        can_redo,
+        selected_item,
+        is_polyline_building,
+        is_editing_text,
+    ) = {
         let session = session_entity.read(cx);
         let sel = session.annotations.selected_id.and_then(|id| {
             session
@@ -258,6 +267,8 @@ pub fn render_snip_toolbar(
             session.annotations.can_undo(),
             session.annotations.can_redo(),
             sel,
+            session.polyline_building,
+            session.is_editing_text(),
         )
     };
     let has_selected_item = selected_item.is_some();
@@ -277,16 +288,14 @@ pub fn render_snip_toolbar(
             AnnotationTool::Rect
                 | AnnotationTool::Ellipse
                 | AnnotationTool::Arrow
+                | AnnotationTool::Polyline
                 | AnnotationTool::Text
         )
     ) || (has_selected_item
-        && matches!(
-            inspector_tool,
-            Some(AnnotationTool::Polyline | AnnotationTool::StepNumber)
-        ));
+        && matches!(inspector_tool, Some(AnnotationTool::StepNumber)));
     let est_w = PRIMARY_W;
     let total_h = match (inspector_tool.is_some(), is_two_row_inspector) {
-        (false, _) => TOOLBAR_H,
+        (false, _) => TOOLBAR_H + 30.0,
         (true, false) => TOOLBAR_H + 40.0,
         (true, true) => TOOLBAR_H + 74.0,
     };
@@ -294,17 +303,13 @@ pub fn render_snip_toolbar(
     let placement = compute_toolbar_placement(mon, full_selection, est_w, total_h);
 
     #[cfg(target_os = "macos")]
-    let (k_undo, k_redo, k_save, k_save_as, k_pin, k_copy) =
-        ("⌘Z", "⇧⌘Z", "⌘S", "⇧⌘S", "⌘T", "Enter");
+    let (k_undo, k_redo, k_save, k_save_as, k_pin_base) = ("⌘Z", "⇧⌘Z", "⌘S", "⇧⌘S", "⌘T");
     #[cfg(not(target_os = "macos"))]
-    let (k_undo, k_redo, k_save, k_save_as, k_pin, k_copy) = (
-        "Ctrl+Z",
-        "Ctrl+Shift+Z",
-        "Ctrl+S",
-        "Ctrl+Shift+S",
-        "Ctrl+T",
-        "Enter",
-    );
+    let (k_undo, k_redo, k_save, k_save_as, k_pin_base) =
+        ("Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+S", "Ctrl+Shift+S", "Ctrl+T");
+    let k_pin = format!("{k_pin_base} / {}", tb.pin_hint_keys);
+    let k_copy = tb.copy_hint_keys.clone();
+    let k_cancel = tb.cancel_hint_keys.clone();
 
     let tools: [(AnnotationTool, Icon, String, &'static str); 12] = [
         (AnnotationTool::Select, Icon::Select, tb.select.clone(), "V"),
@@ -581,7 +586,7 @@ pub fn render_snip_toolbar(
                 .bg(palette.surface)
                 .hover(move |s| s.bg(palette.surface_hover))
                 .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.pin.clone(), Some(k_pin), palette))
+                .tooltip(build_tooltip(tb.pin.clone(), Some(&k_pin), palette))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -603,7 +608,7 @@ pub fn render_snip_toolbar(
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.danger))
                 .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.cancel.clone(), Some("Esc"), palette))
+                .tooltip(build_tooltip(tb.cancel.clone(), Some(&k_cancel), palette))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                     let coord = cx.global::<AppStore>().snip.clone();
@@ -624,7 +629,7 @@ pub fn render_snip_toolbar(
                 .bg(palette.success)
                 .hover(|s| s.bg(rgb(0x15803D)))
                 .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.copy.clone(), Some(k_copy), palette))
+                .tooltip(build_tooltip(tb.copy.clone(), Some(&k_copy), palette))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -1184,6 +1189,7 @@ pub fn render_snip_toolbar(
                 picker_popover = Some(color_picker.render_popover(
                     tb.color_picker.clone(),
                     tb.recent_colors.clone(),
+                    tb.hex_input_hint.clone(),
                     &saved_colors,
                     active_color,
                     palette,
@@ -1464,13 +1470,20 @@ pub fn render_snip_toolbar(
                     )
                         as Box<dyn Fn(&mut SnipOverlayView, &mut Context<SnipOverlayView>)>
                 };
+                let align_tip = |base: &str, is_on: bool| -> String {
+                    if is_on {
+                        format!("{base}{}", tb.toggle_off_suffix)
+                    } else {
+                        base.to_string()
+                    }
+                };
                 style_row = style_row.child(
                     seg_box()
                         .child(make_icon_seg_btn(
                             ("snip-sa", 0),
                             Icon::AlignInside,
                             border_active && sa == StrokeAlign::Inside,
-                            tb.align_inside.clone(),
+                            align_tip(&tb.align_inside, border_active && sa == StrokeAlign::Inside),
                             cx,
                             toggle_border(StrokeAlign::Inside),
                         ))
@@ -1478,7 +1491,7 @@ pub fn render_snip_toolbar(
                             ("snip-sa", 1),
                             Icon::AlignCenter,
                             border_active && sa == StrokeAlign::Center,
-                            tb.align_center.clone(),
+                            align_tip(&tb.align_center, border_active && sa == StrokeAlign::Center),
                             cx,
                             toggle_border(StrokeAlign::Center),
                         ))
@@ -1486,7 +1499,10 @@ pub fn render_snip_toolbar(
                             ("snip-sa", 2),
                             Icon::AlignOutside,
                             border_active && sa == StrokeAlign::Outside,
-                            tb.align_outside.clone(),
+                            align_tip(
+                                &tb.align_outside,
+                                border_active && sa == StrokeAlign::Outside,
+                            ),
                             cx,
                             toggle_border(StrokeAlign::Outside),
                         )),
@@ -1865,7 +1881,7 @@ pub fn render_snip_toolbar(
                     badge_num as f32,
                     SPEC_STEP_NEXT,
                     42.0,
-                    tb.step_next.clone(),
+                    tb.step_next_hint.clone(),
                     cx,
                 ));
             }
@@ -2088,25 +2104,11 @@ pub fn render_snip_toolbar(
             ));
         }
 
-        // Subtle inline shortcut hint ONLY while actively typing inside the live Text draft
-        // (when idle/selected, Enter commits the screenshot and Esc cancels the snip, so hiding it
-        // keeps the toolbar both accurate and compact).
-        if tool == AnnotationTool::Text && session_entity.read(cx).is_editing_text() {
-            style_row = style_row.child(
-                div()
-                    .ml_1()
-                    .px_1()
-                    .text_size(px(10.5))
-                    .text_color(palette.text_muted)
-                    .whitespace_nowrap()
-                    .child(tb.text_placeholder.clone()),
-            );
-        }
-
         // 7. Selected-Item Transform Controls (Rotation Angle Scrubber + Delete) whenever an item is selected
         if let Some(ref sel_item) = selected_item {
             style_row = style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
             if sel_item.supports_rotation() {
+                let rot_tip = format!("{} · {}", tb.rotation_angle, tb.shape_selected_hint);
                 style_row = style_row.child(make_scrubber(
                     "snip-scrub-rotate",
                     SnipScrubberId::RotationDeg,
@@ -2115,7 +2117,7 @@ pub fn render_snip_toolbar(
                     sel_item.rotation_degrees().round(),
                     SPEC_ROTATION_DEG,
                     58.0,
-                    tb.rotation_angle.clone(),
+                    rot_tip,
                     cx,
                 ));
             }
@@ -2132,7 +2134,11 @@ pub fn render_snip_toolbar(
                     .bg(palette.danger)
                     .hover(move |s| s.bg(palette.danger_hover))
                     .tooltip_show_delay(TOOLTIP_DELAY)
-                    .tooltip(build_tooltip(tb.eraser.clone(), Some("Del"), palette))
+                    .tooltip(build_tooltip(
+                        tb.delete_selected.clone(),
+                        Some("Del"),
+                        palette,
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -2141,6 +2147,88 @@ pub fn render_snip_toolbar(
                         }),
                     )
                     .child(Icon::Trash.render(14.0, palette.danger_text)),
+            );
+        }
+
+        // 8. Explicit clickable `[✓ Finish]` action pill while actively constructing a multi-vertex Polyline,
+        // plus context-aware first-time-user inline guidance sized strictly within Row 1's width budget!
+        if tool == AnnotationTool::Polyline && is_polyline_building {
+            style_row = style_row
+                .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                .child(
+                    div()
+                        .id("snip-polyline-finish")
+                        .h(px(22.0))
+                        .px_2()
+                        .rounded_md()
+                        .bg(palette.success)
+                        .hover(|s| s.bg(rgb(0x15803D)))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(11.0))
+                        .text_color(rgb(0xFFFFFF))
+                        .whitespace_nowrap()
+                        .tooltip_show_delay(TOOLTIP_DELAY)
+                        .tooltip(build_tooltip(
+                            tb.polyline_finish.clone(),
+                            Some(tb.copy_hint_keys.as_str()),
+                            palette,
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.finish_active_polyline(cx);
+                            }),
+                        )
+                        .child(Icon::Check.render(12.0, white))
+                        .child(tb.polyline_finish.clone()),
+                );
+        }
+
+        let inline_hint: Option<String> = match tool {
+            AnnotationTool::Polyline => Some(if is_polyline_building {
+                tb.polyline_building_hint.clone()
+            } else if has_selected_item {
+                tb.polyline_selected_hint.clone()
+            } else {
+                tb.polyline_idle_hint.clone()
+            }),
+            AnnotationTool::Arrow => Some(if has_selected_item {
+                tb.arrow_selected_hint.clone()
+            } else {
+                tb.arrow_hint.clone()
+            }),
+            AnnotationTool::Rect if !has_selected_item => Some(tb.rect_hint.clone()),
+            AnnotationTool::Ellipse if !has_selected_item => Some(tb.ellipse_hint.clone()),
+            AnnotationTool::Spotlight if !has_selected_item => Some(tb.spotlight_hint.clone()),
+            AnnotationTool::Mosaic
+                if !has_selected_item && current_style.mosaic_shape == MosaicShape::Rect =>
+            {
+                Some(tb.mosaic_rect_hint.clone())
+            }
+            AnnotationTool::Text => {
+                if is_editing_text {
+                    Some(tb.text_placeholder.clone())
+                } else if !has_selected_item {
+                    Some(tb.text_idle_hint.clone())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(hint_txt) = inline_hint {
+            style_row = style_row.child(
+                div()
+                    .ml_1()
+                    .px_1()
+                    .text_size(px(10.5))
+                    .text_color(palette.text_muted)
+                    .whitespace_nowrap()
+                    .child(hint_txt),
             );
         }
 
@@ -2169,6 +2257,39 @@ pub fn render_snip_toolbar(
                 };
                 wrapper = wrapper.child(up_row.child(popover));
             }
+        }
+    } else {
+        // Contextual 1-line guidance capsule when no inspector bar is open
+        // (`None` = fresh selection, `Select` with no item picked yet, or `Eraser`).
+        let guide_text = match active_tool {
+            None => tb.idle_selection_hint.clone(),
+            Some(AnnotationTool::Select) => tb.select_idle_hint.clone(),
+            Some(AnnotationTool::Eraser) => tb.eraser_hint.clone(),
+            _ => String::new(),
+        };
+        if !guide_text.is_empty() {
+            wrapper = wrapper.child(
+                div()
+                    .id("snip-toolbar-guide")
+                    .cursor(CursorStyle::Arrow)
+                    .px_2p5()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(palette.toolbar_border)
+                    .bg(palette.toolbar_bg)
+                    .shadow_sm()
+                    .text_size(px(10.5))
+                    .text_color(palette.text_muted)
+                    .whitespace_nowrap()
+                    .on_hover(cx.listener(|this, hovered, _, cx| {
+                        this.set_toolbar_row_hover(2, *hovered, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                    .child(guide_text),
+            );
         }
     }
 

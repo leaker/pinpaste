@@ -926,6 +926,30 @@ impl SnipSession {
         }
     }
 
+    /// Remove the last placed vertex while actively constructing a multi-vertex `Polyline`
+    /// (`Backspace` / `Delete`), or cancel the draft when only the initial anchor remains.
+    pub fn undo_last_polyline_vertex(&mut self) -> bool {
+        if !self.polyline_building {
+            return false;
+        }
+        let Some(ref mut draft) = self.annotations.draft else {
+            self.polyline_building = false;
+            return false;
+        };
+        if let AnnotationGeometry::Polyline { ref mut points } = draft.geometry {
+            if points.len() >= 3 {
+                let live_cursor = points.pop().unwrap();
+                points.pop();
+                points.push(live_cursor);
+                return true;
+            }
+            self.polyline_building = false;
+            self.annotations.draft = None;
+            return true;
+        }
+        false
+    }
+
     /// Delete the currently selected annotation, undoable via `Cmd/Ctrl+Z`.
     pub fn delete_selected_annotation(&mut self) -> bool {
         if let Some(id) = self.annotations.selected_id {
@@ -2115,6 +2139,11 @@ mod tests {
         session.update_hover(LogicalPoint::new(160.0, 110.0));
         session.begin_drag(LogicalPoint::new(160.0, 110.0));
         session.finish_drag();
+        // Mis-click a 4th vertex, then press Backspace (`undo_last_polyline_vertex`) to pop it!
+        session.update_hover(LogicalPoint::new(200.0, 180.0));
+        session.begin_drag(LogicalPoint::new(200.0, 180.0));
+        session.finish_drag();
+        assert!(session.undo_last_polyline_vertex());
         session.commit_polyline_draft();
         assert!(!session.polyline_building);
         assert_eq!(session.annotations.items.len(), 3);

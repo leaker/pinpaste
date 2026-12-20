@@ -171,7 +171,7 @@ impl Render for IconTooltipView {
 /// Build a GPUI tooltip closure suitable for `.tooltip(...)` on any `Stateful<Div>`.
 pub fn build_tooltip(
     label: String,
-    shortcut: Option<&'static str>,
+    shortcut: Option<&str>,
     palette: ThemePalette,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let shortcut = shortcut.map(str::to_string);

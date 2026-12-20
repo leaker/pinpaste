@@ -692,7 +692,17 @@ impl SnipOverlayView {
         self.scrubber.cancel_all();
         self.color_picker.close();
         self.session.update(cx, |s, cx| {
-            if s.delete_selected_annotation() {
+            if s.undo_last_polyline_vertex() || s.delete_selected_annotation() {
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn finish_active_polyline(&mut self, cx: &mut Context<Self>) {
+        self.commit_pending_inputs(cx);
+        self.session.update(cx, |s, cx| {
+            if s.polyline_building {
+                s.commit_polyline_draft();
                 cx.notify();
             }
         });
@@ -1799,7 +1809,7 @@ impl Render for SnipOverlayView {
             show_magnifier,
             mask_opacity,
             border_color_rgb,
-            mag_hint,
+            mag_strings,
             theme_mode,
         ) = {
             let session = self.session.read(cx);
@@ -1824,7 +1834,7 @@ impl Render for SnipOverlayView {
                 cfg.show_magnifier,
                 cfg.mask_opacity,
                 bc_hex,
-                cfg_store.strings.magnifier.hint.clone(),
+                cfg_store.strings.magnifier.clone(),
                 cfg_store.config.general.theme,
             )
         };
@@ -2234,7 +2244,8 @@ impl Render for SnipOverlayView {
                 &self.source_frame,
                 cursor_pos,
                 color_format,
-                &mag_hint,
+                &mag_strings.hint,
+                &mag_strings.select_hint,
                 palette,
             )
         {

@@ -147,6 +147,11 @@ impl Render for PinContextMenuView {
                 )
         };
 
+        #[cfg(target_os = "macos")]
+        let (k_copy, k_save, k_save_as, k_picker) = ("⌘C", "⌘S", "⇧⌘S", "⌥C");
+        #[cfg(not(target_os = "macos"))]
+        let (k_copy, k_save, k_save_as, k_picker) = ("Ctrl+C", "Ctrl+S", "Ctrl+Shift+S", "Alt+C");
+
         let mut menu = div()
             .track_focus(&self.focus_handle)
             .size_full()
@@ -160,7 +165,7 @@ impl Render for PinContextMenuView {
             .gap_0p5()
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
-                menu_item(pm.copy.clone(), "⌘C".into(), false).on_mouse_down(
+                menu_item(pm.copy.clone(), k_copy.into(), false).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| this.run_pin_action(Box::new(CopyPin), cx)),
                 ),
@@ -177,13 +182,13 @@ impl Render for PinContextMenuView {
                     ),
                 )
                 .child(
-                    menu_item(pm.save.clone(), "⌘S".into(), false).on_mouse_down(
+                    menu_item(pm.save.clone(), k_save.into(), false).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| this.run_pin_action(Box::new(SavePin), cx)),
                     ),
                 )
                 .child(
-                    menu_item(pm.save_as.clone(), "⇧⌘S".into(), false).on_mouse_down(
+                    menu_item(pm.save_as.clone(), k_save_as.into(), false).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| this.run_pin_action(Box::new(SavePinAs), cx)),
                     ),
@@ -225,7 +230,7 @@ impl Render for PinContextMenuView {
                     ),
                 )
                 .child(
-                    menu_item(pm.color_picker.clone(), "⌥C".into(), picker_on).on_mouse_down(
+                    menu_item(pm.color_picker.clone(), k_picker.into(), picker_on).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.run_pin_action(Box::new(TogglePinColorPicker), cx)

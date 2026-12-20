@@ -1,17 +1,18 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, InteractiveElement, IntoElement, Modifiers,
-    MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, Styled,
-    StyledImage, Window, canvas, div, img, px, rgb, rgba,
+    MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage,
+    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::snip::BgraFrame;
 
 use crate::gpui_compat;
-use crate::icons::Icon;
+use crate::icons::{Icon, build_tooltip};
 use crate::line_input::{LineInputState, LineKeyAction, render_line_input_spans};
 use crate::snip::SnipOverlayView;
 use crate::theme::ThemePalette;
@@ -348,6 +349,7 @@ impl ColorPickerState {
         &mut self,
         title: String,
         recent_label: String,
+        hex_hint: String,
         saved_colors: &[Rgba8],
         active_color: Rgba8,
         palette: ThemePalette,
@@ -605,6 +607,8 @@ impl ColorPickerState {
                         .cursor_text()
                         .text_size(px(11.0))
                         .text_color(palette.text_primary)
+                        .tooltip_show_delay(Duration::from_millis(220))
+                        .tooltip(build_tooltip(hex_hint, None, palette))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
