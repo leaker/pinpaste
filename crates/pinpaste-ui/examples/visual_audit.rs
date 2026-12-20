@@ -22,8 +22,9 @@ use pinpaste_platform::PlatformBundle;
 use pinpaste_render::codec::encode_frame;
 use pinpaste_render::compositor::OffscreenCompositor;
 use pinpaste_ui::actions::{
-    CancelSnip, SelectToolArrow, SelectToolMosaic, SelectToolRect, SelectToolSpotlight,
-    SelectToolText, TogglePinAnnotate, register_default_keybindings,
+    CancelSnip, SelectToolArrow, SelectToolBrush, SelectToolEllipse, SelectToolLine,
+    SelectToolMosaic, SelectToolRect, SelectToolSpotlight, SelectToolStepNumber, SelectToolText,
+    TogglePinAnnotate, register_default_keybindings,
 };
 use pinpaste_ui::gpui_compat;
 use pinpaste_ui::settings::settings_window::SettingsTab;
@@ -595,13 +596,14 @@ async fn capture_all(
         LogicalRect::new(460.0, 360.0, 220.0, 160.0),
         &out_dir.join("10m_snip_brush_cursor_reticle.png"),
     )?;
-    // Restore Text tool & clean popover before continuing
+    // Restore Text tool & clean canvas before 2d-2 live WYSIWYG effect showcase
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(SelectToolText), cx);
     });
     cx.update(|cx| {
         let sess = snip.read(cx).active_session().expect("session");
         sess.update(cx, |s, cx| {
+            s.annotations.clear();
             s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Text);
             s.begin_drag(LogicalPoint::new(410.0, 520.0));
             if let Some(ref mut td) = s.text_draft {
@@ -617,12 +619,13 @@ async fn capture_all(
         sess.update(cx, |s, cx| {
             // Commit default outlined text, then add live Glow draft + committed 3D & Plain None
             s.commit_text_draft();
+            s.annotations.selected_id = None;
             let mut glow_st = AnnotationStyle::default_for_tool(AnnotationTool::Text);
             glow_st.text_effect = TextEffect::Glow;
             glow_st.outline_width = 0.0;
             glow_st.font_size = 24.0;
             s.current_style = glow_st;
-            s.begin_drag(LogicalPoint::new(410.0, 558.0));
+            s.begin_drag(LogicalPoint::new(410.0, 566.0));
             if let Some(ref mut td) = s.text_draft {
                 td.set_content("实时切换外发光 Glow".into());
             }
@@ -1775,6 +1778,250 @@ async fn capture_all(
         platform,
         LogicalRect::new(520.0, 220.0, 760.0, 490.0),
         &out_dir.join("10t_corner_rotate_and_tight_toolbar.png"),
+    )?;
+
+    // 2i. Complete remaining-tools GPU toolbar & rendering audit (Ellipse, Arrow, Polyline,
+    // Brush/Highlighter, StepNumber White+Red, Mosaic Selected, Plain Text corner-rotate!)
+    // 19a: Ellipse (Filled + Dual Border -> ONLY [Fill][Outline], stroke width cleanly hidden!)
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolEllipse), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            s.select_rect(LogicalRect::new(620.0, 240.0, 560.0, 260.0));
+            s.begin_drag(LogicalPoint::new(780.0, 290.0));
+            s.update_drag(LogicalPoint::new(1020.0, 440.0));
+            s.finish_drag();
+            s.update_active_style(|st| {
+                st.set_fill_mode(ShapeFillMode::Filled);
+                st.stroke_align = StrokeAlign::Center;
+                st.outline_width = 3.0;
+                st.outline_color = Rgba8::rgb(255, 255, 255);
+            });
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19a_tool_ellipse_filled_dual.png"),
+    )?;
+
+    // 19b: Arrow (Single + Dashed + 2px Outline -> crisp 2-row toolbar + phase-locked dashed arrow)
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolArrow), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            s.begin_drag(LogicalPoint::new(720.0, 420.0));
+            s.update_drag(LogicalPoint::new(1060.0, 300.0));
+            s.finish_drag();
+            s.update_active_style(|st| {
+                st.arrow_style = ArrowStyle::Single;
+                st.stroke_dash = StrokeDash::Dashed;
+                st.stroke_width = 4.0;
+                st.outline_width = 2.5;
+                st.outline_color = Rgba8::rgb(255, 255, 255);
+            });
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19b_tool_arrow_dashed_outline.png"),
+    )?;
+
+    // 19c: Polyline (Selected with vertex handles + Dashed + 2px Outline)
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolLine), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            let mut st = AnnotationStyle::default_for_tool(AnnotationTool::Polyline);
+            st.stroke_dash = StrokeDash::Dashed;
+            st.stroke_width = 4.0;
+            st.outline_width = 2.0;
+            st.outline_color = Rgba8::rgb(255, 255, 255);
+            let id = s.annotations.push_item(AnnotationItem::new(
+                st,
+                AnnotationGeometry::Polyline {
+                    points: vec![
+                        Vec2::new(80.0, 190.0),
+                        Vec2::new(220.0, 70.0),
+                        Vec2::new(360.0, 175.0),
+                        Vec2::new(480.0, 80.0),
+                    ],
+                },
+            ));
+            s.annotations.selected_id = Some(id);
+            s.current_style = st;
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19c_tool_polyline_selected.png"),
+    )?;
+
+    // 19d: Brush & Highlighter (Select a Brush stroke with 2px outline -> inspect selected Brush bar)
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolBrush), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            let mut st = AnnotationStyle::default_for_tool(AnnotationTool::Brush);
+            st.color = Rgba8::rgb(236, 72, 153);
+            st.stroke_width = 7.0;
+            st.outline_width = 2.0;
+            st.outline_color = Rgba8::rgb(255, 255, 255);
+            let pts: Vec<pinpaste_core::annotation::StrokePoint> = (0..24)
+                .map(|i| {
+                    let t = i as f32 / 23.0;
+                    pinpaste_core::annotation::StrokePoint {
+                        pos: Vec2::new(
+                            90.0 + t * 380.0,
+                            130.0 + (t * std::f32::consts::TAU).sin() * 45.0,
+                        ),
+                        pressure: 1.0,
+                    }
+                })
+                .collect();
+            let id = s.annotations.push_item(AnnotationItem::new(
+                st,
+                AnnotationGeometry::Freehand {
+                    points: pts,
+                    is_highlighter: false,
+                },
+            ));
+            s.set_active_tool(Some(AnnotationTool::Select));
+            s.annotations.selected_id = Some(id);
+            s.current_style = st;
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19d_tool_brush_selected.png"),
+    )?;
+
+    // 19e: StepNumber (Red badge with 2px ring + White badge with auto-contrasting dark digit + 0px ring!)
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolStepNumber), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            s.step_counter = 1;
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::StepNumber);
+            s.begin_drag(LogicalPoint::new(780.0, 370.0));
+            // Switch to Pure White badge with 0px ring for badge #2 -> must NOT mutate #1!
+            s.update_active_style(|st| {
+                st.color = Rgba8::rgb(255, 255, 255);
+                st.outline_width = 0.0;
+                st.font_size = 24.0;
+            });
+            s.begin_drag(LogicalPoint::new(900.0, 370.0));
+            // Switch to Blue badge with 3px white ring for badge #3
+            s.update_active_style(|st| {
+                st.color = Rgba8::rgb(59, 130, 246);
+                st.outline_width = 3.0;
+                st.outline_color = Rgba8::rgb(255, 255, 255);
+                st.font_size = 24.0;
+            });
+            s.begin_drag(LogicalPoint::new(1020.0, 370.0));
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19e_tool_step_number_white_and_red.png"),
+    )?;
+
+    // 19f: Mosaic (Selected Mosaic Rect in `Select` tool + Mosaic bar)
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolMosaic), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Mosaic);
+            s.current_style.mosaic_shape = pinpaste_core::annotation::MosaicShape::Rect;
+            s.begin_drag(LogicalPoint::new(740.0, 300.0));
+            s.update_drag(LogicalPoint::new(1060.0, 440.0));
+            s.finish_drag();
+            s.set_active_tool(Some(AnnotationTool::Select));
+            if let Some(id) = s.annotations.items.last().map(|i| i.id) {
+                s.annotations.selected_id = Some(id);
+                s.current_style = s.annotations.items.last().unwrap().style;
+            }
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19f_tool_mosaic_rect_selected.png"),
+    )?;
+
+    // 19g: Plain unrotated Text selected with SE outer-corner rotation indicator + single-target collapsed bar
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolText), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            let mut st = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+            st.text_effect = pinpaste_core::annotation::TextEffect::None;
+            st.outline_width = 0.0;
+            st.font_size = 24.0;
+            let id = s.annotations.push_item(AnnotationItem::new(
+                st,
+                AnnotationGeometry::Text {
+                    origin: Vec2::new(160.0, 110.0),
+                    content: "Plain Text Rotate".into(),
+                    max_width: None,
+                    bold: true,
+                },
+            ));
+            s.annotations.selected_id = Some(id);
+            s.current_style = st;
+            if let Some(item) = s.annotations.items.last()
+                && let Some(ind) = item.corner_rotate_indicator_pos(
+                    pinpaste_core::geometry::ResizeHandle::SouthEast,
+                    4.0,
+                )
+            {
+                s.cursor_pos = LogicalPoint::new(620.0 + ind.x, 240.0 + ind.y);
+            }
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 160).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19g_tool_plain_text_corner_rotate.png"),
     )?;
 
     let _ = cx.update_window(ov0.into(), |_, w, cx| {

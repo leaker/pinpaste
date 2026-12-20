@@ -364,6 +364,7 @@ impl SnipOverlayView {
                     }
                 }
                 ColorTarget::Fill => {
+                    let prev_fill = st.fill_color;
                     st.fill_color = color;
                     if tool == AnnotationTool::Text && st.text_bg == TextBackground::None {
                         st.text_bg = TextBackground::Filled;
@@ -371,6 +372,21 @@ impl SnipOverlayView {
                         && !st.has_fill()
                     {
                         st.set_fill_mode(ShapeFillMode::StrokeAndFill);
+                    }
+                    if matches!(tool, AnnotationTool::Rect | AnnotationTool::Ellipse)
+                        && !st.has_stroke()
+                        && st.outline_width > 0.5
+                        && color_distance(st.fill_color, st.outline_color) < 90
+                    {
+                        if color_distance(st.fill_color, prev_fill) >= 90 {
+                            st.outline_color = prev_fill;
+                        } else {
+                            st.outline_color = contrasting_text_effect_color(
+                                st.fill_color,
+                                TextEffect::Outline,
+                                st.outline_color,
+                            );
+                        }
                     }
                 }
                 ColorTarget::Outline => {
@@ -395,6 +411,19 @@ impl SnipOverlayView {
                                 st.outline_color,
                                 TextEffect::Outline,
                                 st.color,
+                            );
+                        }
+                    } else if matches!(tool, AnnotationTool::Rect | AnnotationTool::Ellipse)
+                        && !st.has_stroke()
+                        && color_distance(st.fill_color, st.outline_color) < 90
+                    {
+                        if color_distance(st.outline_color, prev) >= 90 {
+                            st.fill_color = prev;
+                        } else {
+                            st.fill_color = contrasting_text_effect_color(
+                                st.outline_color,
+                                TextEffect::Outline,
+                                st.fill_color,
                             );
                         }
                     }
@@ -534,6 +563,67 @@ impl SnipOverlayView {
         committed
     }
 
+    pub(crate) fn undo_annotation(&mut self, cx: &mut Context<Self>) {
+        self.scrubber.cancel_all();
+        self.color_picker.close();
+        self.session.update(cx, |s, cx| {
+            if s.annotations.undo() {
+                if let Some(lid) = s.last_authored_id
+                    && !s.annotations.items.iter().any(|i| i.id == lid)
+                {
+                    s.last_authored_id = None;
+                }
+                if let Some(sid) = s.annotations.selected_id
+                    && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
+                {
+                    s.current_style = item.style;
+                }
+                cx.notify();
+            }
+        });
+    }
+
+    pub(crate) fn redo_annotation(&mut self, cx: &mut Context<Self>) {
+        self.scrubber.cancel_all();
+        self.color_picker.close();
+        self.session.update(cx, |s, cx| {
+            if s.annotations.redo() {
+                if let Some(sid) = s.annotations.selected_id
+                    && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
+                {
+                    s.current_style = item.style;
+                }
+                cx.notify();
+            }
+        });
+    }
+
+    pub(crate) fn delete_selected_annotation(&mut self, cx: &mut Context<Self>) {
+        self.scrubber.cancel_all();
+        self.color_picker.close();
+        self.session.update(cx, |s, cx| {
+            if s.delete_selected_annotation() {
+                cx.notify();
+            }
+        });
+    }
+
+    pub(crate) fn commit_snip_mode(&mut self, mode: SnipCommitMode, cx: &mut Context<Self>) {
+        self.commit_pending_inputs(cx);
+        self.color_picker.close();
+        let coord = cx.global::<AppStore>().snip.clone();
+        SnipCoordinator::commit_snip(coord, mode, cx);
+    }
+
+    fn nudge_active(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| {
+            if !s.nudge_selected_annotation(dx, dy) {
+                s.nudge_selection(dx, dy);
+            }
+            cx.notify();
+        });
+    }
+
     pub(crate) fn update_style_and_persist(
         &mut self,
         cx: &mut Context<Self>,
@@ -577,6 +667,7 @@ impl SnipOverlayView {
                                 .and_then(|sid| s.annotations.items.iter().find(|i| i.id == sid))
                                 .is_some_and(|i| i.tool_kind() == AnnotationTool::Text));
                     s.update_active_style(|st| {
+                        let prev_w = st.outline_width;
                         let w = val.clamp(0.0, 16.0);
                         st.outline_width = w;
                         if is_text_ctx {
@@ -586,6 +677,19 @@ impl SnipOverlayView {
                                 st.text_effect = TextEffect::Outline;
                                 st.outline_color = contrasting_text_effect_color(
                                     st.color,
+                                    TextEffect::Outline,
+                                    st.outline_color,
+                                );
+                            }
+                        } else if prev_w <= 0.5 && w >= 0.5 {
+                            let ref_color = if st.has_stroke() {
+                                st.color
+                            } else {
+                                st.effective_fill_color()
+                            };
+                            if color_distance(ref_color, st.outline_color) < 90 {
+                                st.outline_color = contrasting_text_effect_color(
+                                    ref_color,
                                     TextEffect::Outline,
                                     st.outline_color,
                                 );
@@ -995,6 +1099,19 @@ impl SnipOverlayView {
             )
         };
         if !is_editing {
+            // Plain Enter finishes an active multi-vertex Polyline instead of committing the snip.
+            if event.keystroke.key.as_str() == "enter"
+                && !event.keystroke.modifiers.platform
+                && !event.keystroke.modifiers.control
+                && self.session.read(cx).polyline_building
+            {
+                self.session.update(cx, |s, cx| {
+                    s.commit_polyline_draft();
+                    cx.notify();
+                });
+                cx.stop_propagation();
+                return;
+            }
             // Photoshop Spacebar Hand Tool: hold Space to pan/move the screenshot selection anytime.
             if event.keystroke.key.as_str() == "space"
                 && !event.keystroke.modifiers.platform
@@ -1577,30 +1694,36 @@ impl Render for SnipOverlayView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
-            .on_action(|_: &CancelSnip, _, cx| {
+            .on_action(cx.listener(|this, _: &CancelSnip, _, cx| {
+                if this.color_picker.open {
+                    this.close_color_picker(cx);
+                    return;
+                }
+                if this.session.read(cx).polyline_building {
+                    this.session.update(cx, |s, cx| {
+                        s.commit_polyline_draft();
+                        cx.notify();
+                    });
+                    return;
+                }
                 let coord = cx.global::<AppStore>().snip.clone();
                 SnipCoordinator::cancel_snip(coord, cx);
-            })
-            .on_action(|_: &CommitCopy, _, cx| {
-                let coord = cx.global::<AppStore>().snip.clone();
-                SnipCoordinator::commit_snip(coord, SnipCommitMode::CopyToClipboard, cx);
-            })
-            .on_action(|_: &CommitSave, _, cx| {
-                let coord = cx.global::<AppStore>().snip.clone();
-                SnipCoordinator::commit_snip(coord, SnipCommitMode::QuickSave, cx);
-            })
-            .on_action(|_: &CommitSaveAs, _, cx| {
-                let coord = cx.global::<AppStore>().snip.clone();
-                SnipCoordinator::commit_snip(coord, SnipCommitMode::SaveAs, cx);
-            })
-            .on_action(|_: &CommitPin, _, cx| {
-                let coord = cx.global::<AppStore>().snip.clone();
-                SnipCoordinator::commit_snip(coord, SnipCommitMode::PinToScreen, cx);
-            })
-            .on_action(|_: &CommitOcr, _, cx| {
-                let coord = cx.global::<AppStore>().snip.clone();
-                SnipCoordinator::commit_snip(coord, SnipCommitMode::OcrToClipboard, cx);
-            })
+            }))
+            .on_action(cx.listener(|this, _: &CommitCopy, _, cx| {
+                this.commit_snip_mode(SnipCommitMode::CopyToClipboard, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CommitSave, _, cx| {
+                this.commit_snip_mode(SnipCommitMode::QuickSave, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CommitSaveAs, _, cx| {
+                this.commit_snip_mode(SnipCommitMode::SaveAs, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CommitPin, _, cx| {
+                this.commit_snip_mode(SnipCommitMode::PinToScreen, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CommitOcr, _, cx| {
+                this.commit_snip_mode(SnipCommitMode::OcrToClipboard, cx);
+            }))
             .on_action(cx.listener(|this, _: &CopyColor, _, cx| {
                 this.copy_color_under_cursor(cx);
             }))
@@ -1620,81 +1743,34 @@ impl Render for SnipOverlayView {
                 SnipCoordinator::replay_history(coord, 1, cx);
             })
             .on_action(cx.listener(|this, _: &UndoAnnotation, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    if s.annotations.undo() {
-                        if let Some(lid) = s.last_authored_id
-                            && !s.annotations.items.iter().any(|i| i.id == lid)
-                        {
-                            s.last_authored_id = None;
-                        }
-                        if let Some(sid) = s.annotations.selected_id
-                            && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
-                        {
-                            s.current_style = item.style;
-                        }
-                        cx.notify();
-                    }
-                });
+                this.undo_annotation(cx);
             }))
             .on_action(cx.listener(|this, _: &RedoAnnotation, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    if s.annotations.redo() {
-                        if let Some(sid) = s.annotations.selected_id
-                            && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
-                        {
-                            s.current_style = item.style;
-                        }
-                        cx.notify();
-                    }
-                });
+                this.redo_annotation(cx);
             }))
             .on_action(cx.listener(|this, _: &NudgeUp, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    s.nudge_selection(0.0, -1.0);
-                    cx.notify();
-                });
+                this.nudge_active(0.0, -1.0, cx);
             }))
             .on_action(cx.listener(|this, _: &NudgeDown, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    s.nudge_selection(0.0, 1.0);
-                    cx.notify();
-                });
+                this.nudge_active(0.0, 1.0, cx);
             }))
             .on_action(cx.listener(|this, _: &NudgeLeft, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    s.nudge_selection(-1.0, 0.0);
-                    cx.notify();
-                });
+                this.nudge_active(-1.0, 0.0, cx);
             }))
             .on_action(cx.listener(|this, _: &NudgeRight, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    s.nudge_selection(1.0, 0.0);
-                    cx.notify();
-                });
+                this.nudge_active(1.0, 0.0, cx);
             }))
             .on_action(cx.listener(|this, _: &NudgeUpFast, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    s.nudge_selection(0.0, -10.0);
-                    cx.notify();
-                });
+                this.nudge_active(0.0, -10.0, cx);
             }))
             .on_action(cx.listener(|this, _: &NudgeDownFast, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    s.nudge_selection(0.0, 10.0);
-                    cx.notify();
-                });
+                this.nudge_active(0.0, 10.0, cx);
             }))
             .on_action(cx.listener(|this, _: &NudgeLeftFast, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    s.nudge_selection(-10.0, 0.0);
-                    cx.notify();
-                });
+                this.nudge_active(-10.0, 0.0, cx);
             }))
             .on_action(cx.listener(|this, _: &NudgeRightFast, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    s.nudge_selection(10.0, 0.0);
-                    cx.notify();
-                });
+                this.nudge_active(10.0, 0.0, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleColorFormat, _, cx| {
                 this.session.update(cx, |s, cx| {
@@ -1747,11 +1823,7 @@ impl Render for SnipOverlayView {
                 this.select_tool(AnnotationTool::Eraser, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteSelectedAnnotation, _, cx| {
-                this.session.update(cx, |s, cx| {
-                    if s.delete_selected_annotation() {
-                        cx.notify();
-                    }
-                });
+                this.delete_selected_annotation(cx);
             }));
 
         // 1:1 frozen display backdrop with Fill (never Contain) to prevent letterboxing drift.

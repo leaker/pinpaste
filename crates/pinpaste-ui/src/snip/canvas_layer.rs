@@ -13,7 +13,7 @@ use pinpaste_core::annotation::{
     ArrowStyle, MosaicEffect, ResizeHandle, STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground,
     compute_arrow_head, compute_tapered_arrow_polygon, dash_polyline, decorative_ellipse_borders,
     decorative_rect_borders, ellipse_points, rotate_vec2, rounded_rect_points,
-    step_badge_font_size,
+    step_badge_digit_color, step_badge_font_size,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo, PhysicalRect, Vec2};
@@ -1121,7 +1121,7 @@ fn render_items_internal(
                 // so CJK / Emoji / Bold / Italic pill edges align to 0.0px!
                 if inline_plain_text_selection && selected_id == Some(item.id) {
                     wrapper = wrapper.child(
-                        render_inline_text_selection_chrome()
+                        render_inline_text_selection_chrome(hovered_corner_rotate)
                             .top(px(-4.0))
                             .bottom(px(-4.0))
                             .left(px(-4.0))
@@ -1140,7 +1140,8 @@ fn render_items_internal(
                 }
                 let r = radius.max(8.0);
                 let text_size = step_badge_font_size(r, *number);
-                let num_color = rgba8_to_hsla(Rgba8::rgb(255, 255, 255), item.style.opacity);
+                let num_color =
+                    rgba8_to_hsla(step_badge_digit_color(item.style.color), item.style.opacity);
                 elements.push(
                     div()
                         .absolute()
@@ -1181,8 +1182,9 @@ fn render_items_internal(
     elements
 }
 
-/// Inline selection chrome for unrotated plain Text (4 corners + 4 edge midpoints + rotate knob).
-fn render_inline_text_selection_chrome() -> gpui::Div {
+/// Inline selection chrome for unrotated plain Text (4 corners + 4 edge midpoints + rotate knob
+/// + floating Photoshop outer-corner rotation affordance when hovering outside any corner).
+fn render_inline_text_selection_chrome(hovered_corner_rotate: Option<ResizeHandle>) -> gpui::Div {
     let dot = || {
         div()
             .absolute()
@@ -1199,7 +1201,7 @@ fn render_inline_text_selection_chrome() -> gpui::Div {
         b: 0.17,
         a: 1.0,
     };
-    div()
+    let mut chrome = div()
         .absolute()
         .child(
             div()
@@ -1257,7 +1259,38 @@ fn render_inline_text_selection_chrome() -> gpui::Div {
         .child(dot().top(px(-3.0)).left_1_2().ml(px(-4.0)))
         .child(dot().bottom(px(-3.0)).left_1_2().ml(px(-4.0)))
         .child(dot().top_1_2().mt(px(-4.0)).left(px(-3.0)))
-        .child(dot().top_1_2().mt(px(-4.0)).right(px(-3.0)))
+        .child(dot().top_1_2().mt(px(-4.0)).right(px(-3.0)));
+
+    if let Some(corner) = hovered_corner_rotate {
+        let icon_fg = gpui::Rgba {
+            r: 0.96,
+            g: 0.96,
+            b: 0.97,
+            a: 1.0,
+        };
+        let badge = div()
+            .absolute()
+            .w(px(18.0))
+            .h(px(18.0))
+            .rounded_full()
+            .bg(rgba(0x18181BD9))
+            .border_1()
+            .border_color(rgba(0xFFFFFF66))
+            .shadow_sm()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::Rotate.render(11.0, icon_fg));
+        let badge = match corner {
+            ResizeHandle::NorthWest => badge.top(px(-24.0)).left(px(-24.0)),
+            ResizeHandle::NorthEast => badge.top(px(-24.0)).right(px(-24.0)),
+            ResizeHandle::SouthWest => badge.bottom(px(-24.0)).left(px(-24.0)),
+            ResizeHandle::SouthEast => badge.bottom(px(-24.0)).right(px(-24.0)),
+            _ => badge,
+        };
+        chrome = chrome.child(badge);
+    }
+    chrome
 }
 
 /// Paint the oriented selection bounding polygon & rotation connector stem on the GPU canvas.
@@ -2117,11 +2150,12 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             if let Ok(path) = fill_pb.build() {
                 window.paint_path(path, color);
             }
-            let ring_w = px(if ow > 0.5 { ow } else { (r * 0.14).max(1.8) });
-            let mut ring_pb = PathBuilder::stroke(ring_w);
-            ring_pb.add_polygon(&pts, true);
-            if let Ok(path) = ring_pb.build() {
-                window.paint_path(path, outline_color);
+            if ow > 0.5 {
+                let mut ring_pb = PathBuilder::stroke(px(ow));
+                ring_pb.add_polygon(&pts, true);
+                if let Ok(path) = ring_pb.build() {
+                    window.paint_path(path, outline_color);
+                }
             }
         }
         AnnotationGeometry::Mosaic { .. }

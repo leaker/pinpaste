@@ -52,7 +52,7 @@ pub fn active_color_targets(tool: AnnotationTool, style: &AnnotationStyle) -> Ac
         AnnotationTool::StepNumber => ActiveColorTargets {
             stroke: true,
             fill: false,
-            outline: true,
+            outline: style.outline_width > 0.5,
         },
         AnnotationTool::Arrow
         | AnnotationTool::Polyline
@@ -125,6 +125,24 @@ pub const STEP_BADGE_FONT_FAMILY: &str = "PinPasteDigits";
 /// mathematically centered horizontal & vertical digit metrics across all platforms.
 pub const STEP_BADGE_FONT_BYTES: &[u8] =
     include_bytes!("../../../assets/fonts/PinPasteDigits-Bold.ttf");
+
+/// Compute consistent badge circle radius from `font_size` (shared across authoring,
+/// live hover reticle, resize handles, and offscreen export).
+pub fn step_badge_radius(font_size: f32) -> f32 {
+    (font_size * 0.78).clamp(10.0, 64.0)
+}
+
+/// Compute high-contrast digit foreground color for a step-number badge (`#18181B` on bright/white
+/// badges, `#FFFFFF` on dark/saturated badges) so digits are never invisible on white badges.
+pub fn step_badge_digit_color(badge_color: Rgba8) -> Rgba8 {
+    let luma =
+        0.299 * badge_color.r as f32 + 0.587 * badge_color.g as f32 + 0.114 * badge_color.b as f32;
+    if luma > 180.0 {
+        Rgba8::rgb(24, 24, 27)
+    } else {
+        Rgba8::rgb(255, 255, 255)
+    }
+}
 
 /// Compute balanced badge font size for single-digit (`1..9`) vs multi-digit (`10..99`) step numbers.
 pub fn step_badge_font_size(radius: f32, number: u32) -> f32 {
@@ -461,6 +479,8 @@ impl AnnotationStyle {
             },
             AnnotationTool::StepNumber => Self {
                 color: Rgba8::rgb(239, 68, 68),
+                outline_color: Rgba8::rgb(255, 255, 255),
+                outline_width: 2.0,
                 font_size: 18.0,
                 ..Self::default()
             },
@@ -1646,7 +1666,7 @@ impl AnnotationItem {
                 *bold = style.text_bold;
             }
             AnnotationGeometry::StepNumber { radius, .. } => {
-                *radius = (style.font_size * 0.78).clamp(11.0, 48.0);
+                *radius = step_badge_radius(style.font_size);
             }
             AnnotationGeometry::RedactRect {
                 effect,
@@ -1871,10 +1891,15 @@ impl AnnotationItem {
                 *origin = Vec2::new(rx0, ry0);
             }
             AnnotationGeometry::StepNumber { center, radius, .. } => {
-                let new_r = (new_w.min(new_h) * 0.5).clamp(10.0, 64.0);
+                let ring_half = if before.style.outline_width > 0.5 {
+                    before.style.outline_width * 0.5
+                } else {
+                    0.0
+                };
+                let new_r = (new_w.min(new_h) * 0.5 - ring_half).clamp(10.0, 64.0);
                 *center = Vec2::new((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5);
                 *radius = new_r;
-                after.style.font_size = (new_r / 0.78).clamp(10.0, 96.0);
+                after.style.font_size = (new_r / 0.78).clamp(10.0, 120.0);
             }
             AnnotationGeometry::Freehand { points, .. } => {
                 let map_pt = |p: Vec2| {
@@ -2418,11 +2443,7 @@ impl AnnotationItem {
             }
             AnnotationGeometry::StepNumber { center, radius, .. } => {
                 let base_r = radius.max(8.0);
-                let ring_w = if ow > 0.5 {
-                    ow
-                } else {
-                    (base_r * 0.14).max(1.8)
-                };
+                let ring_w = if ow > 0.5 { ow } else { 0.0 };
                 let r = base_r + ring_w * 0.5;
                 Some((
                     Vec2::new(center.x - r, center.y - r),

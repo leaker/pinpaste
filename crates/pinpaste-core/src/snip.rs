@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::annotation::{
     AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationLayer,
     AnnotationStyle, AnnotationTool, MosaicEffect, MosaicShape, StrokePoint,
-    constrain_point_square, normalize_signed_degrees, snap_point_45_deg,
+    constrain_point_square, normalize_signed_degrees, snap_point_45_deg, step_badge_radius,
 };
 use crate::color::{ColorFormat, Rgba8};
 pub use crate::geometry::ResizeHandle;
@@ -880,7 +880,7 @@ impl SnipSession {
                 self.text_bold = self.current_style.text_bold;
             }
             if self.text_draft.is_none()
-                && let Some(target_id) = self.annotations.selected_id.or(self.last_authored_id)
+                && let Some(target_id) = self.annotations.selected_id
             {
                 let matches_context = self
                     .annotations
@@ -1241,7 +1241,7 @@ impl SnipSession {
                         AnnotationTool::StepNumber => {
                             let num = self.step_counter.clamp(1, 99);
                             self.step_counter = (num + 1).min(99);
-                            let radius = (self.current_style.font_size * 0.78).clamp(11.0, 42.0);
+                            let radius = step_badge_radius(self.current_style.font_size);
                             let item = AnnotationItem {
                                 id: AnnotationId(0),
                                 style: self.current_style,
@@ -1571,6 +1571,22 @@ impl SnipSession {
             let next = sel.nudge(dx, dy);
             self.selection = Some(next);
             self.shift_annotations_for_selection_delta(sel.x - next.x, sel.y - next.y);
+        }
+    }
+
+    /// Nudge the currently selected annotation by `(dx, dy)` logical pixels (undoable via Cmd/Ctrl+Z).
+    /// Returns `true` if an annotation was selected and moved.
+    pub fn nudge_selected_annotation(&mut self, dx: f32, dy: f32) -> bool {
+        let Some(id) = self.annotations.selected_id else {
+            return false;
+        };
+        if let Some(before) = self.annotations.items.iter().find(|i| i.id == id).cloned() {
+            let mut after = before.clone();
+            after.translate(dx, dy);
+            self.annotations.commit_modify(id, before, after);
+            true
+        } else {
+            false
         }
     }
 

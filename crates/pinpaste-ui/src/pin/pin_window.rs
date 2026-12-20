@@ -10,7 +10,7 @@ use gpui::{
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationStyle,
     AnnotationTool, MosaicEffect, MosaicShape, StrokePoint, TextEffect, color_distance,
-    constrain_point_square, contrasting_text_effect_color, snap_point_45_deg,
+    constrain_point_square, contrasting_text_effect_color, snap_point_45_deg, step_badge_radius,
 };
 use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{
@@ -286,7 +286,7 @@ impl PinWindowView {
             AnnotationTool::StepNumber => {
                 self.pin.update(cx, |p, cx| {
                     let num = p.annotations.next_step_number();
-                    let radius = (style.font_size * 0.78).clamp(11.0, 42.0);
+                    let radius = step_badge_radius(style.font_size);
                     p.annotations.push_item(AnnotationItem {
                         id: AnnotationId(0),
                         style,
@@ -1357,7 +1357,13 @@ impl PinWindowView {
             (p.annotations.can_undo(), p.annotations.can_redo())
         };
         let active_tool = self.active_tool;
-        let active_color = self.annotate_style.color;
+        let active_color = if matches!(active_tool, AnnotationTool::Rect | AnnotationTool::Ellipse)
+            && !self.annotate_style.has_stroke()
+        {
+            self.annotate_style.fill_color
+        } else {
+            self.annotate_style.color
+        };
         let delay = Duration::from_millis(200);
 
         let tools: [(AnnotationTool, Icon, String); 8] = [
@@ -1492,7 +1498,49 @@ impl PinWindowView {
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.annotate_style.color = color;
+                            let update_swatch_color = |st: &mut AnnotationStyle| {
+                                let filled_only = !st.has_stroke();
+                                if filled_only {
+                                    let prev_f = st.fill_color;
+                                    st.fill_color = color;
+                                    if st.outline_width > 0.5
+                                        && color_distance(st.fill_color, st.outline_color) < 90
+                                    {
+                                        if color_distance(st.fill_color, prev_f) >= 90 {
+                                            st.outline_color = prev_f;
+                                        } else {
+                                            st.outline_color = contrasting_text_effect_color(
+                                                st.fill_color,
+                                                TextEffect::Outline,
+                                                st.outline_color,
+                                            );
+                                        }
+                                    }
+                                    return;
+                                }
+                                let prev_c = st.color;
+                                st.color = color;
+                                let has_hard_outline = (st.outline_width > 0.5
+                                    || matches!(
+                                        st.text_effect,
+                                        TextEffect::Outline | TextEffect::Emboss3d
+                                    ))
+                                    && st.text_effect != TextEffect::Glow;
+                                if has_hard_outline
+                                    && color_distance(st.color, st.outline_color) < 90
+                                {
+                                    if color_distance(st.color, prev_c) >= 90 {
+                                        st.outline_color = prev_c;
+                                    } else {
+                                        st.outline_color = contrasting_text_effect_color(
+                                            st.color,
+                                            TextEffect::Outline,
+                                            st.outline_color,
+                                        );
+                                    }
+                                }
+                            };
+                            update_swatch_color(&mut this.annotate_style);
                             if this.pin.read(cx).annotations.selected_id.is_some() {
                                 let changed = this.pin.update(cx, |p, cx| {
                                     if let Some(id) = p.annotations.selected_id
@@ -1501,29 +1549,7 @@ impl PinWindowView {
                                     {
                                         let mut after = before.clone();
                                         let mut next_st = after.style;
-                                        let prev_c = next_st.color;
-                                        next_st.color = color;
-                                        let has_hard_outline = (next_st.outline_width > 0.5
-                                            || matches!(
-                                                next_st.text_effect,
-                                                TextEffect::Outline | TextEffect::Emboss3d
-                                            ))
-                                            && next_st.text_effect != TextEffect::Glow;
-                                        if has_hard_outline
-                                            && color_distance(next_st.color, next_st.outline_color)
-                                                < 90
-                                        {
-                                            if color_distance(next_st.color, prev_c) >= 90 {
-                                                next_st.outline_color = prev_c;
-                                            } else {
-                                                next_st.outline_color =
-                                                    contrasting_text_effect_color(
-                                                        next_st.color,
-                                                        TextEffect::Outline,
-                                                        next_st.outline_color,
-                                                    );
-                                            }
-                                        }
+                                        update_swatch_color(&mut next_st);
                                         after.apply_style_sync(next_st);
                                         p.annotations.commit_modify(id, before, after);
                                         cx.notify();
@@ -1580,11 +1606,17 @@ impl PinWindowView {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.pin.update(cx, |p, cx| {
+                            let changed = this.pin.update(cx, |p, cx| {
                                 if p.annotations.undo() {
                                     cx.notify();
+                                    true
+                                } else {
+                                    false
                                 }
                             });
+                            if changed && let Some(mgr) = this.manager.upgrade() {
+                                PinManager::schedule_backup(mgr, cx);
+                            }
                         }),
                     )
                     .child(Icon::Undo.render(
@@ -1613,11 +1645,17 @@ impl PinWindowView {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.pin.update(cx, |p, cx| {
+                            let changed = this.pin.update(cx, |p, cx| {
                                 if p.annotations.redo() {
                                     cx.notify();
+                                    true
+                                } else {
+                                    false
                                 }
                             });
+                            if changed && let Some(mgr) = this.manager.upgrade() {
+                                PinManager::schedule_backup(mgr, cx);
+                            }
                         }),
                     )
                     .child(Icon::Redo.render(

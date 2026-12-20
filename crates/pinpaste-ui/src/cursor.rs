@@ -1,7 +1,9 @@
 use std::f32::consts::PI;
 
 use gpui::{AnyElement, CursorStyle, IntoElement, ParentElement, Styled, div, px, rgb, rgba};
-use pinpaste_core::annotation::{AnnotationHandle, AnnotationStyle, AnnotationTool, MosaicShape};
+use pinpaste_core::annotation::{
+    AnnotationHandle, AnnotationStyle, AnnotationTool, MosaicShape, step_badge_radius,
+};
 use pinpaste_core::snip::ResizeHandle;
 
 /// Map any of the 8 resize handles (optionally rotated by `rotation_rad`) to the matching
@@ -115,8 +117,8 @@ pub fn render_live_tool_reticle(
             (d, 0xF87171, Some(0xEF44441A))
         }
         AnnotationTool::StepNumber => {
-            let r = (style.font_size * 0.65).clamp(11.0, 26.0);
-            let d = (r * 2.0 * sc).clamp(18.0, 90.0);
+            let r = step_badge_radius(style.font_size);
+            let d = (r * 2.0 * sc).clamp(18.0, 140.0);
             let hex = ((style.color.r as u32) << 16)
                 | ((style.color.g as u32) << 8)
                 | (style.color.b as u32);

@@ -7,7 +7,7 @@ use pinpaste_core::annotation::{
     STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, TextEffect, compute_arrow_head,
     compute_tapered_arrow_polygon, decorative_ellipse_borders, decorative_rect_borders,
     estimate_text_line_width, inv_rotate_vec2, point_in_rounded_rect, rotate_vec2,
-    rounded_rect_points, step_badge_font_size, text_annotation_box,
+    rounded_rect_points, step_badge_digit_color, step_badge_font_size, text_annotation_box,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, PhysicalRect, Vec2};
@@ -1822,18 +1822,11 @@ fn render_text_svg(
     let font_family = "PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Helvetica Neue, Arial, sans-serif";
 
     let glyph_stroke_w = match text_effect {
-        TextEffect::Outline => {
+        TextEffect::Outline | TextEffect::Emboss3d => {
             if outline_width > 0.5 {
                 outline_width * 2.0
             } else {
                 0.0
-            }
-        }
-        TextEffect::Emboss3d => {
-            if outline_width > 0.5 {
-                outline_width * 2.0
-            } else {
-                (font_size * 0.10).clamp(1.6 * sc, 4.0 * sc) * 2.0
             }
         }
         _ => {
@@ -2302,25 +2295,29 @@ fn render_step_number_svg(
     rotation_rad: f32,
 ) {
     let font_size = step_badge_font_size(radius, number);
-    let sw = if outline_width > 0.5 {
-        outline_width
+    let digit = step_badge_digit_color(fill_color);
+    let ring_attrs = if outline_width > 0.5 {
+        format!(
+            r#"stroke="rgb({},{},{})" stroke-opacity="{:.3}" stroke-width="{:.1}""#,
+            outline_color.r, outline_color.g, outline_color.b, opacity, outline_width
+        )
     } else {
-        (radius * 0.14).max(1.5)
+        r#"stroke="none""#.to_string()
     };
     let inner = format!(
-        r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="{rad:.1}" fill="rgb({r},{g},{b})" fill-opacity="{op:.3}" stroke="rgb({or},{og},{ob})" stroke-opacity="{op:.3}" stroke-width="{sw:.1}" />
-           <text x="{cx:.1}" y="{ty:.2}" text-anchor="middle" font-family="{fam}" font-size="{fs:.2}" font-weight="700" fill="white" fill-opacity="{op:.3}">{num}</text>"#,
+        r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="{rad:.1}" fill="rgb({r},{g},{b})" fill-opacity="{op:.3}" {ring_attrs} />
+           <text x="{cx:.1}" y="{ty:.2}" text-anchor="middle" font-family="{fam}" font-size="{fs:.2}" font-weight="700" fill="rgb({dr},{dg},{db})" fill-opacity="{op:.3}">{num}</text>"#,
         cx = center.x,
         cy = center.y,
         rad = radius,
         r = fill_color.r,
         g = fill_color.g,
         b = fill_color.b,
-        or = outline_color.r,
-        og = outline_color.g,
-        ob = outline_color.b,
+        dr = digit.r,
+        dg = digit.g,
+        db = digit.b,
         op = opacity,
-        sw = sw,
+        ring_attrs = ring_attrs,
         ty = center.y + font_size * 0.365,
         fam = STEP_BADGE_FONT_FAMILY,
         fs = font_size,
@@ -3287,32 +3284,46 @@ mod tests {
             });
         }
 
-        // 5 & 6. BRUSH & HIGHLIGHTER: live post-stroke restyle + rapid overlapping 2nd stroke!
+        // 5 & 6. BRUSH & HIGHLIGHTER: changing style after stroke #1 prepares stroke #2 cleanly
+        // without corrupting stroke #1; selecting stroke #1 in `Select` live-restyles every control!
         for tool in [AnnotationTool::Brush, AnnotationTool::Highlighter] {
             let mut s = make_session();
             s.set_active_tool(Some(tool));
             s.begin_drag(LogicalPoint::new(60.0, 140.0));
             s.update_drag(LogicalPoint::new(260.0, 140.0));
             s.finish_drag();
-            // Rapid-fire freehand tools stay uncluttered (no selection chrome) yet live-restyle!
             assert!(s.annotations.selected_id.is_none());
-            assert!(s.last_authored_id.is_some());
-            let mut prev = render(&s);
+            let before_next = render(&s);
 
-            assert_control_visible(&mut s, &mut prev, "Freehand Color Pink", |s| {
-                s.update_active_style(|st| st.color = Rgba8::rgb(236, 72, 153));
-            });
-            assert_control_visible(&mut s, &mut prev, "Freehand Width 18px", |s| {
-                s.update_active_style(|st| st.stroke_width = 18.0);
-            });
-            assert_control_visible(&mut s, &mut prev, "Freehand Outline 2px", |s| {
-                s.update_active_style(|st| st.outline_width = 2.0);
-            });
-            // Overlapping stroke right on top works cleanly without grabbing a bounding box
+            // Picking a new color for stroke #2 must NOT silently overwrite stroke #1!
+            s.update_active_style(|st| st.color = Rgba8::rgb(236, 72, 153));
+            assert_eq!(
+                diff_px(&before_next, &render(&s)),
+                0,
+                "{tool:?}: changing style while unselected must not mutate previous stroke"
+            );
+
+            // Overlapping stroke #2 uses the new Pink color without grabbing a bounding box
             s.begin_drag(LogicalPoint::new(100.0, 140.0));
             s.update_drag(LogicalPoint::new(220.0, 190.0));
             s.finish_drag();
             assert_eq!(s.annotations.items.len(), 2);
+
+            // Selecting stroke #1 in `Select` tool live-restyles every control!
+            s.set_active_tool(Some(AnnotationTool::Select));
+            s.begin_drag(LogicalPoint::new(80.0, 140.0));
+            s.finish_drag();
+            assert!(s.annotations.selected_id.is_some());
+            let mut prev = render(&s);
+            assert_control_visible(&mut s, &mut prev, "Selected Freehand Color Cyan", |s| {
+                s.update_active_style(|st| st.color = Rgba8::rgb(6, 182, 212));
+            });
+            assert_control_visible(&mut s, &mut prev, "Selected Freehand Width 18px", |s| {
+                s.update_active_style(|st| st.stroke_width = 18.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Selected Freehand Outline 2px", |s| {
+                s.update_active_style(|st| st.outline_width = 2.0);
+            });
         }
 
         // 7. SPOTLIGHT: draw spotlight, tweak CornerRadius & Opacity!
@@ -3332,36 +3343,89 @@ mod tests {
             });
         }
 
-        // 8. STEP NUMBER: stamp badge #1, tweak Color, Size, Outline, then stamp #2!
+        // 8. STEP NUMBER: stamping #1 then changing color leaves #1 intact and styles #2 (incl. White
+        // badge auto-contrasting dark digit!); selecting #1 in `Select` live-restyles every control!
         {
             let mut s = make_session();
             s.set_active_tool(Some(AnnotationTool::StepNumber));
             s.begin_drag(LogicalPoint::new(150.0, 140.0));
-            let mut prev = render(&s);
+            let after_one = render(&s);
 
-            assert_control_visible(&mut s, &mut prev, "StepNumber Color Blue", |s| {
-                s.update_active_style(|st| st.color = Rgba8::rgb(59, 130, 246));
+            // Switch to Pure White badge with 0px ring for badge #2 -> must NOT mutate #1!
+            s.update_active_style(|st| {
+                st.color = Rgba8::rgb(255, 255, 255);
+                st.outline_width = 0.0;
             });
-            assert_control_visible(&mut s, &mut prev, "StepNumber FontSize 32px", |s| {
-                s.update_active_style(|st| st.font_size = 32.0);
-            });
-            assert_control_visible(&mut s, &mut prev, "StepNumber Outline 4px", |s| {
-                s.update_active_style(|st| st.outline_width = 4.0);
-            });
+            assert_eq!(diff_px(&after_one, &render(&s)), 0);
             s.begin_drag(LogicalPoint::new(260.0, 140.0));
             assert_eq!(s.annotations.items.len(), 2);
+            let after_two = render(&s);
+            // Verify White badge #2 has readable dark pixels inside its center (NOT white-on-white!)
+            let dark_digit_px = (250..270u32)
+                .flat_map(|y| (130..150u32).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    after_two
+                        .pixel_at(x, y)
+                        .is_some_and(|c| c.r < 90 && c.g < 90 && c.b < 90)
+                })
+                .count();
+            assert!(
+                dark_digit_px > 5,
+                "white StepNumber badge must render contrasting dark digit, got {dark_digit_px} dark px"
+            );
+
+            // Selecting badge #1 in `Select` live-restyles Color, FontSize, Outline 0px <-> 4px!
+            s.set_active_tool(Some(AnnotationTool::Select));
+            s.begin_drag(LogicalPoint::new(150.0, 140.0));
+            s.finish_drag();
+            assert!(s.annotations.selected_id.is_some());
+            let mut prev = render(&s);
+            assert_control_visible(&mut s, &mut prev, "Selected StepNumber Color Blue", |s| {
+                s.update_active_style(|st| st.color = Rgba8::rgb(59, 130, 246));
+            });
+            assert_control_visible(
+                &mut s,
+                &mut prev,
+                "Selected StepNumber FontSize 32px",
+                |s| {
+                    s.update_active_style(|st| st.font_size = 32.0);
+                },
+            );
+            assert_control_visible(
+                &mut s,
+                &mut prev,
+                "Selected StepNumber Outline 0px Off",
+                |s| {
+                    s.update_active_style(|st| st.outline_width = 0.0);
+                },
+            );
+            assert_control_visible(
+                &mut s,
+                &mut prev,
+                "Selected StepNumber Outline 4px On",
+                |s| {
+                    s.update_active_style(|st| st.outline_width = 4.0);
+                },
+            );
         }
 
-        // 9. MOSAIC (Brush & Rect): live Blur <-> Pixelate, BlockSize, BlurSigma, Width!
+        // 9. MOSAIC (Brush & Rect): rapid strokes stay independent; selecting in `Select` live-restyles
+        // Blur <-> Pixelate, BlockSize, BlurSigma, Width!
         {
             let mut s = make_session();
             s.set_active_tool(Some(AnnotationTool::Mosaic));
             s.begin_drag(LogicalPoint::new(70.0, 130.0));
             s.update_drag(LogicalPoint::new(340.0, 130.0));
             s.finish_drag();
-            let mut prev = render(&s);
-            assert!(diff_px(&base, &prev) > 200);
+            let after_stroke = render(&s);
+            assert!(diff_px(&base, &after_stroke) > 200);
 
+            // Select stroke #1 in `Select` tool -> live Blur <-> Pixelate, Sigma, BlockSize, Width!
+            s.set_active_tool(Some(AnnotationTool::Select));
+            s.begin_drag(LogicalPoint::new(150.0, 130.0));
+            s.finish_drag();
+            assert!(s.annotations.selected_id.is_some());
+            let mut prev = render(&s);
             assert_control_visible(&mut s, &mut prev, "Mosaic Brush -> Blur", |s| {
                 s.update_active_style(|st| st.mosaic_effect = MosaicEffect::Blur);
             });
@@ -3378,10 +3442,14 @@ mod tests {
                 s.update_active_style(|st| st.stroke_width = 44.0);
             });
 
-            // Switch to Mosaic Rect mode and verify live Blur <-> Pixelate!
+            // Switch to Mosaic Rect mode, draw rect, then select it and live-switch Blur!
+            s.set_active_tool(Some(AnnotationTool::Mosaic));
             s.update_active_style(|st| st.mosaic_shape = MosaicShape::Rect);
             s.begin_drag(LogicalPoint::new(80.0, 200.0));
             s.update_drag(LogicalPoint::new(300.0, 280.0));
+            s.finish_drag();
+            s.set_active_tool(Some(AnnotationTool::Select));
+            s.begin_drag(LogicalPoint::new(150.0, 240.0));
             s.finish_drag();
             let mut rect_prev = render(&s);
             assert_control_visible(&mut s, &mut rect_prev, "Mosaic Rect -> Blur", |s| {

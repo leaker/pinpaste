@@ -273,24 +273,18 @@ pub fn render_snip_toolbar(
     const TOOLBAR_H: f32 = 38.0;
     let is_two_row_inspector = matches!(
         inspector_tool,
-        Some(AnnotationTool::Rect | AnnotationTool::Ellipse | AnnotationTool::Text)
+        Some(
+            AnnotationTool::Rect
+                | AnnotationTool::Ellipse
+                | AnnotationTool::Arrow
+                | AnnotationTool::Text
+        )
     ) || (has_selected_item
         && matches!(
             inspector_tool,
-            Some(AnnotationTool::Arrow | AnnotationTool::Polyline | AnnotationTool::StepNumber)
+            Some(AnnotationTool::Polyline | AnnotationTool::StepNumber)
         ));
-    let est_w = match inspector_tool {
-        Some(AnnotationTool::Rect | AnnotationTool::Ellipse | AnnotationTool::Text) => PRIMARY_W,
-        Some(AnnotationTool::Arrow) if !is_two_row_inspector => 670.0,
-        Some(
-            AnnotationTool::Arrow
-            | AnnotationTool::Polyline
-            | AnnotationTool::Brush
-            | AnnotationTool::Highlighter
-            | AnnotationTool::StepNumber,
-        ) => PRIMARY_W,
-        _ => PRIMARY_W,
-    };
+    let est_w = PRIMARY_W;
     let total_h = match (inspector_tool.is_some(), is_two_row_inspector) {
         (false, _) => TOOLBAR_H,
         (true, false) => TOOLBAR_H + 40.0,
@@ -433,7 +427,6 @@ pub fn render_snip_toolbar(
 
     // Undo / Redo
     {
-        let sess = session_entity.clone();
         let fg = if can_undo {
             palette.text_primary
         } else {
@@ -452,19 +445,17 @@ pub fn render_snip_toolbar(
                 .hover(move |s| s.bg(palette.surface_hover))
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .tooltip(build_tooltip(tb.undo.clone(), Some(k_undo), palette))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    sess.update(cx, |s, cx| {
-                        if s.annotations.undo() {
-                            cx.notify();
-                        }
-                    });
-                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.undo_annotation(cx);
+                    }),
+                )
                 .child(Icon::Undo.render(15.0, fg)),
         );
     }
     {
-        let sess = session_entity.clone();
         let fg = if can_redo {
             palette.text_primary
         } else {
@@ -483,14 +474,13 @@ pub fn render_snip_toolbar(
                 .hover(move |s| s.bg(palette.surface_hover))
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .tooltip(build_tooltip(tb.redo.clone(), Some(k_redo), palette))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    sess.update(cx, |s, cx| {
-                        if s.annotations.redo() {
-                            cx.notify();
-                        }
-                    });
-                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.redo_annotation(cx);
+                    }),
+                )
                 .child(Icon::Redo.render(15.0, fg)),
         );
     }
@@ -525,11 +515,13 @@ pub fn render_snip_toolbar(
                 .hover(move |s| s.bg(palette.surface_hover))
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .tooltip(build_tooltip(tb.ocr.clone(), Some("O"), palette))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                    let coord = cx.global::<AppStore>().snip.clone();
-                    SnipCoordinator::commit_snip(coord, SnipCommitMode::OcrToClipboard, cx);
-                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_snip_mode(SnipCommitMode::OcrToClipboard, cx);
+                    }),
+                )
                 .child(Icon::Ocr.render(16.0, ocr_fg)),
         )
         .child(
@@ -545,11 +537,13 @@ pub fn render_snip_toolbar(
                 .hover(move |s| s.bg(palette.surface_hover))
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .tooltip(build_tooltip(tb.save.clone(), Some(k_save), palette))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                    let coord = cx.global::<AppStore>().snip.clone();
-                    SnipCoordinator::commit_snip(coord, SnipCommitMode::QuickSave, cx);
-                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_snip_mode(SnipCommitMode::QuickSave, cx);
+                    }),
+                )
                 .child(Icon::Save.render(15.0, palette.text_primary)),
         )
         .child(
@@ -565,11 +559,13 @@ pub fn render_snip_toolbar(
                 .hover(move |s| s.bg(palette.surface_hover))
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .tooltip(build_tooltip(tb.save_as.clone(), Some(k_save_as), palette))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                    let coord = cx.global::<AppStore>().snip.clone();
-                    SnipCoordinator::commit_snip(coord, SnipCommitMode::SaveAs, cx);
-                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_snip_mode(SnipCommitMode::SaveAs, cx);
+                    }),
+                )
                 .child(Icon::SaveAs.render(15.0, palette.text_secondary)),
         )
         .child(
@@ -586,11 +582,13 @@ pub fn render_snip_toolbar(
                 .hover(move |s| s.bg(palette.surface_hover))
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .tooltip(build_tooltip(tb.pin.clone(), Some(k_pin), palette))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                    let coord = cx.global::<AppStore>().snip.clone();
-                    SnipCoordinator::commit_snip(coord, SnipCommitMode::PinToScreen, cx);
-                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_snip_mode(SnipCommitMode::PinToScreen, cx);
+                    }),
+                )
                 .child(Icon::Pin.render(15.0, palette.text_primary)),
         )
         .child(
@@ -627,11 +625,13 @@ pub fn render_snip_toolbar(
                 .hover(|s| s.bg(rgb(0x15803D)))
                 .tooltip_show_delay(TOOLTIP_DELAY)
                 .tooltip(build_tooltip(tb.copy.clone(), Some(k_copy), palette))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                    let coord = cx.global::<AppStore>().snip.clone();
-                    SnipCoordinator::commit_snip(coord, SnipCommitMode::CopyToClipboard, cx);
-                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_snip_mode(SnipCommitMode::CopyToClipboard, cx);
+                    }),
+                )
                 .child(Icon::Check.render(16.0, white)),
         );
 
@@ -1653,17 +1653,19 @@ pub fn render_snip_toolbar(
             }
 
             AnnotationTool::Spotlight => {
-                style_row = style_row.child(make_scrubber(
-                    "snip-scrub-sp-radius",
-                    SnipScrubberId::CornerRadius,
-                    Some(Icon::CornerRadius),
-                    None,
-                    current_style.corner_radius,
-                    SPEC_CORNER_RADIUS,
-                    50.0,
-                    tb.corner_radius.clone(),
-                    cx,
-                ));
+                style_row = style_row
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
+                    .child(make_scrubber(
+                        "snip-scrub-sp-radius",
+                        SnipScrubberId::CornerRadius,
+                        Some(Icon::CornerRadius),
+                        None,
+                        current_style.corner_radius,
+                        SPEC_CORNER_RADIUS,
+                        50.0,
+                        tb.corner_radius.clone(),
+                        cx,
+                    ));
             }
 
             AnnotationTool::Text => {
@@ -2086,11 +2088,10 @@ pub fn render_snip_toolbar(
             ));
         }
 
-        // Subtle inline shortcut hint inside the Text toolbar (keeps the canvas edit anchor compact).
-        if tool == AnnotationTool::Text
-            && (active_tool == Some(AnnotationTool::Text)
-                || session_entity.read(cx).is_editing_text())
-        {
+        // Subtle inline shortcut hint ONLY while actively typing inside the live Text draft
+        // (when idle/selected, Enter commits the screenshot and Esc cancels the snip, so hiding it
+        // keeps the toolbar both accurate and compact).
+        if tool == AnnotationTool::Text && session_entity.read(cx).is_editing_text() {
             style_row = style_row.child(
                 div()
                     .ml_1()
@@ -2118,7 +2119,6 @@ pub fn render_snip_toolbar(
                     cx,
                 ));
             }
-            let sess = session_entity.clone();
             style_row = style_row.child(
                 div()
                     .id("snip-delete-selected")
@@ -2133,14 +2133,13 @@ pub fn render_snip_toolbar(
                     .hover(move |s| s.bg(palette.danger_hover))
                     .tooltip_show_delay(TOOLTIP_DELAY)
                     .tooltip(build_tooltip(tb.eraser.clone(), Some("Del"), palette))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        cx.stop_propagation();
-                        sess.update(cx, |s, cx| {
-                            if s.delete_selected_annotation() {
-                                cx.notify();
-                            }
-                        });
-                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.delete_selected_annotation(cx);
+                        }),
+                    )
                     .child(Icon::Trash.render(14.0, palette.danger_text)),
             );
         }
