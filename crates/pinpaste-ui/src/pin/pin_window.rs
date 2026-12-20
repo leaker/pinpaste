@@ -1416,6 +1416,9 @@ impl PinWindowView {
     }
 
     fn save_pin_to_file(&mut self, cx: &mut Context<Self>) {
+        if !self.is_image_pin(cx) {
+            return;
+        }
         let pin = self.pin.read(cx).clone();
         let (output_cfg, saved_msg, toast_strings) = {
             let cfg_store = cx.global::<AppStore>().config.read(cx);
@@ -1425,15 +1428,14 @@ impl PinWindowView {
                 cfg_store.strings.toast.clone(),
             )
         };
-        let Some(frame) = composited_export_frame(&pin) else {
-            return;
-        };
         self.show_hud(saved_msg, cx);
 
         cx.spawn(async move |_, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    let frame = composited_export_frame(&pin)
+                        .ok_or_else(|| "missing image frame".to_string())?;
                     let bytes =
                         encode_frame(&frame, output_cfg.default_format, output_cfg.jpeg_quality)
                             .map_err(|e| e.to_string())?;
@@ -1468,6 +1470,9 @@ impl PinWindowView {
     }
 
     fn save_pin_as(&mut self, cx: &mut Context<Self>) {
+        if !self.is_image_pin(cx) {
+            return;
+        }
         let pin = self.pin.read(cx).clone();
         let (output_cfg, saved_msg, toast_strings) = {
             let cfg_store = cx.global::<AppStore>().config.read(cx);
@@ -1476,9 +1481,6 @@ impl PinWindowView {
                 cfg_store.strings.hud.saved.clone(),
                 cfg_store.strings.toast.clone(),
             )
-        };
-        let Some(frame) = composited_export_frame(&pin) else {
-            return;
         };
         let _ = std::fs::create_dir_all(&output_cfg.quick_save_dir);
         let suggested = format_output_filename_with_offset(
@@ -1500,6 +1502,8 @@ impl PinWindowView {
                 let res = cx
                     .background_executor()
                     .spawn(async move {
+                        let frame = composited_export_frame(&pin)
+                            .ok_or_else(|| "missing image frame".to_string())?;
                         let bytes =
                             encode_frame(&frame, fmt, quality).map_err(|e| e.to_string())?;
                         std::fs::write(&chosen_path, bytes).map_err(|e| e.to_string())?;
@@ -1530,10 +1534,10 @@ impl PinWindowView {
     }
 
     fn ocr_pin(&mut self, cx: &mut Context<Self>) {
-        let pin = self.pin.read(cx).clone();
-        let Some(frame) = composited_export_frame(&pin) else {
+        if !self.is_image_pin(cx) {
             return;
-        };
+        }
+        let pin = self.pin.read(cx).clone();
         let platform = Arc::clone(&cx.global::<AppServices>().platform);
         let (hud, toast_strings) = {
             let s = &cx.global::<AppStore>().config.read(cx).strings;
@@ -1550,6 +1554,8 @@ impl PinWindowView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    let frame = composited_export_frame(&pin)
+                        .ok_or_else(|| "missing image frame".to_string())?;
                     let png = encode_frame(&frame, OutputImageFormat::Png, 92)
                         .map_err(|e| e.to_string())?;
                     let text = platform
@@ -2565,6 +2571,7 @@ impl Render for PinWindowView {
                     vp_h,
                     &pin_ref.annotations.items,
                     pin_ref.annotations.draft.as_ref(),
+                    active_selected,
                     window,
                 );
                 let vectors = render_pin_annotation_layers(

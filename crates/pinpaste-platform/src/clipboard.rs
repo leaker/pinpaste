@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+#[cfg(not(target_os = "macos"))]
+use clipboard_rs::RustImageData;
 use clipboard_rs::common::RustImage;
-use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext, ContentFormat, RustImageData};
+use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext, ContentFormat};
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::snip::BgraFrame;
 
@@ -234,12 +236,30 @@ impl ClipboardService for ClipboardRsService {
     }
 
     fn write_image_png(&self, png_bytes: &[u8]) -> PlatformResult<()> {
-        let img = RustImageData::from_bytes(png_bytes)
-            .map_err(|e| PlatformError::Clipboard(e.to_string()))?;
-        self.with_ctx(|ctx| {
-            ctx.set_image(img)
+        if png_bytes.is_empty() {
+            return Err(PlatformError::Clipboard("empty PNG payload".into()));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Write pre-encoded PNG bytes directly onto `NSPasteboardTypePNG` ("public.png")
+            // without decoding 4K PNG into a 33 MB DynamicImage and re-encoding it a second time!
+            self.with_ctx(|ctx| {
+                ctx.set(vec![ClipboardContent::Other(
+                    "public.png".to_string(),
+                    png_bytes.to_vec(),
+                )])
                 .map_err(|e| PlatformError::Clipboard(e.to_string()))
-        })
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let img = RustImageData::from_bytes(png_bytes)
+                .map_err(|e| PlatformError::Clipboard(e.to_string()))?;
+            self.with_ctx(|ctx| {
+                ctx.set_image(img)
+                    .map_err(|e| PlatformError::Clipboard(e.to_string()))
+            })
+        }
     }
 
     fn write_text(&self, text: &str) -> PlatformResult<()> {

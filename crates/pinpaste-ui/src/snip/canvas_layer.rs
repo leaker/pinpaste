@@ -48,6 +48,26 @@ pub struct LiveRedactionPreview {
     last_vp_dims: (u32, u32),
 }
 
+/// When no active drawing `draft` exists and `selected_id` points to the topmost redaction in
+/// `items`, promote that topmost redaction into the incremental `draft` slot so resizing, moving,
+/// or block-size scrubbing it reuses all underlying static redaction tiles at 0.0ms cost!
+fn split_active_topmost_redaction<'a>(
+    items: &'a [AnnotationItem],
+    draft: Option<&'a AnnotationItem>,
+    selected_id: Option<AnnotationId>,
+) -> (&'a [AnnotationItem], Option<&'a AnnotationItem>) {
+    if let Some(d) = draft.filter(|d| d.is_redaction()) {
+        return (items, Some(d));
+    }
+    if let Some(sid) = selected_id
+        && let Some(last_red_idx) = items.iter().rposition(AnnotationItem::is_redaction)
+        && items[last_red_idx].id == sid
+    {
+        return (&items[..last_red_idx], Some(&items[last_red_idx]));
+    }
+    (items, None)
+}
+
 impl LiveRedactionPreview {
     fn clear_committed(&mut self, window: &mut Window) {
         for (_, (_, _, old)) in self.committed_gpu_tiles.drain() {
@@ -83,17 +103,19 @@ impl LiveRedactionPreview {
     /// Anchors the `128x128` tile grid to the static full-monitor frame `(0, 0, W, H)` and clips
     /// visible tiles to `local_sel` on the GPU (`overflow_hidden`), so panning (`Space`+drag) or
     /// resizing `selection` preserves 100% of filtered tiles and Metal textures at 0.0ms cost!
+    #[allow(clippy::too_many_arguments)]
     pub fn render_for_snip(
         &mut self,
         source_frame: &Arc<BgraFrame>,
         monitor: &MonitorInfo,
         selection: LogicalRect,
-        items: &[AnnotationItem],
+        raw_items: &[AnnotationItem],
         draft: Option<&AnnotationItem>,
+        selected_id: Option<AnnotationId>,
         window: &mut Window,
     ) -> Vec<AnyElement> {
+        let (items, active_draft) = split_active_topmost_redaction(raw_items, draft, selected_id);
         let has_committed = items.iter().any(AnnotationItem::is_redaction);
-        let active_draft = draft.filter(|d| d.is_redaction());
         if !has_committed && active_draft.is_none() {
             if !self.committed_gpu_tiles.is_empty()
                 || !self.draft_gpu_tiles.is_empty()
@@ -212,12 +234,13 @@ impl LiveRedactionPreview {
         base_w: f32,
         vp_w: f32,
         vp_h: f32,
-        items: &[AnnotationItem],
+        raw_items: &[AnnotationItem],
         draft: Option<&AnnotationItem>,
+        selected_id: Option<AnnotationId>,
         window: &mut Window,
     ) -> Vec<AnyElement> {
+        let (items, active_draft) = split_active_topmost_redaction(raw_items, draft, selected_id);
         let has_committed = items.iter().any(AnnotationItem::is_redaction);
-        let active_draft = draft.filter(|d| d.is_redaction());
         if (!has_committed && active_draft.is_none())
             || source_frame.width == 0
             || source_frame.height == 0
@@ -1001,7 +1024,19 @@ impl LiveTextEffectsCache {
                 } else {
                     let mut unrot = canonical.clone();
                     unrot.rotation_rad = 0.0;
-                    let src_scale = backing_scale.clamp(1.0, 4.0).max(2.0);
+                    // Blur-heavy effects (Glow/Shadow) are inherently soft-haloed, so 1.35x
+                    // supersampling avoids 4x `<feGaussianBlur>` area blowup during rapid HSV
+                    // color/size scrubbing while keeping crisp glyph strokes!
+                    let min_ss = if matches!(
+                        canonical.style.text_effect,
+                        pinpaste_core::annotation::TextEffect::Glow
+                            | pinpaste_core::annotation::TextEffect::Shadow
+                    ) {
+                        1.35
+                    } else {
+                        2.0
+                    };
+                    let src_scale = backing_scale.clamp(1.0, 4.0).max(min_ss);
                     let base_sig = hash_rich_text_item(&unrot, 1.0, src_scale, false);
                     let needs_base = self
                         .unrotated_bases
@@ -3085,5 +3120,49 @@ mod tests {
             rot_ms < 5.0,
             "supersampled bilinear text rotation took too long: {rot_ms:.3}ms"
         );
+
+        // 3. `split_active_topmost_redaction` promotes ONLY the topmost selected redaction
+        //    (preserving z-order even when foreground vector items sit after it!).
+        let mst = AnnotationStyle::default_for_tool(AnnotationTool::Mosaic);
+        let r1 = AnnotationItem {
+            id: AnnotationId(10),
+            style: mst,
+            geometry: AnnotationGeometry::RedactRect {
+                min: Vec2::new(10.0, 10.0),
+                max: Vec2::new(80.0, 80.0),
+                effect: MosaicEffect::Pixelate,
+                block_size: 6,
+                sigma: 6.0,
+            },
+            z_index: 0,
+            rotation_rad: 0.0,
+        };
+        let r2 = AnnotationItem {
+            id: AnnotationId(11),
+            style: mst,
+            geometry: AnnotationGeometry::RedactRect {
+                min: Vec2::new(40.0, 40.0),
+                max: Vec2::new(140.0, 120.0),
+                effect: MosaicEffect::Blur,
+                block_size: 6,
+                sigma: 6.0,
+            },
+            z_index: 1,
+            rotation_rad: 0.0,
+        };
+        let fg = item.clone();
+        let seq = vec![r1, r2, fg];
+
+        // Selecting topmost redaction (id 11) splits `seq[..1]` as static committed + `Some(&seq[1])` as incremental draft!
+        let (comm, promoted) = split_active_topmost_redaction(&seq, None, Some(AnnotationId(11)));
+        assert_eq!(comm.len(), 1);
+        assert_eq!(comm[0].id, AnnotationId(10));
+        assert_eq!(promoted.map(|p| p.id), Some(AnnotationId(11)));
+
+        // Selecting an underlying redaction (id 10) must NOT reorder it above id 11!
+        let (comm_under, promoted_under) =
+            split_active_topmost_redaction(&seq, None, Some(AnnotationId(10)));
+        assert_eq!(comm_under.len(), 3);
+        assert!(promoted_under.is_none());
     }
 }

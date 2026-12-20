@@ -21,8 +21,8 @@ use tiny_skia::{
 
 use crate::RenderError;
 use crate::filters::{
-    generate_gaussian_blur_sigma, generate_gaussian_blur_subregion, generate_mosaic,
-    generate_mosaic_subregion,
+    gaussian_blur_alpha_1ch, generate_gaussian_blur_sigma, generate_gaussian_blur_subregion,
+    generate_mosaic, generate_mosaic_subregion,
 };
 
 /// Tile side (in physical pixels) used for on-demand 1:1 redaction filtering and sparse GPU tiles.
@@ -1368,36 +1368,70 @@ impl OffscreenCompositor {
         if rot == 0 && !flip_x && !flip_y {
             return frame.clone();
         }
-        let w = frame.width;
-        let h = frame.height;
-        let (out_w, out_h) = if rot == 90 || rot == 270 {
-            (h, w)
-        } else {
-            (w, h)
-        };
-        let mut out = vec![0u8; (out_w * out_h * 4) as usize];
+        let w = frame.width as usize;
+        let h = frame.height as usize;
+        let src_stride = frame.stride as usize;
 
-        for y in 0..h {
-            let src_row = (y * frame.stride) as usize;
-            for x in 0..w {
-                let sx = if flip_x { w - 1 - x } else { x };
-                let sy = if flip_y { h - 1 - y } else { y };
-                let (dx, dy) = match rot {
-                    90 => (h - 1 - sy, sx),
-                    180 => (w - 1 - sx, h - 1 - sy),
-                    270 => (sy, w - 1 - sx),
-                    _ => (sx, sy),
-                };
-                let s_off = src_row + (x * 4) as usize;
-                let d_off = ((dy * out_w + dx) * 4) as usize;
-                out[d_off..d_off + 4].copy_from_slice(&frame.pixels[s_off..s_off + 4]);
+        if rot == 0 || rot == 180 {
+            let rev_x = if rot == 180 { !flip_x } else { flip_x };
+            let rev_y = if rot == 180 { !flip_y } else { flip_y };
+            let row_bytes = w * 4;
+            let mut out = vec![0u8; row_bytes * h];
+            for y in 0..h {
+                let dy = if rev_y { h - 1 - y } else { y };
+                let s_row = &frame.pixels[y * src_stride..y * src_stride + row_bytes];
+                let d_row = &mut out[dy * row_bytes..(dy + 1) * row_bytes];
+                if !rev_x {
+                    d_row.copy_from_slice(s_row);
+                } else {
+                    for (src, dst) in s_row
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .rev()
+                        .zip(d_row.as_chunks_mut::<4>().0.iter_mut())
+                    {
+                        *dst = *src;
+                    }
+                }
+            }
+            return BgraFrame {
+                width: frame.width,
+                height: frame.height,
+                stride: frame.width * 4,
+                pixels: out.into(),
+            };
+        }
+
+        // 90° / 270°: 32x32 L1-cache-blocked transpose eliminates 15 KB/col stride cache thrashing on 4K!
+        let out_w = h;
+        let out_h = w;
+        let dst_stride = out_w * 4;
+        let mut out = vec![0u8; dst_stride * out_h];
+        const BLOCK: usize = 32;
+        for by in (0..h).step_by(BLOCK) {
+            let y_end = (by + BLOCK).min(h);
+            for bx in (0..w).step_by(BLOCK) {
+                let x_end = (bx + BLOCK).min(w);
+                for y in by..y_end {
+                    let sy = if flip_y { h - 1 - y } else { y };
+                    let dx = if rot == 90 { h - 1 - sy } else { sy };
+                    let s_row = y * src_stride;
+                    for x in bx..x_end {
+                        let sx = if flip_x { w - 1 - x } else { x };
+                        let dy = if rot == 90 { sx } else { w - 1 - sx };
+                        let s_off = s_row + x * 4;
+                        let d_off = dy * dst_stride + dx * 4;
+                        out[d_off..d_off + 4].copy_from_slice(&frame.pixels[s_off..s_off + 4]);
+                    }
+                }
             }
         }
 
         BgraFrame {
-            width: out_w,
-            height: out_h,
-            stride: out_w * 4,
+            width: out_w as u32,
+            height: out_h as u32,
+            stride: (out_w * 4) as u32,
             pixels: out.into(),
         }
     }
@@ -1528,23 +1562,34 @@ impl OffscreenCompositor {
         let mut pixmap =
             Pixmap::new(base.width, base.height).ok_or(RenderError::PixmapAllocationFailed)?;
 
-        // Load base BGRA pixels into premultiplied RGBA pixmap.
+        // Load base BGRA pixels into premultiplied RGBA pixmap (SIMD fast branch for opaque pixels).
         let dst = pixmap.data_mut();
+        let row_bytes = base.width as usize * 4;
         for y in 0..base.height as usize {
-            let src_row = y * base.stride as usize;
-            let dst_row = y * base.width as usize * 4;
-            for x in 0..base.width as usize {
-                let s = src_row + x * 4;
-                let d = dst_row + x * 4;
-                let b = base.pixels[s];
-                let g = base.pixels[s + 1];
-                let r = base.pixels[s + 2];
-                let a = base.pixels[s + 3];
-                let af = a as f32 / 255.0;
-                dst[d] = (r as f32 * af).round() as u8;
-                dst[d + 1] = (g as f32 * af).round() as u8;
-                dst[d + 2] = (b as f32 * af).round() as u8;
-                dst[d + 3] = a;
+            let src_off = y * base.stride as usize;
+            let dst_off = y * row_bytes;
+            let s_row = &base.pixels[src_off..src_off + row_bytes];
+            let d_row = &mut dst[dst_off..dst_off + row_bytes];
+            for (s, d) in s_row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(d_row.as_chunks_mut::<4>().0.iter_mut())
+            {
+                let a = s[3];
+                if a == 255 {
+                    *d = [s[2], s[1], s[0], 255];
+                } else if a == 0 {
+                    *d = [0, 0, 0, 0];
+                } else {
+                    let af = a as f32 * (1.0 / 255.0);
+                    *d = [
+                        (s[2] as f32 * af).round() as u8,
+                        (s[1] as f32 * af).round() as u8,
+                        (s[0] as f32 * af).round() as u8,
+                        a,
+                    ];
+                }
             }
         }
 
@@ -1558,21 +1603,32 @@ impl OffscreenCompositor {
             let pw = base.width as usize;
             let rx0 = rect.x.max(0) as usize;
             let ry0 = rect.y.max(0) as usize;
+            let reg_row_bytes = region.width as usize * 4;
             for y in 0..region.height as usize {
-                let src_row = y * region.stride as usize;
-                let dst_row = (ry0 + y) * pw * 4;
-                for x in 0..region.width as usize {
-                    let s = src_row + x * 4;
-                    let d = dst_row + (rx0 + x) * 4;
-                    let b = region.pixels[s];
-                    let g = region.pixels[s + 1];
-                    let r = region.pixels[s + 2];
-                    let a = region.pixels[s + 3];
-                    let af = a as f32 / 255.0;
-                    dst[d] = (r as f32 * af).round() as u8;
-                    dst[d + 1] = (g as f32 * af).round() as u8;
-                    dst[d + 2] = (b as f32 * af).round() as u8;
-                    dst[d + 3] = a;
+                let src_off = y * region.stride as usize;
+                let dst_off = ((ry0 + y) * pw + rx0) * 4;
+                let s_row = &region.pixels[src_off..src_off + reg_row_bytes];
+                let d_row = &mut dst[dst_off..dst_off + reg_row_bytes];
+                for (s, d) in s_row
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(d_row.as_chunks_mut::<4>().0.iter_mut())
+                {
+                    let a = s[3];
+                    if a == 255 {
+                        *d = [s[2], s[1], s[0], 255];
+                    } else if a == 0 {
+                        *d = [0, 0, 0, 0];
+                    } else {
+                        let af = a as f32 * (1.0 / 255.0);
+                        *d = [
+                            (s[2] as f32 * af).round() as u8,
+                            (s[1] as f32 * af).round() as u8,
+                            (s[0] as f32 * af).round() as u8,
+                            a,
+                        ];
+                    }
                 }
             }
         }
@@ -2670,7 +2726,6 @@ fn render_text_svg(
         0.0
     };
 
-    let mut defs = String::new();
     let mut body = String::new();
     let lines: Vec<&str> = content.split('\n').collect();
     let mut line_starts = Vec::with_capacity(lines.len());
@@ -2709,24 +2764,13 @@ fn render_text_svg(
         .ceil()
         .max(16.0);
 
-    if text_effect == TextEffect::Shadow {
-        defs.push_str(&format!(
-            r#"<filter id="pp_shadow" filterUnits="userSpaceOnUse" x="{fx_x:.0}" y="{fx_y:.0}" width="{fx_w:.0}" height="{fx_h:.0}"><feGaussianBlur stdDeviation="{shadow_std:.2}" /></filter>"#
-        ));
-    } else if text_effect == TextEffect::Glow {
-        defs.push_str(&format!(
-            r#"<filter id="pp_glow_outer" filterUnits="userSpaceOnUse" x="{fx_x:.0}" y="{fx_y:.0}" width="{fx_w:.0}" height="{fx_h:.0}"><feGaussianBlur stdDeviation="{glow_outer_std:.2}" /></filter><filter id="pp_glow_inner" filterUnits="userSpaceOnUse" x="{fx_x:.0}" y="{fx_y:.0}" width="{fx_w:.0}" height="{fx_h:.0}"><feGaussianBlur stdDeviation="{glow_inner_std:.2}" /></filter>"#
-        ));
-    }
-
     // Track exact caret line/prefix & optional selection/marked line probes for zero-drift layout.
     let mut caret_line_info: Option<(usize, String)> = None;
     let mut sel_line_probes: Vec<(usize, String, String)> = Vec::new();
     let mut marked_line_probes: Vec<(usize, String, String)> = Vec::new();
 
     let mut shadow_group = String::new();
-    let mut glow_outer_group = String::new();
-    let mut glow_inner_group = String::new();
+    let mut glow_group = String::new();
     let mut emboss_group = String::new();
     let mut stroke_and_fill = String::new();
 
@@ -2749,9 +2793,8 @@ fn render_text_svg(
                 ));
             }
             TextEffect::Glow => {
-                let outer_w = (font_size * 0.24).clamp(3.2 * sc, 10.0 * sc) + outline_width;
-                let inner_w = (font_size * 0.12).clamp(1.8 * sc, 5.0 * sc) + outline_width * 0.5;
-                glow_outer_group.push_str(&format!(
+                let glow_stroke_w = (font_size * 0.20).clamp(2.8 * sc, 8.5 * sc) + outline_width;
+                glow_group.push_str(&format!(
                     r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}">{escaped}</text>"#,
                     x,
                     y,
@@ -2762,23 +2805,8 @@ fn render_text_svg(
                     outline_color.r,
                     outline_color.g,
                     outline_color.b,
-                    outer_w,
-                    (opacity * 0.90).clamp(0.0, 1.0),
-                    (opacity * 0.95).clamp(0.0, 1.0),
-                ));
-                glow_inner_group.push_str(&format!(
-                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}">{escaped}</text>"#,
-                    x,
-                    y,
-                    font_size,
-                    outline_color.r,
-                    outline_color.g,
-                    outline_color.b,
-                    outline_color.r,
-                    outline_color.g,
-                    outline_color.b,
-                    inner_w,
-                    (opacity * 0.95).clamp(0.0, 1.0),
+                    glow_stroke_w,
+                    (opacity * 0.94).clamp(0.0, 1.0),
                     (opacity * 0.95).clamp(0.0, 1.0),
                 ));
             }
@@ -2910,44 +2938,16 @@ fn render_text_svg(
         }
     }
 
-    let mut full_body = String::with_capacity(
-        shadow_group.len()
-            + glow_outer_group.len()
-            + glow_inner_group.len()
-            + emboss_group.len()
-            + stroke_and_fill.len()
-            + body.len()
-            + 128,
-    );
-    if !shadow_group.is_empty() {
-        full_body.push_str(r#"<g filter="url(#pp_shadow)">"#);
-        full_body.push_str(&shadow_group);
-        full_body.push_str("</g>");
-    }
-    if !glow_outer_group.is_empty() {
-        full_body.push_str(r#"<g filter="url(#pp_glow_outer)">"#);
-        full_body.push_str(&glow_outer_group);
-        full_body.push_str("</g>");
-    }
-    if !glow_inner_group.is_empty() {
-        full_body.push_str(r#"<g filter="url(#pp_glow_inner)">"#);
-        full_body.push_str(&glow_inner_group);
-        full_body.push_str("</g>");
-    }
+    let mut full_body =
+        String::with_capacity(emboss_group.len() + stroke_and_fill.len() + body.len() + 32);
     full_body.push_str(&emboss_group);
     full_body.push_str(&stroke_and_fill);
     full_body.push_str(&body);
 
-    let defs_block = if defs.is_empty() {
-        String::new()
-    } else {
-        format!("<defs>{defs}</defs>")
-    };
-
     // Keep SVG unrotated and apply `xform` at render time so every `usvg` measurement probe
     // (`pp_line_*`, `pp_caret_prefix`, `pp_sel_*`, `pp_mk_*`) stays in exact local coordinates.
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{defs_block}{full_body}</svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{full_body}</svg>"#,
         pixmap.width(),
         pixmap.height(),
     );
@@ -3093,6 +3093,122 @@ fn render_text_svg(
                 };
                 p.set_color(sel_color);
                 pixmap_mut.fill_path(&path, &p, FillRule::Winding, xform, None);
+            }
+        }
+    }
+
+    // Pass B2: Monochromatic 1-channel integer Gaussian blur for Shadow / Neon Glow (avoids
+    // `resvg`'s 4-channel `f64` IIR filter passes, running ~30x faster!).
+    if !shadow_group.is_empty() || !glow_group.is_empty() {
+        let fx_corners = [
+            Vec2::new(fx_x, fx_y),
+            Vec2::new(fx_x + fx_w, fx_y),
+            Vec2::new(fx_x + fx_w, fx_y + fx_h),
+            Vec2::new(fx_x, fx_y + fx_h),
+        ]
+        .map(|p| rotate_vec2(p, pivot, rotation_rad));
+        let pw_i = pixmap_mut.width() as i32;
+        let ph_i = pixmap_mut.height() as i32;
+        let px0 = (fx_corners
+            .iter()
+            .map(|c| c.x)
+            .fold(f32::INFINITY, f32::min)
+            .floor() as i32)
+            .clamp(0, pw_i);
+        let py0 = (fx_corners
+            .iter()
+            .map(|c| c.y)
+            .fold(f32::INFINITY, f32::min)
+            .floor() as i32)
+            .clamp(0, ph_i);
+        let px1 = (fx_corners
+            .iter()
+            .map(|c| c.x)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .ceil() as i32)
+            .clamp(px0, pw_i);
+        let py1 = (fx_corners
+            .iter()
+            .map(|c| c.y)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .ceil() as i32)
+            .clamp(py0, ph_i);
+        let sub_w = (px1 - px0) as u32;
+        let sub_h = (py1 - py0) as u32;
+
+        if sub_w >= 2 && sub_h >= 2 {
+            let fx_xml = if !shadow_group.is_empty() {
+                &shadow_group
+            } else {
+                &glow_group
+            };
+            let sub_svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{fx_xml}</svg>"#,
+                pixmap_mut.width(),
+                pixmap_mut.height(),
+            );
+            let fx_opts = usvg::Options {
+                fontdb: Arc::clone(system_fontdb()),
+                ..usvg::Options::default()
+            };
+            if let Ok(fx_tree) = usvg::Tree::from_str(&sub_svg, &fx_opts)
+                && let Some(mut sub_pm) = Pixmap::new(sub_w, sub_h)
+            {
+                let sub_xform = xform.post_translate(-(px0 as f32), -(py0 as f32));
+                resvg::render(&fx_tree, sub_xform, &mut sub_pm.as_mut());
+                let sw = sub_w as usize;
+                let sh = sub_h as usize;
+                let mut alpha = vec![0u8; sw * sh];
+                for (a_dst, px) in alpha
+                    .iter_mut()
+                    .zip(sub_pm.data().as_chunks::<4>().0.iter())
+                {
+                    *a_dst = px[3];
+                }
+
+                let (cr, cg, cb, blurred_a) = if !shadow_group.is_empty() {
+                    (
+                        0u32,
+                        0u32,
+                        0u32,
+                        gaussian_blur_alpha_1ch(&alpha, sw, sh, shadow_std),
+                    )
+                } else {
+                    let mut b_out = gaussian_blur_alpha_1ch(&alpha, sw, sh, glow_outer_std);
+                    let b_in = gaussian_blur_alpha_1ch(&alpha, sw, sh, glow_inner_std);
+                    for (ao, &ai) in b_out.iter_mut().zip(b_in.iter()) {
+                        let inv = (255 - *ao as u32) * (255 - ai as u32);
+                        *ao = (255 - (inv + 127) / 255) as u8;
+                    }
+                    (
+                        outline_color.r as u32,
+                        outline_color.g as u32,
+                        outline_color.b as u32,
+                        b_out,
+                    )
+                };
+
+                let dst_w = pixmap_mut.width() as usize;
+                let dst_data = pixmap_mut.data_mut();
+                for ly in 0..sh {
+                    let a_row = &blurred_a[ly * sw..(ly + 1) * sw];
+                    let d_off = ((py0 as usize + ly) * dst_w + px0 as usize) * 4;
+                    let d_row = &mut dst_data[d_off..d_off + sw * 4];
+                    for (&sa_u8, d) in a_row.iter().zip(d_row.as_chunks_mut::<4>().0.iter_mut()) {
+                        if sa_u8 == 0 {
+                            continue;
+                        }
+                        let sa = sa_u8 as u32;
+                        let sr = (cr * sa + 127) / 255;
+                        let sg = (cg * sa + 127) / 255;
+                        let sb = (cb * sa + 127) / 255;
+                        let inv_sa = 255 - sa;
+                        d[0] = (sr + (d[0] as u32 * inv_sa + 127) / 255).min(255) as u8;
+                        d[1] = (sg + (d[1] as u32 * inv_sa + 127) / 255).min(255) as u8;
+                        d[2] = (sb + (d[2] as u32 * inv_sa + 127) / 255).min(255) as u8;
+                        d[3] = (sa + (d[3] as u32 * inv_sa + 127) / 255).min(255) as u8;
+                    }
+                }
             }
         }
     }

@@ -2264,6 +2264,7 @@ impl Render for SnipOverlayView {
                         sel,
                         &s_ref.annotations.items,
                         s_ref.annotations.draft.as_ref(),
+                        selected_id,
                         window,
                     );
                     let vectors = render_annotation_layers(

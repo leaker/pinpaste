@@ -115,46 +115,15 @@ all = "warn"
 [profile.dev]
 opt-level = 2
 
+# Optimize all third-party dependencies (harfrust, skrifa, kurbo, png, fdeflate, miniz_oxide,
+# gpui, tiny-skia, resvg, usvg, taffy, image) at level 3 so `just run` matches Release speed.
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.dev.package.pinpaste-core]
 opt-level = 3
 
 [profile.dev.package.pinpaste-render]
-opt-level = 3
-
-[profile.dev.package.tiny-skia]
-opt-level = 3
-
-[profile.dev.package.tiny-skia-path]
-opt-level = 3
-
-[profile.dev.package.lyon_path]
-opt-level = 3
-
-[profile.dev.package.lyon_geom]
-opt-level = 3
-
-[profile.dev.package.etagere]
-opt-level = 3
-
-[profile.dev.package.resvg]
-opt-level = 3
-
-[profile.dev.package.image]
-opt-level = 3
-
-[profile.dev.package.gpui]
-opt-level = 3
-
-[profile.dev.package.gpui_platform_apple]
-opt-level = 3
-
-[profile.dev.package.gpui_platform_macos]
-opt-level = 3
-
-[profile.dev.package.taffy]
-opt-level = 3
-
-[profile.dev.package.usvg]
 opt-level = 3
 
 [profile.release]

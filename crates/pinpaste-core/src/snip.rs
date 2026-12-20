@@ -35,12 +35,14 @@ impl std::fmt::Debug for BgraFrame {
 
 impl BgraFrame {
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Self {
-        let mut bgra = Vec::with_capacity(rgba.len());
-        for px in rgba.as_chunks::<4>().0 {
-            bgra.push(px[2]);
-            bgra.push(px[1]);
-            bgra.push(px[0]);
-            bgra.push(px[3]);
+        let mut bgra = vec![0u8; rgba.len()];
+        for (src, dst) in rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
+        {
+            *dst = [src[2], src[1], src[0], src[3]];
         }
         Self {
             width,
@@ -51,16 +53,32 @@ impl BgraFrame {
     }
 
     pub fn to_rgba_vec(&self) -> Vec<u8> {
-        let mut rgba = Vec::with_capacity((self.width * self.height * 4) as usize);
         let row_bytes = (self.width * 4) as usize;
+        let total = row_bytes * self.height as usize;
+        let mut rgba = vec![0u8; total];
+        if self.stride as usize == row_bytes && self.pixels.len() >= total {
+            for (src, dst) in self.pixels[..total]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+            {
+                *dst = [src[2], src[1], src[0], src[3]];
+            }
+            return rgba;
+        }
         for y in 0..self.height as usize {
-            let start = y * self.stride as usize;
-            let row = &self.pixels[start..start + row_bytes];
-            for px in row.as_chunks::<4>().0 {
-                rgba.push(px[2]);
-                rgba.push(px[1]);
-                rgba.push(px[0]);
-                rgba.push(px[3]);
+            let s_start = y * self.stride as usize;
+            let d_start = y * row_bytes;
+            let s_row = &self.pixels[s_start..s_start + row_bytes];
+            let d_row = &mut rgba[d_start..d_start + row_bytes];
+            for (src, dst) in s_row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(d_row.as_chunks_mut::<4>().0.iter_mut())
+            {
+                *dst = [src[2], src[1], src[0], src[3]];
             }
         }
         rgba
