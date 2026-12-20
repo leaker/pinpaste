@@ -1413,7 +1413,7 @@ fn render_selection_handle_knobs(
                 .into_any_element(),
         );
         if is_rotating || item.rotation_rad.abs() > 1e-3 {
-            let deg = item.rotation_degrees().round() as i32 % 360;
+            let deg = item.rotation_degrees().round() as i32;
             if is_rotating {
                 out.push(
                     div()

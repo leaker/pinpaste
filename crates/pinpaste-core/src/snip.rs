@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::annotation::{
     AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationLayer,
     AnnotationStyle, AnnotationTool, MosaicEffect, MosaicShape, StrokePoint,
-    constrain_point_square, snap_point_45_deg,
+    constrain_point_square, normalize_signed_degrees, snap_point_45_deg,
 };
 use crate::color::{ColorFormat, Rgba8};
 pub use crate::geometry::ResizeHandle;
@@ -973,7 +973,7 @@ impl SnipSession {
                 return;
             }
             let mut after = before.clone();
-            after.rotation_rad = deg.rem_euclid(360.0).to_radians();
+            after.rotation_rad = normalize_signed_degrees(deg).to_radians();
             self.annotations.commit_modify(id, before, after);
         }
     }

@@ -6,9 +6,9 @@ use gpui::{
     Styled, StyledImage, Window, div, img, px, rgb, rgba,
 };
 use pinpaste_core::annotation::{
-    AnnotationGeometry, AnnotationTool, ArrowStyle, MosaicEffect, MosaicShape, ShapeFillMode,
-    StrokeAlign, StrokeDash, TextBackground, TextEffect, color_distance,
-    contrasting_text_effect_color,
+    AnnotationGeometry, AnnotationStyle, AnnotationTool, ArrowStyle, MosaicEffect, MosaicShape,
+    ShapeFillMode, StrokeAlign, StrokeDash, TextBackground, TextEffect, active_color_targets,
+    color_distance, contrasting_text_effect_color,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo};
@@ -57,13 +57,41 @@ pub enum ColorTarget {
     Outline,
 }
 
+/// Resolve `preferred` against only the color channels that genuinely affect rendered pixels for
+/// `(tool, style)`, falling back cleanly (`Stroke -> Fill -> Outline`) so every color swatch and
+/// color picker action always edits a live, visible channel.
+pub fn resolve_active_color_target(
+    preferred: ColorTarget,
+    tool: AnnotationTool,
+    style: &AnnotationStyle,
+) -> ColorTarget {
+    let targets = active_color_targets(tool, style);
+    let valid = match preferred {
+        ColorTarget::Stroke => targets.stroke,
+        ColorTarget::Fill => targets.fill,
+        ColorTarget::Outline => targets.outline,
+    };
+    if valid {
+        preferred
+    } else if targets.stroke {
+        ColorTarget::Stroke
+    } else if targets.fill {
+        ColorTarget::Fill
+    } else if targets.outline {
+        ColorTarget::Outline
+    } else {
+        ColorTarget::Stroke
+    }
+}
+
 pub const SPEC_STROKE_WIDTH: ScrubberSpec = ScrubberSpec::new(1.0, 48.0, 1.0, 4.0, "px");
 pub const SPEC_MOSAIC_WIDTH: ScrubberSpec = ScrubberSpec::new(6.0, 64.0, 2.0, 4.0, "px");
 pub const SPEC_FONT_SIZE: ScrubberSpec = ScrubberSpec::new(10.0, 120.0, 1.0, 3.0, "px");
 pub const SPEC_OPACITY_PCT: ScrubberSpec = ScrubberSpec::new(10.0, 100.0, 5.0, 4.0, "%");
 pub const SPEC_CORNER_RADIUS: ScrubberSpec = ScrubberSpec::new(0.0, 48.0, 1.0, 4.0, "px");
 pub const SPEC_OUTLINE_WIDTH: ScrubberSpec = ScrubberSpec::new(0.0, 16.0, 1.0, 5.0, "px");
-pub const SPEC_ROTATION_DEG: ScrubberSpec = ScrubberSpec::new(0.0, 359.0, 1.0, 3.0, "°");
+pub const SPEC_ROTATION_DEG: ScrubberSpec =
+    ScrubberSpec::new(-180.0, 180.0, 1.0, 3.0, "°").with_wrap();
 pub const SPEC_MOSAIC_BLOCK: ScrubberSpec = ScrubberSpec::new(3.0, 24.0, 1.0, 4.0, "px");
 pub const SPEC_BLUR_SIGMA: ScrubberSpec = ScrubberSpec::new(1.0, 24.0, 1.0, 4.0, "");
 pub const SPEC_STEP_NEXT: ScrubberSpec = ScrubberSpec::new(1.0, 99.0, 1.0, 6.0, "");
@@ -654,19 +682,11 @@ pub fn render_snip_toolbar(
                 }),
             );
 
-        let uses_color = !matches!(tool, AnnotationTool::Mosaic | AnnotationTool::GaussianBlur);
+        let targets = active_color_targets(tool, &current_style);
+        let uses_color = targets.any();
         let is_text_tool = tool == AnnotationTool::Text;
-        let show_fill_target = if is_text_tool {
-            current_style.text_bg != TextBackground::None
-        } else {
-            tool.supports_dual_color()
-        };
         let has_outline = tool.supports_outline();
-        let active_target = match color_target {
-            ColorTarget::Fill if !show_fill_target => ColorTarget::Stroke,
-            ColorTarget::Outline if !has_outline => ColorTarget::Stroke,
-            other => other,
-        };
+        let active_target = resolve_active_color_target(color_target, tool, &current_style);
 
         // Helper for compact recessed segmented icon groups
         let seg_box = || {
@@ -767,105 +787,121 @@ pub fn render_snip_toolbar(
             }))
         };
 
-        // 1. Color Target Switcher (Stroke / Fill / Outer Border; Text hides Background when TextBg::None)
-        if show_fill_target || has_outline {
+        // 1. Color Target Switcher — renders ONLY the color channels that actually take effect right now,
+        // and collapses cleanly when only a single channel is active (zero dead/no-op color buttons!).
+        if targets.count() >= 2 {
             let stroke_hex = color_to_u32(current_style.color);
             let fill_hex = color_to_u32(current_style.fill_color);
             let outline_hex = color_to_u32(current_style.outline_color);
             let is_stroke = active_target == ColorTarget::Stroke;
             let is_fill = active_target == ColorTarget::Fill;
             let is_outline = active_target == ColorTarget::Outline;
-            let stroke_tip = if is_text_tool {
-                tb.color_text.clone()
-            } else {
-                tb.color_stroke.clone()
-            };
+            let mut target_box = seg_box();
 
-            let stroke_glyph = if is_text_tool {
-                // Classic editor "A" with live color bar underneath — unmistakably Text Color!
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .line_height(px(11.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if is_stroke {
-                                palette.control_active_text
-                            } else {
-                                palette.text_primary
-                            })
-                            .child("A"),
-                    )
-                    .child(
-                        div()
-                            .mt(px(1.0))
-                            .w(px(12.0))
-                            .h(px(3.0))
-                            .rounded_full()
-                            .bg(rgb(stroke_hex))
-                            .border_1()
-                            .border_color(rgba(0x00000038)),
-                    )
-                    .into_any_element()
-            } else {
-                div()
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(palette.panel_border)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(px(11.0))
-                            .h(px(11.0))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(rgb(stroke_hex)),
-                    )
-                    .into_any_element()
-            };
+            if targets.stroke {
+                let stroke_tip = if is_text_tool {
+                    tb.color_text.clone()
+                } else if tool == AnnotationTool::StepNumber {
+                    tb.color_fill.clone()
+                } else {
+                    tb.color_stroke.clone()
+                };
 
-            let mut target_box = seg_box().child(
-                div()
-                    .id("snip-target-stroke")
-                    .w(px(24.0))
-                    .h(px(22.0))
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(if is_stroke {
-                        palette.control_active_border
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .bg(if is_stroke {
-                        palette.control_active
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .tooltip_show_delay(TOOLTIP_DELAY)
-                    .tooltip(build_tooltip(stroke_tip, None, palette))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.set_color_target(ColorTarget::Stroke, cx);
-                        }),
-                    )
-                    .child(stroke_glyph),
-            );
+                let stroke_glyph = if is_text_tool {
+                    // Classic editor "A" with live color bar underneath — unmistakably Text Color!
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .line_height(px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(if is_stroke {
+                                    palette.control_active_text
+                                } else {
+                                    palette.text_primary
+                                })
+                                .child("A"),
+                        )
+                        .child(
+                            div()
+                                .mt(px(1.0))
+                                .w(px(12.0))
+                                .h(px(3.0))
+                                .rounded_full()
+                                .bg(rgb(stroke_hex))
+                                .border_1()
+                                .border_color(rgba(0x00000038)),
+                        )
+                        .into_any_element()
+                } else if tool == AnnotationTool::StepNumber {
+                    div()
+                        .w(px(12.0))
+                        .h(px(12.0))
+                        .rounded_full()
+                        .bg(rgb(stroke_hex))
+                        .border_1()
+                        .border_color(palette.panel_border)
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(palette.panel_border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(px(11.0))
+                                .h(px(11.0))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(rgb(stroke_hex)),
+                        )
+                        .into_any_element()
+                };
 
-            if show_fill_target {
+                target_box = target_box.child(
+                    div()
+                        .id("snip-target-stroke")
+                        .w(px(24.0))
+                        .h(px(22.0))
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(if is_stroke {
+                            palette.control_active_border
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .bg(if is_stroke {
+                            palette.control_active
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .tooltip_show_delay(TOOLTIP_DELAY)
+                        .tooltip(build_tooltip(stroke_tip, None, palette))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_color_target(ColorTarget::Stroke, cx);
+                            }),
+                        )
+                        .child(stroke_glyph),
+                );
+            }
+
+            if targets.fill {
                 let fill_tip = if is_text_tool {
                     tb.color_text_bg.clone()
                 } else {
@@ -881,7 +917,7 @@ pub fn render_snip_toolbar(
                         .border_1()
                         .border_color(palette.panel_border)
                         .into_any_element()
-                } else if current_style.has_fill() {
+                } else {
                     div()
                         .w(px(12.0))
                         .h(px(12.0))
@@ -889,27 +925,6 @@ pub fn render_snip_toolbar(
                         .bg(rgb(fill_hex))
                         .border_1()
                         .border_color(palette.panel_border)
-                        .into_any_element()
-                } else {
-                    // Hollow shape: show subtle dimmed ring with dot so user knows fill is currently off
-                    // (clicking any color swatch while Fill is selected auto-enables StrokeAndFill).
-                    div()
-                        .w(px(12.0))
-                        .h(px(12.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(palette.text_muted)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .w(px(5.0))
-                                .h(px(5.0))
-                                .rounded_full()
-                                .bg(rgb(fill_hex))
-                                .opacity(0.45),
-                        )
                         .into_any_element()
                 };
                 target_box = target_box.child(
@@ -946,7 +961,7 @@ pub fn render_snip_toolbar(
                 );
             }
 
-            if has_outline {
+            if targets.outline {
                 target_box = target_box.child(
                     div()
                         .id("snip-target-outline")
@@ -1154,9 +1169,13 @@ pub fn render_snip_toolbar(
         }
 
         // 3. Curated Quick Size Presets + Photoshop Scrubbable Numeric Pill
-        // (Mosaic renders its own Snipaste-style mode/shape/brush/strength bar in section 5.)
+        // (Mosaic renders its own bar; Filled-only Rect/Ellipse has no primary stroke width.)
         let is_font_tool = matches!(tool, AnnotationTool::Text | AnnotationTool::StepNumber);
-        if !matches!(tool, AnnotationTool::Spotlight | AnnotationTool::Mosaic) {
+        let show_size_controls =
+            !matches!(tool, AnnotationTool::Spotlight | AnnotationTool::Mosaic)
+                && !(matches!(tool, AnnotationTool::Rect | AnnotationTool::Ellipse)
+                    && !current_style.has_stroke());
+        if show_size_controls {
             if uses_color {
                 style_row =
                     style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
@@ -2054,7 +2073,7 @@ pub fn render_snip_toolbar(
                     None,
                     sel_item.rotation_degrees().round(),
                     SPEC_ROTATION_DEG,
-                    54.0,
+                    58.0,
                     tb.rotation_angle.clone(),
                     cx,
                 ));

@@ -3454,4 +3454,235 @@ mod tests {
             assert_eq!(s.annotations.items.len(), 1);
         }
     }
+
+    #[test]
+    fn active_color_targets_match_real_composited_pixels_1_to_1_across_all_tools() {
+        use pinpaste_core::annotation::{
+            AnnotationTool, ArrowStyle, ShapeFillMode, StrokePoint, TextBackground, TextEffect,
+            active_color_targets,
+        };
+
+        let base = BgraFrame::from_rgba(220, 160, &[20, 22, 26, 255].repeat(220 * 160));
+        let diff_px = |a: &BgraFrame, b: &BgraFrame| -> usize {
+            a.pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.pixels.as_chunks::<4>().0.iter())
+                .filter(|(p, q)| {
+                    p[0].abs_diff(q[0]) > 2 || p[1].abs_diff(q[1]) > 2 || p[2].abs_diff(q[2]) > 2
+                })
+                .count()
+        };
+
+        let verify = |label: &str,
+                      tool: AnnotationTool,
+                      style: AnnotationStyle,
+                      geometry: AnnotationGeometry| {
+            let targets = active_color_targets(tool, &style);
+            let render_with = |st: AnnotationStyle| {
+                OffscreenCompositor::composite(&base, &[AnnotationItem::new(st, geometry.clone())])
+                    .unwrap()
+            };
+            let orig = render_with(style);
+
+            // 1. Stroke / primary color
+            let mut s_stroke = style;
+            s_stroke.color = if style.color.g > 150 {
+                Rgba8::rgb(12, 34, 240)
+            } else {
+                Rgba8::rgb(20, 235, 110)
+            };
+            let stroke_diff = diff_px(&orig, &render_with(s_stroke));
+            assert_eq!(
+                stroke_diff > 0,
+                targets.stroke,
+                "{label}: stroke target mismatch (targets.stroke={}, diff={stroke_diff})",
+                targets.stroke
+            );
+
+            // 2. Fill / background color
+            let mut s_fill = style;
+            s_fill.fill_color = if style.fill_color.g > 150 {
+                Rgba8::rgb(235, 40, 210)
+            } else {
+                Rgba8::rgb(30, 240, 190)
+            };
+            let fill_diff = diff_px(&orig, &render_with(s_fill));
+            assert_eq!(
+                fill_diff > 0,
+                targets.fill,
+                "{label}: fill target mismatch (targets.fill={}, diff={fill_diff})",
+                targets.fill
+            );
+
+            // 3. Outline / effect color
+            let mut s_out = style;
+            s_out.outline_color = if style.outline_color.g > 150 {
+                Rgba8::rgb(250, 30, 195)
+            } else {
+                Rgba8::rgb(45, 245, 70)
+            };
+            let out_diff = diff_px(&orig, &render_with(s_out));
+            assert_eq!(
+                out_diff > 0,
+                targets.outline,
+                "{label}: outline target mismatch (targets.outline={}, diff={out_diff})",
+                targets.outline
+            );
+        };
+
+        // Rect & Ellipse across all 6 (FillMode × Outline) combinations
+        let rect_geo = AnnotationGeometry::Rect {
+            min: Vec2::new(40.0, 30.0),
+            max: Vec2::new(170.0, 120.0),
+            corner_radius: 6.0,
+        };
+        let ell_geo = AnnotationGeometry::Ellipse {
+            center: Vec2::new(110.0, 80.0),
+            radii: Vec2::new(60.0, 40.0),
+        };
+        for (tool, geo) in [
+            (AnnotationTool::Rect, rect_geo),
+            (AnnotationTool::Ellipse, ell_geo),
+        ] {
+            for fm in [
+                ShapeFillMode::Hollow,
+                ShapeFillMode::Filled,
+                ShapeFillMode::StrokeAndFill,
+            ] {
+                for ow in [0.0_f32, 3.0_f32] {
+                    let mut st = AnnotationStyle::default_for_tool(tool);
+                    st.set_fill_mode(fm);
+                    st.outline_width = ow;
+                    verify(&format!("{tool:?}/{fm:?}/ow={ow}"), tool, st, geo.clone());
+                }
+            }
+        }
+
+        // Arrow (Single & Tapered), Polyline, Brush, Highlighter × (ow=0, ow=3)
+        for ow in [0.0_f32, 3.0_f32] {
+            for astyle in [ArrowStyle::Single, ArrowStyle::Tapered] {
+                let mut st = AnnotationStyle::default_for_tool(AnnotationTool::Arrow);
+                st.arrow_style = astyle;
+                st.outline_width = ow;
+                verify(
+                    &format!("Arrow/{astyle:?}/ow={ow}"),
+                    AnnotationTool::Arrow,
+                    st,
+                    AnnotationGeometry::Arrow {
+                        start: Vec2::new(30.0, 80.0),
+                        end: Vec2::new(180.0, 80.0),
+                        head_size: 18.0,
+                    },
+                );
+            }
+            let mut pl = AnnotationStyle::default_for_tool(AnnotationTool::Polyline);
+            pl.outline_width = ow;
+            verify(
+                &format!("Polyline/ow={ow}"),
+                AnnotationTool::Polyline,
+                pl,
+                AnnotationGeometry::Polyline {
+                    points: vec![
+                        Vec2::new(30.0, 110.0),
+                        Vec2::new(100.0, 40.0),
+                        Vec2::new(180.0, 100.0),
+                    ],
+                },
+            );
+            let mut br = AnnotationStyle::default_for_tool(AnnotationTool::Brush);
+            br.outline_width = ow;
+            verify(
+                &format!("Brush/ow={ow}"),
+                AnnotationTool::Brush,
+                br,
+                AnnotationGeometry::Freehand {
+                    points: vec![
+                        StrokePoint {
+                            pos: Vec2::new(30.0, 80.0),
+                            pressure: 1.0,
+                        },
+                        StrokePoint {
+                            pos: Vec2::new(180.0, 80.0),
+                            pressure: 1.0,
+                        },
+                    ],
+                    is_highlighter: false,
+                },
+            );
+            let mut hi = AnnotationStyle::default_for_tool(AnnotationTool::Highlighter);
+            hi.outline_width = ow;
+            verify(
+                &format!("Highlighter/ow={ow}"),
+                AnnotationTool::Highlighter,
+                hi,
+                AnnotationGeometry::Freehand {
+                    points: vec![
+                        StrokePoint {
+                            pos: Vec2::new(30.0, 80.0),
+                            pressure: 1.0,
+                        },
+                        StrokePoint {
+                            pos: Vec2::new(180.0, 80.0),
+                            pressure: 1.0,
+                        },
+                    ],
+                    is_highlighter: true,
+                },
+            );
+            let mut sn = AnnotationStyle::default_for_tool(AnnotationTool::StepNumber);
+            sn.outline_width = ow;
+            verify(
+                &format!("StepNumber/ow={ow}"),
+                AnnotationTool::StepNumber,
+                sn,
+                AnnotationGeometry::StepNumber {
+                    center: Vec2::new(110.0, 80.0),
+                    number: 1,
+                    radius: 18.0,
+                },
+            );
+        }
+
+        // Spotlight
+        verify(
+            "Spotlight",
+            AnnotationTool::Spotlight,
+            AnnotationStyle::default_for_tool(AnnotationTool::Spotlight),
+            AnnotationGeometry::Spotlight {
+                min: Vec2::new(50.0, 40.0),
+                max: Vec2::new(170.0, 120.0),
+                corner_radius: 8.0,
+            },
+        );
+
+        // Text across Background × Effect combinations
+        let text_geo = AnnotationGeometry::Text {
+            origin: Vec2::new(40.0, 50.0),
+            content: "PinPaste".into(),
+            max_width: None,
+            bold: true,
+        };
+        for (bg, fx, ow) in [
+            (TextBackground::None, TextEffect::None, 0.0_f32),
+            (TextBackground::None, TextEffect::Outline, 3.0),
+            (TextBackground::None, TextEffect::Shadow, 0.0),
+            (TextBackground::None, TextEffect::Glow, 0.0),
+            (TextBackground::None, TextEffect::Emboss3d, 3.0),
+            (TextBackground::Filled, TextEffect::None, 0.0),
+            (TextBackground::Bordered, TextEffect::Outline, 3.0),
+        ] {
+            let mut st = AnnotationStyle::default_for_tool(AnnotationTool::Text);
+            st.text_bg = bg;
+            st.text_effect = fx;
+            st.outline_width = ow;
+            verify(
+                &format!("Text/{bg:?}/{fx:?}/ow={ow}"),
+                AnnotationTool::Text,
+                st,
+                text_geo.clone(),
+            );
+        }
+    }
 }

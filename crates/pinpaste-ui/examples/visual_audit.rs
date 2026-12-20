@@ -1706,6 +1706,35 @@ async fn capture_all(
         &out_dir.join("10r_rect_inner_dual_outer_borders.png"),
     )?;
 
+    // 2h-6: Exact user scenario — Hollow Rect with 2px Outer Border rotated to -15°!
+    // Verifies ONLY 2 active color targets ([Stroke][Outline], NO Fill!) and `-15°` signed rotation!
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            s.select_rect(LogicalRect::new(620.0, 240.0, 560.0, 320.0));
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Rect);
+            s.begin_drag(LogicalPoint::new(770.0, 310.0));
+            s.update_drag(LogicalPoint::new(1030.0, 490.0));
+            s.finish_drag();
+            s.update_active_style(|st| {
+                st.set_fill_mode(ShapeFillMode::Hollow);
+                st.stroke_width = 3.0;
+                st.stroke_align = StrokeAlign::Outside;
+                st.outline_width = 2.0;
+                st.outline_color = Rgba8::rgb(255, 255, 255);
+            });
+            s.set_selected_rotation_deg(-15.0);
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(500.0, 220.0, 820.0, 480.0),
+        &out_dir.join("10s_hollow_rect_two_color_targets_neg_rot.png"),
+    )?;
+
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(CancelSnip), cx);
     });

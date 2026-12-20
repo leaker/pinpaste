@@ -41,7 +41,9 @@ use crate::snip::canvas_layer::{
     LiveRedactionPreview, LiveTextEffectsCache, render_annotation_layers,
 };
 use crate::snip::magnifier::render_magnifier;
-use crate::snip::toolbar::{ColorTarget, SnipScrubberId, render_snip_toolbar};
+use crate::snip::toolbar::{
+    ColorTarget, SnipScrubberId, render_snip_toolbar, resolve_active_color_target,
+};
 use crate::state::{AppServices, AppStore, SnipCommitMode, SnipCoordinator};
 use crate::theme::ThemePalette;
 use crate::toast::ToastManager;
@@ -276,6 +278,20 @@ impl SnipOverlayView {
         }
     }
 
+    fn resolved_color_target(&self, tool: AnnotationTool, cx: &Context<Self>) -> ColorTarget {
+        let s = self.session.read(cx);
+        let st = if s.active_tool == Some(AnnotationTool::Select) && !s.is_editing_text() {
+            s.annotations
+                .selected_id
+                .and_then(|sid| s.annotations.items.iter().find(|i| i.id == sid))
+                .map(|it| it.style)
+                .unwrap_or(s.current_style)
+        } else {
+            s.current_style
+        };
+        resolve_active_color_target(self.color_target, tool, &st)
+    }
+
     pub(crate) fn set_color_target(&mut self, target: ColorTarget, cx: &mut Context<Self>) {
         self.color_target = target;
         if self.color_picker.open {
@@ -351,7 +367,8 @@ impl SnipOverlayView {
                             2.0
                         };
                     }
-                    if st.text_effect != TextEffect::Glow
+                    if (tool == AnnotationTool::Text || st.has_stroke())
+                        && st.text_effect != TextEffect::Glow
                         && color_distance(st.color, st.outline_color) < 90
                     {
                         if color_distance(st.outline_color, prev) >= 90 {
@@ -424,7 +441,8 @@ impl SnipOverlayView {
         if let Some(color) = self.color_picker.begin_sv_drag(pos)
             && let Some(tool) = self.active_inspector_tool(cx)
         {
-            self.apply_color_for_target(tool, self.color_target, color, false, cx);
+            let target = self.resolved_color_target(tool, cx);
+            self.apply_color_for_target(tool, target, color, false, cx);
         }
         cx.notify();
     }
@@ -439,7 +457,8 @@ impl SnipOverlayView {
         if let Some(color) = self.color_picker.begin_hue_drag(pos)
             && let Some(tool) = self.active_inspector_tool(cx)
         {
-            self.apply_color_for_target(tool, self.color_target, color, false, cx);
+            let target = self.resolved_color_target(tool, cx);
+            self.apply_color_for_target(tool, target, color, false, cx);
         }
         cx.notify();
     }
@@ -449,10 +468,11 @@ impl SnipOverlayView {
             return false;
         };
         if let Some(tool) = self.active_inspector_tool(cx) {
+            let target = self.resolved_color_target(tool, cx);
             self.session.update(cx, |s, _| {
                 s.record_custom_color(tool, color);
             });
-            self.apply_color_for_target(tool, self.color_target, color, true, cx);
+            self.apply_color_for_target(tool, target, color, true, cx);
         }
         cx.notify();
         true
@@ -467,10 +487,11 @@ impl SnipOverlayView {
     pub(crate) fn pick_saved_custom_color(&mut self, color: Rgba8, cx: &mut Context<Self>) {
         self.color_picker.sync_external_color(color);
         if let Some(tool) = self.active_inspector_tool(cx) {
+            let target = self.resolved_color_target(tool, cx);
             self.session.update(cx, |s, _| {
                 s.record_custom_color(tool, color);
             });
-            self.apply_color_for_target(tool, self.color_target, color, true, cx);
+            self.apply_color_for_target(tool, target, color, true, cx);
         }
         cx.notify();
     }
@@ -653,10 +674,11 @@ impl SnipOverlayView {
         if let Some(hex_col) = self.color_picker.commit_hex_typing()
             && let Some(tool) = self.active_inspector_tool(cx)
         {
+            let target = self.resolved_color_target(tool, cx);
             self.session.update(cx, |s, _| {
                 s.record_custom_color(tool, hex_col);
             });
-            self.apply_color_for_target(tool, self.color_target, hex_col, true, cx);
+            self.apply_color_for_target(tool, target, hex_col, true, cx);
         }
         if self.color_picker.open {
             self.color_picker.close();
@@ -769,7 +791,8 @@ impl SnipOverlayView {
             if let Some(color) = self.color_picker.update_drag(event.position)
                 && let Some(tool) = self.active_inspector_tool(cx)
             {
-                self.apply_color_for_target(tool, self.color_target, color, false, cx);
+                let target = self.resolved_color_target(tool, cx);
+                self.apply_color_for_target(tool, target, color, false, cx);
             }
             cx.notify();
             return;
@@ -875,20 +898,23 @@ impl SnipOverlayView {
             match outcome {
                 HexKeyOutcome::LiveUpdate(c) => {
                     if let Some(tool) = self.active_inspector_tool(cx) {
-                        self.apply_color_for_target(tool, self.color_target, c, false, cx);
+                        let target = self.resolved_color_target(tool, cx);
+                        self.apply_color_for_target(tool, target, c, false, cx);
                     }
                 }
                 HexKeyOutcome::Committed(c) => {
                     if let Some(tool) = self.active_inspector_tool(cx) {
+                        let target = self.resolved_color_target(tool, cx);
                         self.session.update(cx, |s, _| {
                             s.record_custom_color(tool, c);
                         });
-                        self.apply_color_for_target(tool, self.color_target, c, true, cx);
+                        self.apply_color_for_target(tool, target, c, true, cx);
                     }
                 }
                 HexKeyOutcome::Cancelled(orig) => {
                     if let Some(tool) = self.active_inspector_tool(cx) {
-                        self.apply_color_for_target(tool, self.color_target, orig, false, cx);
+                        let target = self.resolved_color_target(tool, cx);
+                        self.apply_color_for_target(tool, target, orig, false, cx);
                     }
                 }
                 HexKeyOutcome::Editing => cx.notify(),

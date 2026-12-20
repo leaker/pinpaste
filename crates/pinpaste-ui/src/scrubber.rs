@@ -27,6 +27,7 @@ pub struct ScrubberSpec {
     pub step: f32,
     pub px_per_step: f32,
     pub unit: &'static str,
+    pub wrap: bool,
 }
 
 impl ScrubberSpec {
@@ -37,12 +38,33 @@ impl ScrubberSpec {
             step,
             px_per_step,
             unit,
+            wrap: false,
         }
+    }
+
+    /// Enable circular wrap-around within `[min, max]` (e.g., signed `-180°..=180°` rotation).
+    pub const fn with_wrap(mut self) -> Self {
+        self.wrap = true;
+        self
     }
 
     pub fn clamp_snap(&self, value: f32) -> f32 {
         let snapped = (value / self.step).round() * self.step;
-        snapped.clamp(self.min, self.max)
+        if self.wrap {
+            let span = self.max - self.min;
+            if span > 0.0 {
+                if (snapped - self.min).abs() < 1e-4 {
+                    return if self.min.abs() < 1e-4 { 0.0 } else { self.min };
+                }
+                let mut wrapped = (snapped - self.min).rem_euclid(span) + self.min;
+                if (wrapped - self.min).abs() < 1e-4 {
+                    wrapped = self.max;
+                }
+                return if wrapped.abs() < 1e-4 { 0.0 } else { wrapped };
+            }
+        }
+        let clamped = snapped.clamp(self.min, self.max);
+        if clamped.abs() < 1e-4 { 0.0 } else { clamped }
     }
 
     pub fn format_display(&self, value: f32) -> String {
@@ -298,6 +320,32 @@ impl<K: Copy + Eq> ScrubberState<K> {
                 ScrubKeyOutcome::LiveUpdate(edit.id, next)
             }
             _ => {
+                let is_minus = key_char == Some("-") || key == "-";
+                if is_minus && edit.spec.min < 0.0 {
+                    if edit.replace_on_first_digit {
+                        edit.buffer.clear();
+                        edit.buffer.push('-');
+                        edit.replace_on_first_digit = false;
+                        return ScrubKeyOutcome::Editing;
+                    }
+                    if edit.buffer.is_empty() {
+                        edit.buffer.push('-');
+                        return ScrubKeyOutcome::Editing;
+                    }
+                    if edit.buffer.starts_with('-') {
+                        edit.buffer.remove(0);
+                    } else {
+                        edit.buffer.insert(0, '-');
+                    }
+                    if let Ok(parsed) = edit.buffer.parse::<f32>()
+                        && parsed >= edit.spec.min
+                        && parsed <= edit.spec.max
+                    {
+                        return ScrubKeyOutcome::LiveUpdate(edit.id, edit.spec.clamp_snap(parsed));
+                    }
+                    return ScrubKeyOutcome::Editing;
+                }
+
                 let digit_char = key_char
                     .and_then(|s| s.chars().next())
                     .filter(|c| c.is_ascii_digit())
@@ -312,7 +360,8 @@ impl<K: Copy + Eq> ScrubberState<K> {
                         edit.buffer.clear();
                         edit.replace_on_first_digit = false;
                     }
-                    if edit.buffer.len() < 4 {
+                    let max_len = if edit.spec.min < 0.0 { 5 } else { 4 };
+                    if edit.buffer.len() < max_len {
                         edit.buffer.push(ch);
                     }
                     if let Ok(parsed) = edit.buffer.parse::<f32>()
@@ -504,5 +553,70 @@ mod tests {
             st.handle_key_down("escape", None, false),
             ScrubKeyOutcome::Cancelled(3, 75.0)
         );
+    }
+
+    #[test]
+    fn signed_wrapping_rotation_supports_negative_scroll_drag_typing_and_wrap() {
+        let mut st = ScrubberState::<u8>::default();
+        let rot = ScrubberSpec::new(-180.0, 180.0, 1.0, 3.0, "°").with_wrap();
+
+        // Scroll down from 0° goes smoothly negative (-1°, Shift -> -5°)
+        assert_eq!(st.apply_scroll(0.0, -1.0, false, rot), Some(-1.0));
+        assert_eq!(st.apply_scroll(0.0, -1.0, true, rot), Some(-5.0));
+        // Wrapping across ±180° stays continuous
+        assert_eq!(st.apply_scroll(-180.0, -1.0, false, rot), Some(179.0));
+        assert_eq!(st.apply_scroll(180.0, 1.0, false, rot), Some(-179.0));
+        assert_eq!(rot.format_display(-15.0), "-15°");
+        assert_eq!(rot.format_display(-180.0), "-180°");
+
+        // Dragging down/left from 0° goes negative
+        st.begin_pointer(4, 100.0, 100.0, 0.0, rot);
+        assert_eq!(st.update_pointer(55.0, 100.0, false), Some((4, -15.0)));
+        assert_eq!(st.finish_pointer(), ScrubPointerEnd::FinishedDrag(4));
+
+        // Clicking and typing `-15` + Enter commits -15° with live preview
+        st.begin_pointer(4, 50.0, 50.0, 0.0, rot);
+        assert_eq!(st.finish_pointer(), ScrubPointerEnd::EnteredTyping(4));
+        assert_eq!(
+            st.handle_key_down("-", Some("-"), false),
+            ScrubKeyOutcome::Editing
+        );
+        assert_eq!(st.typing_buffer(4), Some("-"));
+        assert_eq!(
+            st.handle_key_down("1", Some("1"), false),
+            ScrubKeyOutcome::LiveUpdate(4, -1.0)
+        );
+        assert_eq!(
+            st.handle_key_down("5", Some("5"), false),
+            ScrubKeyOutcome::LiveUpdate(4, -15.0)
+        );
+        assert_eq!(
+            st.handle_key_down("enter", None, false),
+            ScrubKeyOutcome::Committed(4, -15.0)
+        );
+
+        // Pressing `-` toggles sign of an existing typed number
+        st.begin_pointer(4, 50.0, 50.0, 0.0, rot);
+        st.finish_pointer();
+        st.handle_key_down("3", Some("3"), false);
+        st.handle_key_down("0", Some("0"), false);
+        assert_eq!(
+            st.handle_key_down("-", Some("-"), false),
+            ScrubKeyOutcome::LiveUpdate(4, -30.0)
+        );
+        assert_eq!(
+            st.handle_key_down("-", Some("-"), false),
+            ScrubKeyOutcome::LiveUpdate(4, 30.0)
+        );
+
+        // Non-negative scrubber ignores `-`
+        let pos = ScrubberSpec::new(1.0, 48.0, 1.0, 4.0, "px");
+        st.begin_pointer(5, 10.0, 10.0, 4.0, pos);
+        st.finish_pointer();
+        assert_eq!(
+            st.handle_key_down("-", Some("-"), false),
+            ScrubKeyOutcome::Editing
+        );
+        assert_eq!(st.typing_buffer(5), Some("4"));
     }
 }

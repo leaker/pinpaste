@@ -7,6 +7,82 @@ use crate::geometry::Vec2;
 /// Distance (logical pixels) above the top-center edge where the circular rotation handle sits.
 pub const ROTATE_HANDLE_OFFSET: f32 = 24.0;
 
+/// Which color channels (`stroke`/primary, `fill`/background, `outline`/effect) genuinely affect
+/// rendered pixels for a given `(AnnotationTool, AnnotationStyle)` right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveColorTargets {
+    pub stroke: bool,
+    pub fill: bool,
+    pub outline: bool,
+}
+
+impl ActiveColorTargets {
+    pub const fn count(self) -> usize {
+        (self.stroke as usize) + (self.fill as usize) + (self.outline as usize)
+    }
+
+    pub const fn any(self) -> bool {
+        self.stroke || self.fill || self.outline
+    }
+}
+
+/// Compute the exact set of active color channels that genuinely affect rendered pixels for
+/// `(tool, style)` — guaranteeing zero dead or no-op color buttons in the toolbar.
+pub fn active_color_targets(tool: AnnotationTool, style: &AnnotationStyle) -> ActiveColorTargets {
+    match tool {
+        AnnotationTool::Mosaic
+        | AnnotationTool::GaussianBlur
+        | AnnotationTool::Eraser
+        | AnnotationTool::Select => ActiveColorTargets {
+            stroke: false,
+            fill: false,
+            outline: false,
+        },
+        AnnotationTool::Rect | AnnotationTool::Ellipse => ActiveColorTargets {
+            stroke: style.has_stroke(),
+            fill: style.has_fill(),
+            outline: style.outline_width > 0.5,
+        },
+        AnnotationTool::Text => ActiveColorTargets {
+            stroke: true,
+            fill: style.text_bg != TextBackground::None,
+            outline: matches!(style.text_effect, TextEffect::Glow | TextEffect::Emboss3d)
+                || style.outline_width > 0.5,
+        },
+        AnnotationTool::StepNumber => ActiveColorTargets {
+            stroke: true,
+            fill: false,
+            outline: true,
+        },
+        AnnotationTool::Arrow
+        | AnnotationTool::Polyline
+        | AnnotationTool::Brush
+        | AnnotationTool::Highlighter => ActiveColorTargets {
+            stroke: true,
+            fill: false,
+            outline: style.outline_width > 0.5,
+        },
+        AnnotationTool::Spotlight => ActiveColorTargets {
+            stroke: true,
+            fill: false,
+            outline: false,
+        },
+    }
+}
+
+/// Normalize any angle in degrees into the signed `[-180, 180]` range (`0°` = upright,
+/// negative = counter-clockwise, positive = clockwise). Exact `-180°` is preserved.
+pub fn normalize_signed_degrees(deg: f32) -> f32 {
+    if (deg + 180.0).abs() < 1e-4 {
+        return -180.0;
+    }
+    let mut d = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if d <= -180.0 + 1e-4 {
+        d = 180.0;
+    }
+    if d.abs() < 1e-4 { 0.0 } else { d }
+}
+
 /// Rotate `pt` clockwise by `rad` radians around `pivot` (screen Y-down coordinate space).
 #[inline]
 pub fn rotate_vec2(pt: Vec2, pivot: Vec2, rad: f32) -> Vec2 {
@@ -1372,9 +1448,9 @@ impl AnnotationItem {
         }
     }
 
-    /// Rotation angle normalized into `[0, 360)` degrees.
+    /// Signed rotation angle normalized into `[-180, 180]` degrees (`0°` = upright, negative = CCW, positive = CW).
     pub fn rotation_degrees(&self) -> f32 {
-        self.rotation_rad.to_degrees().rem_euclid(360.0)
+        normalize_signed_degrees(self.rotation_rad.to_degrees())
     }
 
     /// Geometric center of this annotation before rotation (its rotation pivot).
@@ -1857,7 +1933,7 @@ impl AnnotationItem {
             angle = (angle / step).round() * step;
         }
         let mut after = before.clone();
-        after.rotation_rad = angle.rem_euclid(std::f32::consts::TAU);
+        after.rotation_rad = normalize_signed_degrees(angle.to_degrees()).to_radians();
         after
     }
 
@@ -2597,11 +2673,24 @@ mod tests {
         let p1 = centered.pivot().unwrap();
         assert!((p0.x - p1.x).hypot(p0.y - p1.y) < 0.05);
 
-        // Rotate with Shift snaps cleanly to 15° steps
+        // Rotate with Shift snaps cleanly to 15° steps (both clockwise and counter-clockwise!)
         let pivot = rect.pivot().unwrap();
-        let rotated =
+        let rotated_cw =
             AnnotationItem::rotate_toward(&rect, Vec2::new(pivot.x + 100.0, pivot.y), true);
-        assert!((rotated.rotation_degrees() - 90.0).abs() < 0.1);
+        assert!((rotated_cw.rotation_degrees() - 90.0).abs() < 0.1);
+        let rotated_ccw =
+            AnnotationItem::rotate_toward(&rect, Vec2::new(pivot.x - 100.0, pivot.y), true);
+        assert!((rotated_ccw.rotation_degrees() + 90.0).abs() < 0.1);
+
+        // Signed normalization covers negative & wrap boundaries cleanly
+        assert_eq!(normalize_signed_degrees(0.0), 0.0);
+        assert_eq!(normalize_signed_degrees(-15.0), -15.0);
+        assert_eq!(normalize_signed_degrees(345.0), -15.0);
+        assert_eq!(normalize_signed_degrees(-180.0), -180.0);
+        assert_eq!(normalize_signed_degrees(180.0), 180.0);
+        assert_eq!(normalize_signed_degrees(-181.0), 179.0);
+        assert_eq!(normalize_signed_degrees(181.0), -179.0);
+        assert_eq!(normalize_signed_degrees(270.0), -90.0);
 
         // Arrow exposes draggable ArrowStart & ArrowEnd endpoint handles
         let arrow = AnnotationItem::new(
