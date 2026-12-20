@@ -792,7 +792,7 @@ pub fn render_snip_toolbar(
                 prefix_txt,
                 val,
                 spec,
-                scrubber.typing_buffer(scrub_id),
+                scrubber.typing_input(scrub_id),
                 scrubber.active_drag_id() == Some(scrub_id),
                 min_w,
                 title,

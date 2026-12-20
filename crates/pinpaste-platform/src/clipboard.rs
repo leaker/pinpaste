@@ -24,6 +24,18 @@ pub enum ClipboardPayload {
 
 pub trait ClipboardService: Send + Sync {
     fn read_pinnable_content(&self) -> PlatformResult<Option<ClipboardPayload>>;
+    /// Read raw plain text directly from the OS clipboard for standard text-input paste (`Cmd/Ctrl+V`).
+    fn read_text(&self) -> PlatformResult<Option<String>> {
+        match self.read_pinnable_content()? {
+            Some(ClipboardPayload::PlainText(t)) => Ok(Some(t)),
+            Some(ClipboardPayload::Color { source_text, .. }) => Ok(Some(source_text)),
+            Some(ClipboardPayload::Html {
+                plain_fallback: Some(t),
+                ..
+            }) => Ok(Some(t)),
+            _ => Ok(None),
+        }
+    }
     fn write_image_png(&self, png_bytes: &[u8]) -> PlatformResult<()>;
     fn write_text(&self, text: &str) -> PlatformResult<()>;
 }
@@ -167,6 +179,17 @@ impl ClipboardService for ClipboardRsService {
         }
 
         Ok(None)
+    }
+
+    fn read_text(&self) -> PlatformResult<Option<String>> {
+        let ctx = ClipboardContext::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
+        if !ctx.has(ContentFormat::Text) {
+            return Ok(None);
+        }
+        match ctx.get_text() {
+            Ok(t) if !t.is_empty() => Ok(Some(t)),
+            _ => Ok(None),
+        }
     }
 
     fn write_image_png(&self, png_bytes: &[u8]) -> PlatformResult<()> {

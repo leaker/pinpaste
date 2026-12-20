@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use gpui::{
-    CursorStyle, ElementId, InteractiveElement, ParentElement, ScrollDelta, Stateful,
+    CursorStyle, ElementId, InteractiveElement, Modifiers, ParentElement, ScrollDelta, Stateful,
     StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::icons::{Icon, build_tooltip};
+use crate::line_input::{LineInputState, LineKeyAction, render_line_input_spans};
 use crate::theme::ThemePalette;
 
 /// Normalize GPUI scroll deltas into a signed vertical tick direction (positive = scroll up / increase).
@@ -99,10 +100,9 @@ struct ScrubDrag<K: Copy + Eq> {
 #[derive(Debug, Clone)]
 struct ScrubEdit<K: Copy + Eq> {
     id: K,
-    buffer: String,
+    input: LineInputState,
     original_value: f32,
     spec: ScrubberSpec,
-    replace_on_first_digit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,11 +157,15 @@ impl<K: Copy + Eq> ScrubberState<K> {
         self.typing.as_ref().map(|t| t.id)
     }
 
-    pub fn typing_buffer(&self, id: K) -> Option<&str> {
+    pub fn typing_input(&self, id: K) -> Option<&LineInputState> {
         self.typing
             .as_ref()
             .filter(|t| t.id == id)
-            .map(|t| t.buffer.as_str())
+            .map(|t| &t.input)
+    }
+
+    pub fn typing_buffer(&self, id: K) -> Option<&str> {
+        self.typing_input(id).map(|i| i.text.as_str())
     }
 
     pub fn cancel_all(&mut self) {
@@ -173,7 +177,8 @@ impl<K: Copy + Eq> ScrubberState<K> {
     pub fn commit_typing(&mut self) -> Option<(K, f32)> {
         let edit = self.typing.take()?;
         let parsed = edit
-            .buffer
+            .input
+            .text
             .trim()
             .parse::<f32>()
             .ok()
@@ -238,10 +243,9 @@ impl<K: Copy + Eq> ScrubberState<K> {
         } else {
             self.typing = Some(ScrubEdit {
                 id: drag.id,
-                buffer: drag.spec.format_edit(drag.start_value),
+                input: LineInputState::new(drag.spec.format_edit(drag.start_value), true),
                 original_value: drag.start_value,
                 spec: drag.spec,
-                replace_on_first_digit: true,
             });
             ScrubPointerEnd::EnteredTyping(drag.id)
         }
@@ -265,113 +269,146 @@ impl<K: Copy + Eq> ScrubberState<K> {
         let mult = if shift { 5.0 } else { 1.0 };
         let next = spec.clamp_snap(current_value + dir * spec.step * mult);
         if let Some(ref mut edit) = self.typing {
-            edit.buffer = edit.spec.format_edit(next);
-            edit.replace_on_first_digit = true;
+            edit.input.set_text(edit.spec.format_edit(next), true);
         }
         Some(next)
     }
 
-    /// Handle keyboard events while typing into a scrubber pill.
+    /// Handle keyboard events while typing into a scrubber pill with full native/VSCode editing
+    /// shortcuts (`Cmd/Ctrl+A/C/X/V`, arrow/word/line navigation, selection, `Backspace`/`Delete`,
+    /// `↑`/`↓` step, `-` sign toggle, `Enter` commit, `Esc` cancel).
     pub fn handle_key_down(
         &mut self,
         key: &str,
         key_char: Option<&str>,
-        shift: bool,
+        mods: Modifiers,
+        read_clipboard: impl FnOnce() -> Option<String>,
+        write_clipboard: impl FnOnce(&str),
     ) -> ScrubKeyOutcome<K> {
         let Some(edit) = self.typing.as_mut() else {
             return ScrubKeyOutcome::Ignored;
         };
-        match key {
+        let key_lc = key.to_ascii_lowercase();
+        match key_lc.as_str() {
             "enter" => {
                 let edit = self.typing.take().unwrap();
                 let parsed = edit
-                    .buffer
+                    .input
+                    .text
                     .trim()
                     .parse::<f32>()
                     .ok()
                     .unwrap_or(edit.original_value);
-                ScrubKeyOutcome::Committed(edit.id, edit.spec.clamp_snap(parsed))
+                return ScrubKeyOutcome::Committed(edit.id, edit.spec.clamp_snap(parsed));
             }
             "escape" => {
                 let edit = self.typing.take().unwrap();
-                ScrubKeyOutcome::Cancelled(edit.id, edit.original_value)
-            }
-            "backspace" => {
-                if edit.replace_on_first_digit {
-                    edit.buffer.clear();
-                    edit.replace_on_first_digit = false;
-                } else {
-                    edit.buffer.pop();
-                }
-                ScrubKeyOutcome::Editing
+                return ScrubKeyOutcome::Cancelled(edit.id, edit.original_value);
             }
             "up" | "down" => {
                 let cur = edit
-                    .buffer
+                    .input
+                    .text
                     .trim()
                     .parse::<f32>()
                     .ok()
                     .unwrap_or(edit.original_value);
-                let dir = if key == "up" { 1.0 } else { -1.0 };
-                let mult = if shift { 5.0 } else { 1.0 };
+                let dir = if key_lc == "up" { 1.0 } else { -1.0 };
+                let mult = if mods.shift { 5.0 } else { 1.0 };
                 let next = edit.spec.clamp_snap(cur + dir * edit.spec.step * mult);
-                edit.buffer = edit.spec.format_edit(next);
-                edit.replace_on_first_digit = false;
-                ScrubKeyOutcome::LiveUpdate(edit.id, next)
+                edit.input.set_text(edit.spec.format_edit(next), false);
+                return ScrubKeyOutcome::LiveUpdate(edit.id, next);
             }
-            _ => {
-                let is_minus = key_char == Some("-") || key == "-";
-                if is_minus && edit.spec.min < 0.0 {
-                    if edit.replace_on_first_digit {
-                        edit.buffer.clear();
-                        edit.buffer.push('-');
-                        edit.replace_on_first_digit = false;
-                        return ScrubKeyOutcome::Editing;
-                    }
-                    if edit.buffer.is_empty() {
-                        edit.buffer.push('-');
-                        return ScrubKeyOutcome::Editing;
-                    }
-                    if edit.buffer.starts_with('-') {
-                        edit.buffer.remove(0);
-                    } else {
-                        edit.buffer.insert(0, '-');
-                    }
-                    if let Ok(parsed) = edit.buffer.parse::<f32>()
-                        && parsed >= edit.spec.min
-                        && parsed <= edit.spec.max
-                    {
-                        return ScrubKeyOutcome::LiveUpdate(edit.id, edit.spec.clamp_snap(parsed));
-                    }
-                    return ScrubKeyOutcome::Editing;
-                }
+            _ => {}
+        }
 
-                let digit_char = key_char
-                    .and_then(|s| s.chars().next())
-                    .filter(|c| c.is_ascii_digit())
-                    .or_else(|| {
-                        (key.len() == 1)
-                            .then(|| key.chars().next())
-                            .flatten()
-                            .filter(|c| c.is_ascii_digit())
-                    });
-                if let Some(ch) = digit_char {
-                    if edit.replace_on_first_digit {
-                        edit.buffer.clear();
-                        edit.replace_on_first_digit = false;
-                    }
-                    let max_len = if edit.spec.min < 0.0 { 5 } else { 4 };
-                    if edit.buffer.len() < max_len {
-                        edit.buffer.push(ch);
-                    }
-                    if let Ok(parsed) = edit.buffer.parse::<f32>()
-                        && parsed >= edit.spec.min
-                        && parsed <= edit.spec.max
-                    {
-                        return ScrubKeyOutcome::LiveUpdate(edit.id, edit.spec.clamp_snap(parsed));
-                    }
+        // Dedicated `-` handling for signed scrubbers (e.g. `-180°..=180°` rotation):
+        // replaces selection with `-` when all-selected, inserts `-` when empty, or toggles sign.
+        let is_plain_minus =
+            !mods.platform && !mods.control && !mods.alt && (key_char == Some("-") || key == "-");
+        if is_plain_minus {
+            if edit.spec.min < 0.0 {
+                if edit.input.is_all_selected() || edit.input.text.is_empty() {
+                    edit.input.set_text("-".into(), false);
                     return ScrubKeyOutcome::Editing;
                 }
+                if edit.input.text.starts_with('-') {
+                    edit.input.text.remove(0);
+                    edit.input.cursor = edit.input.cursor.saturating_sub(1);
+                    if let Some(a) = edit.input.selection_anchor {
+                        edit.input.selection_anchor = Some(a.saturating_sub(1));
+                    }
+                } else {
+                    edit.input.text.insert(0, '-');
+                    edit.input.cursor += 1;
+                    if let Some(a) = edit.input.selection_anchor {
+                        edit.input.selection_anchor = Some(a + 1);
+                    }
+                }
+                if let Ok(parsed) = edit.input.text.parse::<f32>()
+                    && parsed >= edit.spec.min
+                    && parsed <= edit.spec.max
+                {
+                    return ScrubKeyOutcome::LiveUpdate(edit.id, edit.spec.clamp_snap(parsed));
+                }
+            }
+            return ScrubKeyOutcome::Editing;
+        }
+
+        let max_len = if edit.spec.min < 0.0 { 5 } else { 4 };
+        let allow_neg = edit.spec.min < 0.0;
+        let action = edit
+            .input
+            .handle_key_parts(key, key_char, mods, "", max_len, |ch| {
+                ch.is_ascii_digit().then_some(ch)
+            });
+
+        let eval_live = |edit: &ScrubEdit<K>| -> ScrubKeyOutcome<K> {
+            if let Ok(parsed) = edit.input.text.trim().parse::<f32>()
+                && parsed >= edit.spec.min
+                && parsed <= edit.spec.max
+            {
+                ScrubKeyOutcome::LiveUpdate(edit.id, edit.spec.clamp_snap(parsed))
+            } else {
+                ScrubKeyOutcome::Editing
+            }
+        };
+
+        match action {
+            LineKeyAction::Copy(txt) => {
+                write_clipboard(&txt);
+                ScrubKeyOutcome::Editing
+            }
+            LineKeyAction::Cut(txt) => {
+                write_clipboard(&txt);
+                eval_live(edit)
+            }
+            LineKeyAction::RequestPaste => {
+                let Some(raw) = read_clipboard() else {
+                    return ScrubKeyOutcome::Editing;
+                };
+                let trimmed = raw
+                    .trim()
+                    .trim_start_matches('#')
+                    .trim_end_matches("px")
+                    .trim_end_matches('%')
+                    .trim_end_matches('°')
+                    .trim();
+                let mut clean = String::new();
+                for (idx, ch) in trimmed.chars().enumerate() {
+                    if ch == '-' && idx == 0 && allow_neg {
+                        clean.push('-');
+                    } else if ch.is_ascii_digit() {
+                        clean.push(ch);
+                    }
+                }
+                if !clean.is_empty() {
+                    edit.input.insert_str(&clean, max_len);
+                }
+                eval_live(edit)
+            }
+            LineKeyAction::Edited => eval_live(edit),
+            LineKeyAction::CursorMoved | LineKeyAction::Consumed | LineKeyAction::Unhandled => {
                 ScrubKeyOutcome::Editing
             }
         }
@@ -387,14 +424,14 @@ pub fn scrubber_pill(
     prefix_text: Option<&'static str>,
     value: f32,
     spec: ScrubberSpec,
-    typing_buffer: Option<&str>,
+    typing_input: Option<&LineInputState>,
     is_dragging: bool,
     min_width: f32,
     tooltip_title: String,
     scrubber_hint: &str,
     palette: ThemePalette,
 ) -> Stateful<gpui::Div> {
-    let is_typing = typing_buffer.is_some();
+    let is_typing = typing_input.is_some();
     let active = is_typing || is_dragging;
     let tip = format!("{tooltip_title} · {scrubber_hint}");
 
@@ -455,15 +492,8 @@ pub fn scrubber_pill(
         );
     }
 
-    if let Some(buf) = typing_buffer {
-        left_group = left_group.child(
-            div()
-                .flex()
-                .items_center()
-                .text_color(palette.control_active_text)
-                .child(buf.to_string())
-                .child(div().text_color(palette.accent).child("|")),
-        );
+    if let Some(input) = typing_input {
+        left_group = left_group.child(render_line_input_spans(input, None, palette));
     } else {
         left_group = left_group.child(
             div()
@@ -517,6 +547,17 @@ mod tests {
     fn click_enters_typing_mode_and_parses_multi_digit_values() {
         let mut st = ScrubberState::<u8>::default();
         let spec = ScrubberSpec::new(10.0, 96.0, 1.0, 4.0, "px");
+        let none = Modifiers::none();
+        #[cfg(target_os = "macos")]
+        let cmd = Modifiers {
+            platform: true,
+            ..Modifiers::none()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let cmd = Modifiers {
+            control: true,
+            ..Modifiers::none()
+        };
 
         st.begin_pointer(2, 50.0, 50.0, 18.0, spec);
         assert_eq!(st.finish_pointer(), ScrubPointerEnd::EnteredTyping(2));
@@ -524,19 +565,28 @@ mod tests {
 
         // First digit replaces pre-selected "18" -> "2" (not prematurely clamped to 10!)
         assert_eq!(
-            st.handle_key_down("2", Some("2"), false),
+            st.handle_key_down("2", Some("2"), none, || None, |_| {}),
             ScrubKeyOutcome::Editing
         );
         assert_eq!(st.typing_buffer(2), Some("2"));
 
         // Second digit completes "24" -> live updates immediately!
         assert_eq!(
-            st.handle_key_down("4", Some("4"), false),
+            st.handle_key_down("4", Some("4"), none, || None, |_| {}),
             ScrubKeyOutcome::LiveUpdate(2, 24.0)
         );
+        // Cmd/Ctrl+A + Cmd/Ctrl+C copies "24"; Cmd/Ctrl+V pastes "48px" -> 48
+        let mut clip = String::new();
+        st.handle_key_down("a", Some("a"), cmd, || None, |_| {});
+        st.handle_key_down("c", Some("c"), cmd, || None, |t| clip = t.to_string());
+        assert_eq!(clip, "24");
         assert_eq!(
-            st.handle_key_down("enter", None, false),
-            ScrubKeyOutcome::Committed(2, 24.0)
+            st.handle_key_down("v", Some("v"), cmd, || Some("48px".into()), |_| {}),
+            ScrubKeyOutcome::LiveUpdate(2, 48.0)
+        );
+        assert_eq!(
+            st.handle_key_down("enter", None, none, || None, |_| {}),
+            ScrubKeyOutcome::Committed(2, 48.0)
         );
         assert!(!st.is_typing());
     }
@@ -545,12 +595,13 @@ mod tests {
     fn escape_cancels_typing_and_restores_original_value() {
         let mut st = ScrubberState::<u8>::default();
         let spec = ScrubberSpec::new(10.0, 100.0, 5.0, 4.0, "%");
+        let none = Modifiers::none();
 
         st.begin_pointer(3, 10.0, 10.0, 75.0, spec);
         st.finish_pointer();
-        st.handle_key_down("5", Some("5"), false);
+        st.handle_key_down("5", Some("5"), none, || None, |_| {});
         assert_eq!(
-            st.handle_key_down("escape", None, false),
+            st.handle_key_down("escape", None, none, || None, |_| {}),
             ScrubKeyOutcome::Cancelled(3, 75.0)
         );
     }
@@ -559,6 +610,17 @@ mod tests {
     fn signed_wrapping_rotation_supports_negative_scroll_drag_typing_and_wrap() {
         let mut st = ScrubberState::<u8>::default();
         let rot = ScrubberSpec::new(-180.0, 180.0, 1.0, 3.0, "°").with_wrap();
+        let none = Modifiers::none();
+        #[cfg(target_os = "macos")]
+        let cmd = Modifiers {
+            platform: true,
+            ..Modifiers::none()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let cmd = Modifiers {
+            control: true,
+            ..Modifiers::none()
+        };
 
         // Scroll down from 0° goes smoothly negative (-1°, Shift -> -5°)
         assert_eq!(st.apply_scroll(0.0, -1.0, false, rot), Some(-1.0));
@@ -578,34 +640,40 @@ mod tests {
         st.begin_pointer(4, 50.0, 50.0, 0.0, rot);
         assert_eq!(st.finish_pointer(), ScrubPointerEnd::EnteredTyping(4));
         assert_eq!(
-            st.handle_key_down("-", Some("-"), false),
+            st.handle_key_down("-", Some("-"), none, || None, |_| {}),
             ScrubKeyOutcome::Editing
         );
         assert_eq!(st.typing_buffer(4), Some("-"));
         assert_eq!(
-            st.handle_key_down("1", Some("1"), false),
+            st.handle_key_down("1", Some("1"), none, || None, |_| {}),
             ScrubKeyOutcome::LiveUpdate(4, -1.0)
         );
         assert_eq!(
-            st.handle_key_down("5", Some("5"), false),
+            st.handle_key_down("5", Some("5"), none, || None, |_| {}),
             ScrubKeyOutcome::LiveUpdate(4, -15.0)
         );
+        // Pasting `-35°` after Select All parses negative angle cleanly
+        st.handle_key_down("a", Some("a"), cmd, || None, |_| {});
         assert_eq!(
-            st.handle_key_down("enter", None, false),
-            ScrubKeyOutcome::Committed(4, -15.0)
+            st.handle_key_down("v", Some("v"), cmd, || Some("-35°".into()), |_| {}),
+            ScrubKeyOutcome::LiveUpdate(4, -35.0)
+        );
+        assert_eq!(
+            st.handle_key_down("enter", None, none, || None, |_| {}),
+            ScrubKeyOutcome::Committed(4, -35.0)
         );
 
         // Pressing `-` toggles sign of an existing typed number
         st.begin_pointer(4, 50.0, 50.0, 0.0, rot);
         st.finish_pointer();
-        st.handle_key_down("3", Some("3"), false);
-        st.handle_key_down("0", Some("0"), false);
+        st.handle_key_down("3", Some("3"), none, || None, |_| {});
+        st.handle_key_down("0", Some("0"), none, || None, |_| {});
         assert_eq!(
-            st.handle_key_down("-", Some("-"), false),
+            st.handle_key_down("-", Some("-"), none, || None, |_| {}),
             ScrubKeyOutcome::LiveUpdate(4, -30.0)
         );
         assert_eq!(
-            st.handle_key_down("-", Some("-"), false),
+            st.handle_key_down("-", Some("-"), none, || None, |_| {}),
             ScrubKeyOutcome::LiveUpdate(4, 30.0)
         );
 
@@ -614,7 +682,7 @@ mod tests {
         st.begin_pointer(5, 10.0, 10.0, 4.0, pos);
         st.finish_pointer();
         assert_eq!(
-            st.handle_key_down("-", Some("-"), false),
+            st.handle_key_down("-", Some("-"), none, || None, |_| {}),
             ScrubKeyOutcome::Editing
         );
         assert_eq!(st.typing_buffer(5), Some("4"));

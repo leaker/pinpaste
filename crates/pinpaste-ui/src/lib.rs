@@ -3,6 +3,7 @@ pub mod color_picker;
 pub mod cursor;
 pub mod gpui_compat;
 pub mod icons;
+pub mod line_input;
 pub mod permission_dialog;
 pub mod pin;
 pub mod scrubber;

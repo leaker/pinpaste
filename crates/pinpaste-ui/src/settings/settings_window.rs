@@ -368,10 +368,15 @@ impl SettingsWindowView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.scrubber.is_typing() {
+            let clip = Arc::clone(&cx.global::<AppServices>().platform.clipboard);
             match self.scrubber.handle_key_down(
                 event.keystroke.key.as_str(),
                 event.keystroke.key_char.as_deref(),
-                event.keystroke.modifiers.shift,
+                event.keystroke.modifiers,
+                || clip.read_text().ok().flatten(),
+                |txt| {
+                    let _ = clip.write_text(txt);
+                },
             ) {
                 ScrubKeyOutcome::LiveUpdate(id, val) => {
                     self.apply_scrubber_value(id, val, false, cx);
@@ -970,7 +975,7 @@ impl SettingsWindowView {
                     None,
                     mask_pct,
                     SPEC_MASK_OPACITY,
-                    self.scrubber.typing_buffer(SettingsScrubberId::MaskOpacity),
+                    self.scrubber.typing_input(SettingsScrubberId::MaskOpacity),
                     self.scrubber.active_drag_id() == Some(SettingsScrubberId::MaskOpacity),
                     52.0,
                     st.mask_opacity.clone(),
@@ -1025,7 +1030,7 @@ impl SettingsWindowView {
                     None,
                     hist_f,
                     SPEC_MAX_HISTORY,
-                    self.scrubber.typing_buffer(SettingsScrubberId::MaxHistory),
+                    self.scrubber.typing_input(SettingsScrubberId::MaxHistory),
                     self.scrubber.active_drag_id() == Some(SettingsScrubberId::MaxHistory),
                     48.0,
                     st.max_history.clone(),
@@ -1194,7 +1199,7 @@ impl SettingsWindowView {
                     pin_op_pct,
                     SPEC_PIN_OPACITY,
                     self.scrubber
-                        .typing_buffer(SettingsScrubberId::PinDefaultOpacity),
+                        .typing_input(SettingsScrubberId::PinDefaultOpacity),
                     self.scrubber.active_drag_id() == Some(SettingsScrubberId::PinDefaultOpacity),
                     52.0,
                     st.default_opacity.clone(),
@@ -1248,7 +1253,7 @@ impl SettingsWindowView {
                     None,
                     zoom_step_val,
                     SPEC_PIN_ZOOM_STEP,
-                    self.scrubber.typing_buffer(SettingsScrubberId::PinZoomStep),
+                    self.scrubber.typing_input(SettingsScrubberId::PinZoomStep),
                     self.scrubber.active_drag_id() == Some(SettingsScrubberId::PinZoomStep),
                     50.0,
                     st.zoom_step.clone(),
@@ -1433,7 +1438,7 @@ impl SettingsWindowView {
                     None,
                     jpeg_q,
                     SPEC_JPEG_QUALITY,
-                    self.scrubber.typing_buffer(SettingsScrubberId::JpegQuality),
+                    self.scrubber.typing_input(SettingsScrubberId::JpegQuality),
                     self.scrubber.active_drag_id() == Some(SettingsScrubberId::JpegQuality),
                     52.0,
                     st.jpeg_quality.clone(),

@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::annotation::{AnnotationStyle, AnnotationTool};
 use crate::color::Rgba8;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 5;
+pub const CONFIG_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -575,6 +575,20 @@ impl AppConfig {
                         .tool_styles
                         .remove(AnnotationTool::Arrow.config_key());
                 }
+            }
+            if cfg.schema_version < 6
+                && let Some(st) = cfg
+                    .snip
+                    .tool_styles
+                    .get(AnnotationTool::Polyline.config_key())
+                && st.color == Rgba8::rgb(59, 130, 246)
+                && (st.stroke_width - 3.0).abs() < 0.01
+                && st.outline_width <= 0.5
+            {
+                // Upgrade untouched legacy blue Polyline preset to studio default Red (#EF4444).
+                cfg.snip
+                    .tool_styles
+                    .remove(AnnotationTool::Polyline.config_key());
             }
             cfg.schema_version = CONFIG_SCHEMA_VERSION;
             let _ = cfg.save_atomic(path);

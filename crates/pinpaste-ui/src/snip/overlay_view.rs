@@ -1161,9 +1161,15 @@ impl SnipOverlayView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.color_picker.is_hex_typing() {
+            let clip = Arc::clone(&cx.global::<AppServices>().platform.clipboard);
             let outcome = self.color_picker.handle_hex_key(
                 event.keystroke.key.as_str(),
                 event.keystroke.key_char.as_deref(),
+                event.keystroke.modifiers,
+                || clip.read_text().ok().flatten(),
+                |txt| {
+                    let _ = clip.write_text(txt);
+                },
             );
             match outcome {
                 HexKeyOutcome::LiveUpdate(c) => {
@@ -1195,10 +1201,15 @@ impl SnipOverlayView {
         }
 
         if self.scrubber.is_typing() {
+            let clip = Arc::clone(&cx.global::<AppServices>().platform.clipboard);
             let outcome = self.scrubber.handle_key_down(
                 event.keystroke.key.as_str(),
                 event.keystroke.key_char.as_deref(),
-                event.keystroke.modifiers.shift,
+                event.keystroke.modifiers,
+                || clip.read_text().ok().flatten(),
+                |txt| {
+                    let _ = clip.write_text(txt);
+                },
             );
             match outcome {
                 ScrubKeyOutcome::LiveUpdate(id, val) => {
@@ -1260,7 +1271,8 @@ impl SnipOverlayView {
             return;
         }
 
-        let key = event.keystroke.key.as_str();
+        let key_owned = event.keystroke.key.to_ascii_lowercase();
+        let key = key_owned.as_str();
         let mods = event.keystroke.modifiers;
         let is_macos = cfg!(target_os = "macos");
         let cmd_mod = if is_macos {
@@ -1445,24 +1457,11 @@ impl SnipOverlayView {
             }
             "v" if cmd_mod => {
                 let clip = Arc::clone(&cx.global::<AppServices>().platform.clipboard);
-                let pasted = match clip.read_pinnable_content() {
-                    Ok(Some(pinpaste_platform::clipboard::ClipboardPayload::PlainText(txt))) => {
-                        Some(txt)
-                    }
-                    Ok(Some(pinpaste_platform::clipboard::ClipboardPayload::Color {
-                        source_text,
-                        ..
-                    })) => Some(source_text),
-                    Ok(Some(pinpaste_platform::clipboard::ClipboardPayload::Html {
-                        plain_fallback: Some(txt),
-                        ..
-                    })) => Some(txt),
-                    _ => None,
-                };
-                if let Some(txt) = pasted {
+                if let Ok(Some(raw)) = clip.read_text() {
+                    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
                     self.session.update(cx, |s, cx| {
                         if let Some(ref mut td) = s.text_draft {
-                            td.insert_str(&txt);
+                            td.insert_str(&normalized);
                             cx.notify();
                         }
                     });
@@ -1488,6 +1487,38 @@ impl SnipOverlayView {
                 self.session.update(cx, |s, cx| {
                     if let Some(ref mut td) = s.text_draft {
                         td.move_line_end(mods.shift);
+                        cx.notify();
+                    }
+                });
+            }
+            "b" if is_macos && mods.control => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        td.move_left(mods.shift);
+                        cx.notify();
+                    }
+                });
+            }
+            "f" if is_macos && mods.control => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        td.move_right(mods.shift);
+                        cx.notify();
+                    }
+                });
+            }
+            "h" if is_macos && mods.control => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        td.backspace();
+                        cx.notify();
+                    }
+                });
+            }
+            "d" if is_macos && mods.control => {
+                self.session.update(cx, |s, cx| {
+                    if let Some(ref mut td) = s.text_draft {
+                        td.delete_forward();
                         cx.notify();
                     }
                 });

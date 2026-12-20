@@ -461,7 +461,7 @@ impl AnnotationStyle {
                 ..Self::default()
             },
             AnnotationTool::Polyline => Self {
-                color: Rgba8::rgb(59, 130, 246),
+                color: Rgba8::rgb(239, 68, 68),
                 stroke_width: 3.0,
                 ..Self::default()
             },

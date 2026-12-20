@@ -3,15 +3,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, Styled, StyledImage,
-    Window, canvas, div, img, px, rgb, rgba,
+    AnyElement, Bounds, Context, CursorStyle, InteractiveElement, IntoElement, Modifiers,
+    MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, Styled,
+    StyledImage, Window, canvas, div, img, px, rgb, rgba,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::snip::BgraFrame;
 
 use crate::gpui_compat;
 use crate::icons::Icon;
+use crate::line_input::{LineInputState, LineKeyAction, render_line_input_spans};
 use crate::snip::SnipOverlayView;
 use crate::theme::ThemePalette;
 
@@ -47,7 +48,7 @@ pub struct ColorPickerState {
     sv_bounds: BoundsCell,
     hue_bounds: BoundsCell,
     hex_editing: bool,
-    hex_buffer: String,
+    hex_input: LineInputState,
     hex_original: Rgba8,
     sv_cached_hue: Option<i32>,
     sv_image: Option<Arc<RenderImage>>,
@@ -66,7 +67,7 @@ impl Default for ColorPickerState {
             sv_bounds: Rc::new(Cell::new(None)),
             hue_bounds: Rc::new(Cell::new(None)),
             hex_editing: false,
-            hex_buffer: String::new(),
+            hex_input: LineInputState::default(),
             hex_original: Rgba8::rgb(239, 68, 68),
             sv_cached_hue: None,
             sv_image: None,
@@ -108,7 +109,7 @@ impl ColorPickerState {
         self.open = false;
         self.dragging = None;
         self.hex_editing = false;
-        self.hex_buffer.clear();
+        self.hex_input.clear();
     }
 
     pub fn sync_external_color(&mut self, color: Rgba8) {
@@ -173,7 +174,8 @@ impl ColorPickerState {
     pub fn begin_hex_typing(&mut self) {
         let cur = self.current_color();
         self.hex_original = cur;
-        self.hex_buffer = format!("{:02X}{:02X}{:02X}", cur.r, cur.g, cur.b);
+        self.hex_input =
+            LineInputState::new(format!("{:02X}{:02X}{:02X}", cur.r, cur.g, cur.b), true);
         self.hex_editing = true;
         self.dragging = None;
     }
@@ -183,8 +185,8 @@ impl ColorPickerState {
             return None;
         }
         self.hex_editing = false;
-        let parsed = parse_hex_input(&self.hex_buffer);
-        self.hex_buffer.clear();
+        let parsed = parse_hex_input(&self.hex_input.text);
+        self.hex_input.clear();
         if let Some(c) = parsed {
             self.set_from_color(c);
             Some(c)
@@ -193,56 +195,115 @@ impl ColorPickerState {
         }
     }
 
-    pub fn handle_hex_key(&mut self, key: &str, key_char: Option<&str>) -> HexKeyOutcome {
+    pub fn handle_hex_key(
+        &mut self,
+        key: &str,
+        key_char: Option<&str>,
+        mods: Modifiers,
+        read_clipboard: impl FnOnce() -> Option<String>,
+        write_clipboard: impl FnOnce(&str),
+    ) -> HexKeyOutcome {
         if !self.hex_editing {
             return HexKeyOutcome::Ignored;
         }
-        match key {
+        match key.to_ascii_lowercase().as_str() {
             "escape" => {
                 self.hex_editing = false;
-                self.hex_buffer.clear();
+                self.hex_input.clear();
                 let orig = self.hex_original;
                 self.set_from_color(orig);
-                HexKeyOutcome::Cancelled(orig)
+                return HexKeyOutcome::Cancelled(orig);
             }
             "enter" => {
                 self.hex_editing = false;
-                let parsed = parse_hex_input(&self.hex_buffer);
-                self.hex_buffer.clear();
-                if let Some(c) = parsed {
+                let parsed = parse_hex_input(&self.hex_input.text);
+                self.hex_input.clear();
+                return if let Some(c) = parsed {
                     self.set_from_color(c);
                     HexKeyOutcome::Committed(c)
                 } else {
                     let orig = self.hex_original;
                     self.set_from_color(orig);
                     HexKeyOutcome::Cancelled(orig)
-                }
+                };
             }
-            "backspace" => {
-                self.hex_buffer.pop();
-                if let Some(c) = parse_hex_input(&self.hex_buffer) {
+            _ => {}
+        }
+
+        let action = self
+            .hex_input
+            .handle_key_parts(key, key_char, mods, "#", 6, |ch| {
+                ch.is_ascii_hexdigit().then(|| ch.to_ascii_uppercase())
+            });
+        match action {
+            LineKeyAction::Copy(txt) => {
+                write_clipboard(&txt);
+                HexKeyOutcome::Editing
+            }
+            LineKeyAction::Cut(txt) => {
+                write_clipboard(&txt);
+                if let Some(c) = parse_hex_input(&self.hex_input.text) {
                     self.set_from_color(c);
                     HexKeyOutcome::LiveUpdate(c)
                 } else {
                     HexKeyOutcome::Editing
                 }
             }
-            _ => {
-                let Some(ch) = key_char.and_then(|s| s.chars().next()) else {
-                    return HexKeyOutcome::Ignored;
+            LineKeyAction::RequestPaste => {
+                let Some(raw) = read_clipboard() else {
+                    return HexKeyOutcome::Editing;
                 };
-                if ch.is_ascii_hexdigit() && self.hex_buffer.len() < 6 {
-                    self.hex_buffer.push(ch.to_ascii_uppercase());
-                    if let Some(c) = parse_hex_input(&self.hex_buffer) {
-                        self.set_from_color(c);
-                        HexKeyOutcome::LiveUpdate(c)
-                    } else {
-                        HexKeyOutcome::Editing
+                let trimmed = raw.trim();
+                // Full color paste (e.g. `#3B82F6`, `#F0A`, `rgb(59, 130, 246)`, `hsl(...)`)
+                if (self.hex_input.is_all_selected() || self.hex_input.text.is_empty())
+                    && let Some(parsed) = Rgba8::parse_str(trimmed)
+                {
+                    self.hex_input.set_text(
+                        format!("{:02X}{:02X}{:02X}", parsed.r, parsed.g, parsed.b),
+                        false,
+                    );
+                    self.set_from_color(parsed);
+                    return HexKeyOutcome::LiveUpdate(parsed);
+                }
+                let stripped = trimmed
+                    .strip_prefix('#')
+                    .or_else(|| trimmed.strip_prefix("0x"))
+                    .or_else(|| trimmed.strip_prefix("0X"))
+                    .unwrap_or(trimmed);
+                let hex_only: String = stripped
+                    .chars()
+                    .filter(|c| c.is_ascii_hexdigit())
+                    .map(|c| c.to_ascii_uppercase())
+                    .collect();
+                if hex_only.is_empty() {
+                    if let Some(parsed) = Rgba8::parse_str(trimmed) {
+                        self.hex_input.set_text(
+                            format!("{:02X}{:02X}{:02X}", parsed.r, parsed.g, parsed.b),
+                            false,
+                        );
+                        self.set_from_color(parsed);
+                        return HexKeyOutcome::LiveUpdate(parsed);
                     }
+                    return HexKeyOutcome::Editing;
+                }
+                self.hex_input.insert_str(&hex_only, 6);
+                if let Some(c) = parse_hex_input(&self.hex_input.text) {
+                    self.set_from_color(c);
+                    HexKeyOutcome::LiveUpdate(c)
                 } else {
-                    HexKeyOutcome::Ignored
+                    HexKeyOutcome::Editing
                 }
             }
+            LineKeyAction::Edited => {
+                if let Some(c) = parse_hex_input(&self.hex_input.text) {
+                    self.set_from_color(c);
+                    HexKeyOutcome::LiveUpdate(c)
+                } else {
+                    HexKeyOutcome::Editing
+                }
+            }
+            LineKeyAction::CursorMoved | LineKeyAction::Consumed => HexKeyOutcome::Editing,
+            LineKeyAction::Unhandled => HexKeyOutcome::Ignored,
         }
     }
 
@@ -294,10 +355,13 @@ impl ColorPickerState {
         let preview = self.current_color();
         let preview_hex =
             ((preview.r as u32) << 16) | ((preview.g as u32) << 8) | (preview.b as u32);
-        let hex_display = if self.hex_editing {
-            format!("#{}|", self.hex_buffer)
+        let hex_display: AnyElement = if self.hex_editing {
+            render_line_input_spans(&self.hex_input, Some("#"), palette)
         } else {
-            format!("#{preview_hex:06X}")
+            div()
+                .text_color(palette.text_primary)
+                .child(format!("#{preview_hex:06X}"))
+                .into_any_element()
         };
 
         let sv_x = (self.sat * SV_WIDTH).clamp(0.0, SV_WIDTH);
@@ -719,20 +783,65 @@ mod tests {
     #[test]
     fn hex_typing_parses_and_cancels_cleanly() {
         let mut cp = ColorPickerState::default();
+        let mut clip = String::new();
+        let none = Modifiers::none();
+        #[cfg(target_os = "macos")]
+        let cmd = Modifiers {
+            platform: true,
+            ..Modifiers::none()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let cmd = Modifiers {
+            control: true,
+            ..Modifiers::none()
+        };
+
         cp.open_with(Rgba8::rgb(239, 68, 68));
         cp.begin_hex_typing();
         assert!(cp.is_hex_typing());
-        for _ in 0..6 {
-            cp.handle_hex_key("backspace", None);
-        }
+        // Initial click pre-selects all 6 hex digits so Cmd/Ctrl+C copies `#EF4444` cleanly
+        // without leaking `'C'` into the buffer.
+        cp.handle_hex_key("c", Some("c"), cmd, || None, |t| clip = t.to_string());
+        assert_eq!(clip, "#EF4444");
+        assert_eq!(cp.hex_input.text, "EF4444");
+
+        // Typing replaces pre-selected text cleanly
         for ch in ['1', '0', 'B', '9', '8', '1'] {
             let s = ch.to_string();
-            cp.handle_hex_key(&s, Some(&s));
+            cp.handle_hex_key(&s, Some(&s), none, || None, |_| {});
         }
         assert_eq!(
-            cp.handle_hex_key("enter", None),
+            cp.handle_hex_key("enter", None, none, || None, |_| {}),
             HexKeyOutcome::Committed(Rgba8::rgb(0x10, 0xB9, 0x81))
         );
         assert_eq!(cp.current_color(), Rgba8::rgb(0x10, 0xB9, 0x81));
+
+        // Cmd/Ctrl+A + Cmd/Ctrl+V pastes `#3B82F6` or `rgb(59, 130, 246)` immediately
+        cp.begin_hex_typing();
+        cp.handle_hex_key("a", Some("a"), cmd, || None, |_| {});
+        assert_eq!(cp.hex_input.text, "10B981");
+        assert_eq!(
+            cp.handle_hex_key(
+                "v",
+                Some("v"),
+                cmd,
+                || Some("rgb(59, 130, 246)".into()),
+                |_| {},
+            ),
+            HexKeyOutcome::LiveUpdate(Rgba8::rgb(59, 130, 246))
+        );
+        assert_eq!(cp.hex_input.text, "3B82F6");
+
+        // Left arrow + Backspace + '0' edits individual digits in-place
+        cp.handle_hex_key("left", None, none, || None, |_| {});
+        cp.handle_hex_key("backspace", None, none, || None, |_| {});
+        cp.handle_hex_key("0", Some("0"), none, || None, |_| {});
+        assert_eq!(cp.hex_input.text, "3B8206");
+
+        // Escape cancels and restores original color
+        assert_eq!(
+            cp.handle_hex_key("escape", None, none, || None, |_| {}),
+            HexKeyOutcome::Cancelled(Rgba8::rgb(0x10, 0xB9, 0x81))
+        );
     }
 }
