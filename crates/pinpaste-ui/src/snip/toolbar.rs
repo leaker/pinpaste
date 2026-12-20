@@ -81,6 +81,100 @@ fn color_to_u32(c: Rgba8) -> u32 {
     ((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32)
 }
 
+/// Horizontal anchoring mode for the floating snip toolbar & sub-toolbar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ToolbarHAnchor {
+    /// Selection is near the left monitor edge: squeeze flush to `left` margin (`items_start`).
+    LeftClamped { left: f32 },
+    /// Plenty of space on both sides: symmetric span centered dead-on the selection (`items_center`).
+    Centered { left: f32, width: f32 },
+    /// Selection is near the right monitor edge: squeeze flush to `right` margin (`items_end`).
+    RightClamped { right: f32 },
+}
+
+/// Vertical anchoring mode for the floating snip toolbar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ToolbarVAnchor {
+    /// Outside below the selection (`top = rel_bottom + 8px`).
+    Below { top: f32, space_below_bar: f32 },
+    /// Outside above the selection (`bottom = mon_h - rel_top + 8px`), keeping exact 8px clearance
+    /// regardless of 1-row vs 2-row sub-toolbar height.
+    Above { bottom: f32, space_below_bar: f32 },
+    /// Inside the selection near its bottom edge (used for fullscreen or full-height selections),
+    /// anchored via `bottom` so expanding sub-toolbars never clip at the screen bottom.
+    InsideBottom { bottom: f32, space_below_bar: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolbarPlacement {
+    pub horizontal: ToolbarHAnchor,
+    pub vertical: ToolbarVAnchor,
+}
+
+/// Compute horizontal centering (with automatic left/right edge squeezing only when needed)
+/// and vertical below / above / inside-bottom placement relative to the active monitor.
+pub fn compute_toolbar_placement(
+    mon: LogicalRect,
+    full_selection: LogicalRect,
+    bar_w: f32,
+    total_h: f32,
+) -> ToolbarPlacement {
+    const EDGE_MARGIN: f32 = 8.0;
+    const GAP: f32 = 8.0;
+    const INSIDE_BOTTOM_MARGIN: f32 = 16.0;
+
+    let visible_sel = full_selection.intersect(mon).unwrap_or(full_selection);
+    let rel_left = (visible_sel.x - mon.x).clamp(0.0, mon.width);
+    let rel_right = (visible_sel.right() - mon.x).clamp(0.0, mon.width);
+    let rel_top = (visible_sel.y - mon.y).clamp(0.0, mon.height);
+    let rel_bottom = (visible_sel.bottom() - mon.y).clamp(0.0, mon.height);
+
+    let sel_center_x = (rel_left + rel_right) * 0.5;
+    let avail_left = (sel_center_x - EDGE_MARGIN).max(0.0);
+    let avail_right = (mon.width - EDGE_MARGIN - sel_center_x).max(0.0);
+    let needed_half = bar_w * 0.5;
+
+    let horizontal = if avail_left >= needed_half && avail_right >= needed_half {
+        let half_span = avail_left.min(avail_right);
+        ToolbarHAnchor::Centered {
+            left: sel_center_x - half_span,
+            width: half_span * 2.0,
+        }
+    } else if avail_left <= avail_right {
+        ToolbarHAnchor::LeftClamped { left: EDGE_MARGIN }
+    } else {
+        ToolbarHAnchor::RightClamped { right: EDGE_MARGIN }
+    };
+
+    let vertical = if rel_bottom + GAP + total_h <= mon.height - EDGE_MARGIN {
+        let top = rel_bottom + GAP;
+        ToolbarVAnchor::Below {
+            top,
+            space_below_bar: (mon.height - (top + total_h + 12.0)).max(0.0),
+        }
+    } else if rel_top - GAP - total_h >= EDGE_MARGIN {
+        let bottom = (mon.height - (rel_top - GAP)).max(EDGE_MARGIN);
+        ToolbarVAnchor::Above {
+            bottom,
+            space_below_bar: (bottom - 12.0).max(0.0),
+        }
+    } else {
+        let inside_bottom = (mon.height - rel_bottom + INSIDE_BOTTOM_MARGIN).clamp(
+            INSIDE_BOTTOM_MARGIN,
+            (mon.height - total_h - EDGE_MARGIN).max(INSIDE_BOTTOM_MARGIN),
+        );
+        ToolbarVAnchor::InsideBottom {
+            bottom: inside_bottom,
+            space_below_bar: (inside_bottom - 12.0).max(0.0),
+        }
+    };
+
+    ToolbarPlacement {
+        horizontal,
+        vertical,
+    }
+}
+
 /// Render the icon-driven floating annotation toolbar + pro studio style bar anchored to the selection.
 /// Supports per-tool independent styles, dual stroke/fill colors, Inside/Center/Outside borders,
 /// Hollow/Filled/Stroke+Fill, Solid/Dashed lines, Single/Double/Tapered arrows, Text pills, Spotlight,
@@ -147,10 +241,16 @@ pub fn render_snip_toolbar(
         other => other,
     };
 
-    const PRIMARY_W: f32 = 638.0;
+    const PRIMARY_W: f32 = 626.0;
     let est_w = match inspector_tool {
         Some(AnnotationTool::Rect | AnnotationTool::Ellipse | AnnotationTool::Text) => 768.0,
-        Some(AnnotationTool::Arrow) => 730.0,
+        Some(AnnotationTool::Arrow) => 720.0,
+        Some(
+            AnnotationTool::Polyline
+            | AnnotationTool::Brush
+            | AnnotationTool::Highlighter
+            | AnnotationTool::StepNumber,
+        ) => 650.0,
         _ => PRIMARY_W,
     };
     const TOOLBAR_H: f32 = 38.0;
@@ -165,18 +265,7 @@ pub fn render_snip_toolbar(
         (true, true) => TOOLBAR_H + 74.0,
     };
 
-    let rel_right = full_selection.right() - mon.x;
-    let rel_top = full_selection.y - mon.y;
-    let rel_bottom = full_selection.bottom() - mon.y;
-
-    let left = (rel_right - est_w).clamp(8.0, (mon.width - est_w - 8.0).max(8.0));
-    let top = if rel_bottom + 8.0 + total_h <= mon.height - 8.0 {
-        rel_bottom + 8.0
-    } else if rel_top - 8.0 - total_h >= 8.0 {
-        rel_top - 8.0 - total_h
-    } else {
-        (rel_bottom - total_h - 8.0).clamp(8.0, (mon.height - total_h - 8.0).max(8.0))
-    };
+    let placement = compute_toolbar_placement(mon, full_selection, est_w, total_h);
 
     #[cfg(target_os = "macos")]
     let (k_undo, k_redo, k_save, k_save_as, k_pin, k_copy) =
@@ -232,6 +321,8 @@ pub fn render_snip_toolbar(
     ];
 
     let mut primary_row = div()
+        .id("snip-toolbar-primary")
+        .cursor(CursorStyle::Arrow)
         .flex()
         .items_center()
         .gap_0p5()
@@ -241,7 +332,21 @@ pub fn render_snip_toolbar(
         .border_1()
         .border_color(palette.toolbar_border)
         .bg(palette.toolbar_bg)
-        .shadow_md();
+        .shadow_md()
+        .on_hover(cx.listener(|this, hovered, _, cx| {
+            this.set_toolbar_row_hover(1, *hovered, cx);
+        }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.finish_scrubber_if_active(cx);
+                this.finish_color_picker_drag_if_active(cx);
+                cx.stop_propagation();
+            }),
+        );
 
     for (idx, (tool, icon, label, shortcut)) in tools.into_iter().enumerate() {
         let selected = active_tool == Some(tool);
@@ -492,36 +597,37 @@ pub fn render_snip_toolbar(
                 .child(Icon::Check.render(16.0, white)),
         );
 
-    let mut wrapper = div()
-        .id("snip-toolbar-wrapper")
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .cursor(CursorStyle::Arrow)
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap_1()
-        .on_hover(cx.listener(|this, hovered, _, cx| {
-            this.set_pointer_over_toolbar(*hovered, cx);
-        }))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.finish_scrubber_if_active(cx);
-                this.finish_color_picker_drag_if_active(cx);
-                cx.stop_propagation();
-            }),
-        )
-        .child(primary_row);
+    // Non-interactive positioning container: centers primary & sub-toolbar symmetrically on the
+    // selection when space permits (clicks in empty wings pass straight through to the canvas),
+    // and smoothly clamps flush left/right only when near a monitor edge.
+    let mut wrapper = div().absolute().flex().flex_col().gap_1();
+    wrapper = match placement.horizontal {
+        ToolbarHAnchor::LeftClamped { left } => wrapper
+            .left(px(left))
+            .max_w(px((mon.width - 16.0).max(200.0)))
+            .items_start(),
+        ToolbarHAnchor::Centered { left, width } => {
+            wrapper.left(px(left)).w(px(width)).items_center()
+        }
+        ToolbarHAnchor::RightClamped { right } => wrapper
+            .right(px(right))
+            .max_w(px((mon.width - 16.0).max(200.0)))
+            .items_end(),
+    };
+    wrapper = match placement.vertical {
+        ToolbarVAnchor::Below { top, .. } => wrapper.top(px(top)),
+        ToolbarVAnchor::Above { bottom, .. } | ToolbarVAnchor::InsideBottom { bottom, .. } => {
+            wrapper.bottom(px(bottom))
+        }
+    };
+    wrapper = wrapper.child(primary_row);
 
     // Context-aware secondary pro style bar (mirrors full tool inspector even in Select mode!)
     if let Some(tool) = inspector_tool {
         let mut style_row = div()
-            .max_w(px(768.0))
+            .id("snip-toolbar-style")
+            .cursor(CursorStyle::Arrow)
+            .max_w(px(768.0_f32.min((mon.width - 16.0).max(240.0))))
             .flex()
             .flex_wrap()
             .items_center()
@@ -532,7 +638,21 @@ pub fn render_snip_toolbar(
             .border_1()
             .border_color(palette.toolbar_border)
             .bg(palette.toolbar_bg)
-            .shadow_md();
+            .shadow_md()
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.set_toolbar_row_hover(2, *hovered, cx);
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_scrubber_if_active(cx);
+                    this.finish_color_picker_drag_if_active(cx);
+                    cx.stop_propagation();
+                }),
+            );
 
         let uses_color = !matches!(tool, AnnotationTool::Mosaic | AnnotationTool::GaussianBlur);
         let is_text_tool = tool == AnnotationTool::Text;
@@ -1949,21 +2069,96 @@ pub fn render_snip_toolbar(
 
         wrapper = wrapper.child(style_row);
         if let Some(popover) = picker_popover {
-            let space_below = mon.height - (top + total_h + 12.0);
+            let space_below = match placement.vertical {
+                ToolbarVAnchor::Below {
+                    space_below_bar, ..
+                }
+                | ToolbarVAnchor::Above {
+                    space_below_bar, ..
+                }
+                | ToolbarVAnchor::InsideBottom {
+                    space_below_bar, ..
+                } => space_below_bar,
+            };
             if space_below >= 268.0 {
                 wrapper = wrapper.child(popover);
             } else {
-                wrapper = wrapper.child(
-                    div()
-                        .absolute()
-                        .bottom_full()
-                        .mb_1p5()
-                        .left(px(0.0))
-                        .child(popover),
-                );
+                let mut up_row = div().absolute().bottom_full().mb_1p5().w_full().flex();
+                up_row = match placement.horizontal {
+                    ToolbarHAnchor::LeftClamped { .. } => up_row.justify_start(),
+                    ToolbarHAnchor::Centered { .. } => up_row.justify_center(),
+                    ToolbarHAnchor::RightClamped { .. } => up_row.justify_end(),
+                };
+                wrapper = wrapper.child(up_row.child(popover));
             }
         }
     }
 
     Some(wrapper.into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn centers_toolbar_on_selection_when_room_exists_and_clamps_near_edges() {
+        let mon = LogicalRect::new(0.0, 0.0, 1920.0, 1080.0);
+
+        // 1. Narrow selection in middle of screen (478x255): centers symmetrically on selection!
+        let mid_sel = LogicalRect::new(721.0, 360.0, 478.0, 255.0);
+        let p_mid = compute_toolbar_placement(mon, mid_sel, 626.0, 38.0);
+        match p_mid.horizontal {
+            ToolbarHAnchor::Centered { left, width } => {
+                let center = left + width * 0.5;
+                assert!(
+                    (center - 960.0).abs() < 0.01,
+                    "expected center 960, got {center}"
+                );
+                assert!(left >= 8.0 && left + width <= 1912.0);
+            }
+            other => panic!("expected Centered, got {other:?}"),
+        }
+        assert!(
+            matches!(p_mid.vertical, ToolbarVAnchor::Below { top, .. } if (top - 623.0).abs() < 0.01)
+        );
+
+        // 2. Left-edge selection squeezes gently against left margin (8px).
+        let left_sel = LogicalRect::new(10.0, 200.0, 180.0, 160.0);
+        let p_left = compute_toolbar_placement(mon, left_sel, 626.0, 38.0);
+        assert_eq!(p_left.horizontal, ToolbarHAnchor::LeftClamped { left: 8.0 });
+
+        // 3. Right-edge selection squeezes gently against right margin (8px).
+        let right_sel = LogicalRect::new(1720.0, 200.0, 180.0, 160.0);
+        let p_right = compute_toolbar_placement(mon, right_sel, 626.0, 38.0);
+        assert_eq!(
+            p_right.horizontal,
+            ToolbarHAnchor::RightClamped { right: 8.0 }
+        );
+
+        // 4. Bottom-edge selection flips cleanly ABOVE the selection via bottom-anchoring.
+        let bot_sel = LogicalRect::new(660.0, 760.0, 600.0, 320.0);
+        let p_bot = compute_toolbar_placement(mon, bot_sel, 768.0, 112.0);
+        assert!(matches!(p_bot.horizontal, ToolbarHAnchor::Centered { .. }));
+        assert!(
+            matches!(p_bot.vertical, ToolbarVAnchor::Above { bottom, .. } if (bottom - 328.0).abs() < 0.01)
+        );
+
+        // 5. Fullscreen selection (Cmd+A): horizontally centered + floating 16px inside bottom edge!
+        let p_full = compute_toolbar_placement(mon, mon, 768.0, 112.0);
+        match p_full.horizontal {
+            ToolbarHAnchor::Centered { left, width } => {
+                let center = left + width * 0.5;
+                assert!((center - 960.0).abs() < 0.01);
+            }
+            other => panic!("expected Centered on fullscreen, got {other:?}"),
+        }
+        assert!(matches!(
+            p_full.vertical,
+            ToolbarVAnchor::InsideBottom {
+                bottom,
+                space_below_bar
+            } if (bottom - 16.0).abs() < 0.01 && space_below_bar < 268.0
+        ));
+    }
 }

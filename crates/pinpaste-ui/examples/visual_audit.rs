@@ -280,7 +280,23 @@ async fn capture_all(
     cx.update(|cx| SnipCoordinator::start_snip(snip.clone(), cx));
     sleep_ms(cx, 450).await;
 
-    let ov0 = cx.update(|cx| snip.read(cx).overlay_windows()[0]);
+    let ov0 = {
+        let handles = cx.update(|cx| snip.read(cx).overlay_windows());
+        let mut primary = handles[0];
+        for h in handles {
+            let mut is_pri = false;
+            let _ = cx.update_window(h.into(), |view, _, cx| {
+                if let Ok(v) = view.downcast::<SnipOverlayView>() {
+                    is_pri = v.read(cx).is_primary_monitor();
+                }
+            });
+            if is_pri {
+                primary = h;
+                break;
+            }
+        }
+        primary
+    };
     // 2a. Capture Magnifier in HoverDetect with HSL (longest color string!)
     cx.update(|cx| {
         let sess = snip.read(cx).active_session().expect("session");
@@ -480,7 +496,7 @@ async fn capture_all(
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(310.0, 500.0, 790.0, 260.0),
+        LogicalRect::new(260.0, 500.0, 840.0, 260.0),
         &out_dir.join("10c_snip_text_stylebar_dark.png"),
     )?;
 
@@ -519,7 +535,7 @@ async fn capture_all(
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(310.0, 500.0, 790.0, 260.0),
+        LogicalRect::new(260.0, 500.0, 840.0, 260.0),
         &out_dir.join("10k_snip_text_fill_and_selection_caret.png"),
     )?;
 
@@ -547,7 +563,7 @@ async fn capture_all(
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(310.0, 440.0, 790.0, 620.0),
+        LogicalRect::new(260.0, 440.0, 840.0, 620.0),
         &out_dir.join("10l_snip_color_picker_popover.png"),
     )?;
     let _ = cx.update_window(ov0.into(), |view, _, cx| {
@@ -1516,8 +1532,87 @@ async fn capture_all(
     sleep_ms(cx, 200).await;
     capture_region_png(
         platform,
-        LogicalRect::new(300.0, 620.0, 820.0, 135.0),
+        LogicalRect::new(260.0, 620.0, 840.0, 135.0),
         &out_dir.join("11_snip_icon_toolbar_light.png"),
+    )?;
+
+    // 2h. Toolbar placement QA: centered narrow selection, left-edge squeeze, and fullscreen bottom-center!
+    cx.update(|cx| {
+        config_store.update(cx, |s, cx| {
+            s.config.general.theme = ThemeMode::Dark;
+            cx.notify();
+        });
+    });
+    // 2h-1: Narrow 478x255 selection in screen center with Mosaic sub-toolbar -> BOTH rows dead-center!
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            s.select_rect(LogicalRect::new(720.0, 320.0, 478.0, 255.0));
+            cx.notify();
+        });
+    });
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolMosaic), cx);
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(560.0, 290.0, 800.0, 390.0),
+        &out_dir.join("10n_toolbar_centered_narrow_sel.png"),
+    )?;
+
+    // 2h-2: Left-edge selection (x=12..220) -> primary & sub-toolbar gently squeeze flush left (8px)!
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.select_rect(LogicalRect::new(12.0, 320.0, 210.0, 180.0));
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(0.0, 290.0, 720.0, 320.0),
+        &out_dir.join("10o_toolbar_left_edge_clamped.png"),
+    )?;
+
+    // 2h-3: Fullscreen selection -> centered floating bottom bar (16px inside bottom) + upward color picker!
+    let mon_bounds = cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        let s = sess.read(cx);
+        s.displays
+            .values()
+            .find(|d| d.monitor.is_primary)
+            .map(|d| d.monitor.logical_bounds)
+            .unwrap()
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.select_rect(mon_bounds);
+            cx.notify();
+        });
+    });
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolText), cx);
+    });
+    let _ = cx.update_window(ov0.into(), |view, _, cx| {
+        let v = view.downcast::<SnipOverlayView>().unwrap();
+        v.update(cx, |ov, cx| {
+            ov.open_color_picker_for_target(ColorTarget::Outline, cx);
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(
+            (mon_bounds.width * 0.5 - 420.0).max(0.0),
+            (mon_bounds.height - 440.0).max(0.0),
+            840.0,
+            440.0,
+        ),
+        &out_dir.join("10p_toolbar_fullscreen_bottom_centered.png"),
     )?;
 
     let _ = cx.update_window(ov0.into(), |_, w, cx| {

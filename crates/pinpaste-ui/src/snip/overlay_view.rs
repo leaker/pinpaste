@@ -58,7 +58,7 @@ pub struct SnipOverlayView {
     scrubber: ScrubberState<SnipScrubberId>,
     color_picker: ColorPickerState,
     color_target: ColorTarget,
-    pointer_over_toolbar: bool,
+    toolbar_hover_mask: u8,
     last_ime_enabled: bool,
     was_editing_text: bool,
     caret_visible: bool,
@@ -94,7 +94,7 @@ impl SnipOverlayView {
             scrubber: ScrubberState::default(),
             color_picker: ColorPickerState::default(),
             color_target: ColorTarget::Stroke,
-            pointer_over_toolbar: false,
+            toolbar_hover_mask: 0,
             last_ime_enabled: false,
             was_editing_text: false,
             caret_visible: true,
@@ -166,9 +166,18 @@ impl SnipOverlayView {
         }
     }
 
-    pub(crate) fn set_pointer_over_toolbar(&mut self, over: bool, cx: &mut Context<Self>) {
-        if self.pointer_over_toolbar != over {
-            self.pointer_over_toolbar = over;
+    pub fn is_primary_monitor(&self) -> bool {
+        self.monitor.is_primary
+    }
+
+    pub(crate) fn set_toolbar_row_hover(&mut self, bit: u8, over: bool, cx: &mut Context<Self>) {
+        let next = if over {
+            self.toolbar_hover_mask | bit
+        } else {
+            self.toolbar_hover_mask & !bit
+        };
+        if self.toolbar_hover_mask != next {
+            self.toolbar_hover_mask = next;
             cx.notify();
         }
     }
@@ -1856,7 +1865,7 @@ impl Render for SnipOverlayView {
 
         // Live exact-diameter brush / highlighter / mosaic / eraser / step-badge cursor reticle.
         if phase == SnipPhase::Editing
-            && !self.pointer_over_toolbar
+            && self.toolbar_hover_mask == 0
             && !self.color_picker.open
             && !self.scrubber.is_dragging()
             && mon_bounds.contains(cursor_pos)
