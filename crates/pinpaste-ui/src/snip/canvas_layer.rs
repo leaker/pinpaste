@@ -9,9 +9,9 @@ use gpui::{
     size,
 };
 use pinpaste_core::annotation::{
-    AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationStyle, ArrowStyle, MosaicEffect,
-    ResizeHandle, STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, compute_arrow_head,
-    compute_tapered_arrow_polygon, dash_polyline, decorative_ellipse_borders,
+    AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationStyle,
+    ArrowStyle, MosaicEffect, ResizeHandle, STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground,
+    compute_arrow_head, compute_tapered_arrow_polygon, dash_polyline, decorative_ellipse_borders,
     decorative_rect_borders, ellipse_points, rotate_vec2, rounded_rect_points,
     step_badge_font_size,
 };
@@ -663,7 +663,8 @@ pub fn render_annotation_layers(
     selected_id: Option<AnnotationId>,
     text_draft: Option<&TextDraft>,
     draft_style: AnnotationStyle,
-    is_rotating: bool,
+    active_rotate_handle: Option<AnnotationHandle>,
+    hovered_corner_rotate: Option<ResizeHandle>,
     caret_visible: bool,
     text_fx_cache: &mut LiveTextEffectsCache,
     window: &mut Window,
@@ -686,7 +687,8 @@ pub fn render_annotation_layers(
         draft,
         selected_id,
         editing_text_id,
-        is_rotating,
+        active_rotate_handle,
+        hovered_corner_rotate,
         text_fx_cache,
         window,
     );
@@ -936,7 +938,12 @@ pub fn render_pin_annotation_layers(
         scaled_draft.as_ref(),
         selected_id,
         None,
-        is_rotating,
+        if is_rotating {
+            Some(AnnotationHandle::Rotate)
+        } else {
+            None
+        },
+        None,
         text_fx_cache,
         window,
     )
@@ -954,7 +961,8 @@ fn render_items_internal(
     draft: Option<&AnnotationItem>,
     selected_id: Option<AnnotationId>,
     editing_text_id: Option<AnnotationId>,
-    is_rotating: bool,
+    active_rotate_handle: Option<AnnotationHandle>,
+    hovered_corner_rotate: Option<ResizeHandle>,
     text_fx_cache: &mut LiveTextEffectsCache,
     window: &mut Window,
 ) -> Vec<AnyElement> {
@@ -1157,7 +1165,7 @@ fn render_items_internal(
     }
 
     // Interactive handle knobs (Arrow endpoints, Polyline vertices, 8 oriented resize handles,
-    // and circular Rotate lollipop knob + live degree readout).
+    // circular Rotate lollipop knob, Photoshop outer-corner rotate indicator, and live degree readout).
     if let Some(ref sel_it) = selected_item
         && !inline_plain_text_selection
     {
@@ -1165,7 +1173,8 @@ fn render_items_internal(
             offset_x,
             offset_y,
             sel_it,
-            is_rotating,
+            active_rotate_handle,
+            hovered_corner_rotate,
         ));
     }
 
@@ -1335,13 +1344,18 @@ fn paint_selection_frame_lines(window: &mut gpui::Window, ox: f32, oy: f32, item
 }
 
 /// Render crisp interactive handle dots (Arrow endpoints, Polyline vertices, 8 oriented resize
-/// handles, circular Rotate lollipop knob, and live degree readout pill).
+/// handles, circular Rotate lollipop knob, Photoshop outer-corner rotation badge, and live degree readout).
 fn render_selection_handle_knobs(
     ox: f32,
     oy: f32,
     item: &AnnotationItem,
-    is_rotating: bool,
+    active_rotate_handle: Option<AnnotationHandle>,
+    hovered_corner_rotate: Option<ResizeHandle>,
 ) -> Vec<AnyElement> {
+    let is_rotating = matches!(
+        active_rotate_handle,
+        Some(AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_))
+    );
     let mut out = Vec::new();
     let make_dot = |pt: Vec2, diameter: f32, border_hex: u32| {
         let half = diameter * 0.5;
@@ -1387,6 +1401,68 @@ fn render_selection_handle_knobs(
         out.push(make_dot(pt, size_px, 0x27272A));
     }
 
+    // Photoshop-style outer-corner rotation affordance pill right outside whichever corner
+    // rotation zone the user is hovering or actively dragging.
+    let active_corner = match active_rotate_handle {
+        Some(AnnotationHandle::CornerRotate(c)) => Some(c),
+        _ => hovered_corner_rotate,
+    };
+    if let Some(corner) = active_corner
+        && let Some(ind_pt) = item.corner_rotate_indicator_pos(corner, HALO)
+    {
+        let active_drag = matches!(
+            active_rotate_handle,
+            Some(AnnotationHandle::CornerRotate(_))
+        );
+        let icon_fg = gpui::Rgba {
+            r: 0.96,
+            g: 0.96,
+            b: 0.97,
+            a: 1.0,
+        };
+        out.push(
+            div()
+                .absolute()
+                .left(px(ox + ind_pt.x - 9.0))
+                .top(px(oy + ind_pt.y - 9.0))
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded_full()
+                .bg(if active_drag {
+                    rgba(0x2563EBEE)
+                } else {
+                    rgba(0x18181BD9)
+                })
+                .border_1()
+                .border_color(rgba(0xFFFFFF66))
+                .shadow_sm()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::Rotate.render(11.0, icon_fg))
+                .into_any_element(),
+        );
+        if active_drag {
+            let deg = item.rotation_degrees().round() as i32;
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(ox + ind_pt.x + 12.0))
+                    .top(px(oy + ind_pt.y - 10.0))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(rgba(0x18181BE6))
+                    .border_1()
+                    .border_color(rgba(0xFFFFFF33))
+                    .text_size(px(10.0))
+                    .text_color(rgb(0xF4F4F5))
+                    .child(format!("{deg}°"))
+                    .into_any_element(),
+            );
+        }
+    }
+
     if let Some(rot_pt) = item.rotate_handle_pos(HALO) {
         let rotate_fg = gpui::Rgba {
             r: 0.15,
@@ -1412,26 +1488,24 @@ fn render_selection_handle_knobs(
                 .child(Icon::Rotate.render(10.0, rotate_fg))
                 .into_any_element(),
         );
-        if is_rotating || item.rotation_rad.abs() > 1e-3 {
+        if is_rotating && matches!(active_rotate_handle, Some(AnnotationHandle::Rotate)) {
             let deg = item.rotation_degrees().round() as i32;
-            if is_rotating {
-                out.push(
-                    div()
-                        .absolute()
-                        .left(px(ox + rot_pt.x + 12.0))
-                        .top(px(oy + rot_pt.y - 10.0))
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(rgba(0x18181BE6))
-                        .border_1()
-                        .border_color(rgba(0xFFFFFF33))
-                        .text_size(px(10.0))
-                        .text_color(rgb(0xF4F4F5))
-                        .child(format!("{deg}°"))
-                        .into_any_element(),
-                );
-            }
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(ox + rot_pt.x + 12.0))
+                    .top(px(oy + rot_pt.y - 10.0))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(rgba(0x18181BE6))
+                    .border_1()
+                    .border_color(rgba(0xFFFFFF33))
+                    .text_size(px(10.0))
+                    .text_color(rgb(0xF4F4F5))
+                    .child(format!("{deg}°"))
+                    .into_any_element(),
+            );
         }
     }
 

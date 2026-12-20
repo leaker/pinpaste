@@ -412,7 +412,9 @@ impl PinWindowView {
                     AnnotationHandle::Box(rh) => {
                         AnnotationItem::resize_with_handle(before, rh, local, shift, alt)
                     }
-                    AnnotationHandle::Rotate => AnnotationItem::rotate_toward(before, local, shift),
+                    AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_) => {
+                        AnnotationItem::rotate_by_drag(before, anchor, local, shift)
+                    }
                     AnnotationHandle::ArrowStart
                     | AnnotationHandle::ArrowEnd
                     | AnnotationHandle::PolylineVertex(_) => {
@@ -2068,7 +2070,10 @@ impl Render for PinWindowView {
             ) {
                 container = container.child(redaction_img);
             }
-            let is_rotating = matches!(self.transform_handle, Some(AnnotationHandle::Rotate));
+            let is_rotating = matches!(
+                self.transform_handle,
+                Some(AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_))
+            );
             for layer in render_pin_annotation_layers(
                 eff_base_w,
                 vp_w,

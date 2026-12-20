@@ -108,6 +108,8 @@ pub enum AnnotationHandle {
     Box(ResizeHandle),
     /// Circular lollipop rotation knob above the top-center edge.
     Rotate,
+    /// Photoshop-style outer-corner rotation zone directly outside one of the 4 corner resize dots.
+    CornerRotate(ResizeHandle),
     /// Arrow tail endpoint (freely changes start position, length, and angle).
     ArrowStart,
     /// Arrow tip endpoint (freely changes tip position, length, and angle).
@@ -701,6 +703,41 @@ impl AnnotationLayer {
             .max()
             .unwrap_or(0)
             + 1
+    }
+
+    /// Translate all annotations (including active draft and undo/redo history) by `(dx, dy)`
+    /// when the screenshot selection origin moves/resizes, keeping every annotation pinned 1:1
+    /// to its underlying frozen screen pixels (Photoshop Crop behavior).
+    pub fn translate_all(&mut self, dx: f32, dy: f32) {
+        if dx.abs() <= 1e-4 && dy.abs() <= 1e-4 {
+            return;
+        }
+        for item in &mut self.items {
+            item.translate(dx, dy);
+        }
+        if let Some(ref mut draft) = self.draft {
+            draft.translate(dx, dy);
+        }
+        let translate_cmd = |cmd: &mut AnnotationCommand| match cmd {
+            AnnotationCommand::Add(item) | AnnotationCommand::Remove { item, .. } => {
+                item.translate(dx, dy);
+            }
+            AnnotationCommand::Modify { before, after, .. } => {
+                before.translate(dx, dy);
+                after.translate(dx, dy);
+            }
+            AnnotationCommand::ClearAll { previous } => {
+                for item in previous {
+                    item.translate(dx, dy);
+                }
+            }
+        };
+        for cmd in &mut self.undo_stack {
+            translate_cmd(cmd);
+        }
+        for cmd in &mut self.redo_stack {
+            translate_cmd(cmd);
+        }
     }
 
     pub fn clear(&mut self) {
@@ -1487,8 +1524,34 @@ impl AnnotationItem {
         Some(rotate_vec2(top_stem, pivot, self.rotation_rad))
     }
 
+    /// World position for the Photoshop outer-corner rotation indicator just outside `corner`.
+    pub fn corner_rotate_indicator_pos(&self, corner: ResizeHandle, halo: f32) -> Option<Vec2> {
+        if !self.supports_rotation() || !corner.is_corner() {
+            return None;
+        }
+        let (bmin, bmax) = self.unrotated_bounds()?;
+        let pivot = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+        let hmin = Vec2::new(bmin.x - halo, bmin.y - halo);
+        let hmax = Vec2::new(bmax.x + halo, bmax.y + halo);
+        let c = corner.anchor_vec2(hmin, hmax);
+        let (sx, sy) = match corner {
+            ResizeHandle::NorthWest => (-1.0_f32, -1.0_f32),
+            ResizeHandle::NorthEast => (1.0, -1.0),
+            ResizeHandle::SouthWest => (-1.0, 1.0),
+            ResizeHandle::SouthEast => (1.0, 1.0),
+            _ => return None,
+        };
+        let offset = 15.0_f32;
+        Some(rotate_vec2(
+            Vec2::new(c.x + sx * offset, c.y + sy * offset),
+            pivot,
+            self.rotation_rad,
+        ))
+    }
+
     /// Hit-test direct-manipulation handles (`ArrowStart`/`ArrowEnd`, `PolylineVertex`, `Rotate`,
-    /// or 8 oriented `Box(ResizeHandle)` dots) for a currently selected annotation.
+    /// 8 oriented `Box(ResizeHandle)` dots, and Photoshop outer-corner `CornerRotate` zones)
+    /// for a currently selected annotation.
     pub fn hit_test_handle(&self, pt: Vec2, tol: f32) -> Option<AnnotationHandle> {
         let hit_r = tol.max(8.0);
         match &self.geometry {
@@ -1538,6 +1601,30 @@ impl AnnotationItem {
             let world = rotate_vec2(handle.anchor_vec2(hmin, hmax), pivot, self.rotation_rad);
             if point_distance(pt, world) <= hit_r {
                 return Some(AnnotationHandle::Box(handle));
+            }
+        }
+
+        // Photoshop-style outer-corner rotation zone directly outside each of the 4 corner dots.
+        if self.supports_rotation() {
+            let local = inv_rotate_vec2(pt, pivot, self.rotation_rad);
+            let inside_box =
+                local.x >= hmin.x && local.x <= hmax.x && local.y >= hmin.y && local.y <= hmax.y;
+            if !inside_box {
+                let outer_r = hit_r + 18.0;
+                for (corner, sx, sy) in [
+                    (ResizeHandle::NorthWest, -1.0_f32, -1.0_f32),
+                    (ResizeHandle::NorthEast, 1.0, -1.0),
+                    (ResizeHandle::SouthWest, -1.0, 1.0),
+                    (ResizeHandle::SouthEast, 1.0, 1.0),
+                ] {
+                    let c = corner.anchor_vec2(hmin, hmax);
+                    let dx = local.x - c.x;
+                    let dy = local.y - c.y;
+                    let dist = dx.hypot(dy);
+                    if dist <= outer_r && dx * sx >= -4.0 && dy * sy >= -4.0 {
+                        return Some(AnnotationHandle::CornerRotate(corner));
+                    }
+                }
             }
         }
         None
@@ -1928,6 +2015,34 @@ impl AnnotationItem {
         }
         // Top-center rotate handle sits at -Y (angle = -PI/2), so +FRAC_PI_2 yields 0° at top.
         let mut angle = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
+        if shift_snap_15 {
+            let step = 15.0_f32.to_radians();
+            angle = (angle / step).round() * step;
+        }
+        let mut after = before.clone();
+        after.rotation_rad = normalize_signed_degrees(angle.to_degrees()).to_radians();
+        after
+    }
+
+    /// Rotate an annotation smoothly by relative pointer angle delta around its center from
+    /// `drag_start` to `cursor` (zero jump whether grabbed from any outer corner or top knob!).
+    pub fn rotate_by_drag(
+        before: &Self,
+        drag_start: Vec2,
+        cursor: Vec2,
+        shift_snap_15: bool,
+    ) -> Self {
+        let Some(pivot) = before.pivot() else {
+            return before.clone();
+        };
+        let sdx = drag_start.x - pivot.x;
+        let sdy = drag_start.y - pivot.y;
+        let cdx = cursor.x - pivot.x;
+        let cdy = cursor.y - pivot.y;
+        if sdx.hypot(sdy) < 2.0 || cdx.hypot(cdy) < 2.0 {
+            return before.clone();
+        }
+        let mut angle = before.rotation_rad + (cdy.atan2(cdx) - sdy.atan2(sdx));
         if shift_snap_15 {
             let step = 15.0_f32.to_radians();
             angle = (angle / step).round() * step;
@@ -2691,6 +2806,45 @@ mod tests {
         assert_eq!(normalize_signed_degrees(-181.0), 179.0);
         assert_eq!(normalize_signed_degrees(181.0), -179.0);
         assert_eq!(normalize_signed_degrees(270.0), -90.0);
+
+        // Photoshop outer-corner rotation zone hits outside all 4 corners and rotates smoothly with 0 jump
+        let flat = AnnotationItem::new(
+            AnnotationStyle {
+                stroke_width: 4.0,
+                ..Default::default()
+            },
+            AnnotationGeometry::Rect {
+                min: Vec2::new(100.0, 100.0),
+                max: Vec2::new(200.0, 160.0),
+                corner_radius: 0.0,
+            },
+        );
+        // Right on SE handle -> Box(SouthEast); 14px diagonally outside -> CornerRotate(SouthEast)
+        assert_eq!(
+            flat.hit_test_handle(Vec2::new(206.0, 166.0), 8.0),
+            Some(AnnotationHandle::Box(ResizeHandle::SouthEast))
+        );
+        let se_outer = flat
+            .corner_rotate_indicator_pos(ResizeHandle::SouthEast, 4.0)
+            .unwrap();
+        assert_eq!(
+            flat.hit_test_handle(se_outer, 8.0),
+            Some(AnnotationHandle::CornerRotate(ResizeHandle::SouthEast))
+        );
+        // Zero-movement grab produces 0° (no jump!), dragging CCW produces negative degrees
+        let no_jump = AnnotationItem::rotate_by_drag(&flat, se_outer, se_outer, false);
+        assert!(no_jump.rotation_degrees().abs() < 0.01);
+        let ccw_drag = AnnotationItem::rotate_by_drag(
+            &flat,
+            se_outer,
+            Vec2::new(se_outer.x + 18.0, se_outer.y - 25.0),
+            true,
+        );
+        assert!(
+            ccw_drag.rotation_degrees() < 0.0,
+            "CCW outer-corner drag should yield negative angle, got {}",
+            ccw_drag.rotation_degrees()
+        );
 
         // Arrow exposes draggable ArrowStart & ArrowEnd endpoint handles
         let arrow = AnnotationItem::new(

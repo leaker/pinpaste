@@ -34,7 +34,7 @@ pub fn annotation_handle_cursor(
     active_drag: bool,
 ) -> CursorStyle {
     match handle {
-        AnnotationHandle::Rotate => {
+        AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_) => {
             if active_drag {
                 CursorStyle::ClosedHand
             } else {

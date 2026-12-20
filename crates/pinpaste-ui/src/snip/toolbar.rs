@@ -270,23 +270,27 @@ pub fn render_snip_toolbar(
     };
 
     const PRIMARY_W: f32 = 626.0;
-    let est_w = match inspector_tool {
-        Some(AnnotationTool::Rect | AnnotationTool::Ellipse | AnnotationTool::Text) => 768.0,
-        Some(AnnotationTool::Arrow) => 720.0,
-        Some(
-            AnnotationTool::Polyline
-            | AnnotationTool::Brush
-            | AnnotationTool::Highlighter
-            | AnnotationTool::StepNumber,
-        ) => 650.0,
-        _ => PRIMARY_W,
-    };
     const TOOLBAR_H: f32 = 38.0;
     let is_two_row_inspector = matches!(
         inspector_tool,
         Some(AnnotationTool::Rect | AnnotationTool::Ellipse | AnnotationTool::Text)
     ) || (has_selected_item
-        && matches!(inspector_tool, Some(AnnotationTool::Arrow)));
+        && matches!(
+            inspector_tool,
+            Some(AnnotationTool::Arrow | AnnotationTool::Polyline | AnnotationTool::StepNumber)
+        ));
+    let est_w = match inspector_tool {
+        Some(AnnotationTool::Rect | AnnotationTool::Ellipse | AnnotationTool::Text) => PRIMARY_W,
+        Some(AnnotationTool::Arrow) if !is_two_row_inspector => 670.0,
+        Some(
+            AnnotationTool::Arrow
+            | AnnotationTool::Polyline
+            | AnnotationTool::Brush
+            | AnnotationTool::Highlighter
+            | AnnotationTool::StepNumber,
+        ) => PRIMARY_W,
+        _ => PRIMARY_W,
+    };
     let total_h = match (inspector_tool.is_some(), is_two_row_inspector) {
         (false, _) => TOOLBAR_H,
         (true, false) => TOOLBAR_H + 40.0,
@@ -364,7 +368,13 @@ pub fn render_snip_toolbar(
         .on_hover(cx.listener(|this, hovered, _, cx| {
             this.set_toolbar_row_hover(1, *hovered, cx);
         }))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.commit_pending_inputs(cx);
+                cx.stop_propagation();
+            }),
+        )
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(
@@ -650,15 +660,16 @@ pub fn render_snip_toolbar(
     };
     wrapper = wrapper.child(primary_row);
 
-    // Context-aware secondary pro style bar (mirrors full tool inspector even in Select mode!)
+    // Context-aware secondary pro style bar (mirrors full tool inspector even in Select mode!).
+    // Uses explicit shrink-wrapping semantic rows instead of `flex_wrap()` so the container fits
+    // tightly around its widest row with zero awkward trailing void on the right edge.
     if let Some(tool) = inspector_tool {
-        let mut style_row = div()
+        let mut style_card = div()
             .id("snip-toolbar-style")
             .cursor(CursorStyle::Arrow)
-            .max_w(px(768.0_f32.min((mon.width - 16.0).max(240.0))))
             .flex()
-            .flex_wrap()
-            .items_center()
+            .flex_col()
+            .items_start()
             .gap_1()
             .px_2()
             .py_1()
@@ -670,7 +681,13 @@ pub fn render_snip_toolbar(
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 this.set_toolbar_row_hover(2, *hovered, cx);
             }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.commit_pending_inputs(cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(
@@ -681,6 +698,7 @@ pub fn render_snip_toolbar(
                     cx.stop_propagation();
                 }),
             );
+        let mut style_row = div().flex().items_center().gap_1();
 
         let targets = active_color_targets(tool, &current_style);
         let uses_color = targets.any();
@@ -749,7 +767,14 @@ pub fn render_snip_toolbar(
                         on_click(this, cx);
                     }),
                 )
-                .child(icon.render(13.0, fg))
+                .child(icon.render(
+                    if matches!(icon, Icon::StrokeSolid | Icon::StrokeDashed) {
+                        15.0
+                    } else {
+                        13.0
+                    },
+                    fg,
+                ))
         };
 
         let make_scrubber = |id_tag: &'static str,
@@ -1348,7 +1373,11 @@ pub fn render_snip_toolbar(
                 ));
         }
 
-        // 5. Tool-Specific Pro Controls
+        // 5. Tool-Specific Pro Controls (starts cleanly on Row 2 for multi-row inspectors!)
+        if is_two_row_inspector {
+            style_card = style_card.child(style_row);
+            style_row = div().flex().items_center().gap_1();
+        }
         match tool {
             AnnotationTool::Rect | AnnotationTool::Ellipse => {
                 let fm = current_style.effective_fill_mode();
@@ -1356,49 +1385,51 @@ pub fn render_snip_toolbar(
                 let sd = current_style.stroke_dash;
 
                 // Fill Mode: Hollow / Filled / Stroke+Fill
-                style_row = style_row
-                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
-                    .child(
-                        seg_box()
-                            .child(make_icon_seg_btn(
-                                ("snip-fm", 0),
-                                Icon::Hollow,
-                                fm == ShapeFillMode::Hollow,
-                                tb.hollow.clone(),
-                                cx,
-                                Box::new(|this, cx| {
-                                    this.set_color_target(ColorTarget::Stroke, cx);
-                                    this.update_style_and_persist(cx, |st| {
-                                        st.set_fill_mode(ShapeFillMode::Hollow);
-                                    });
-                                }),
-                            ))
-                            .child(make_icon_seg_btn(
-                                ("snip-fm", 1),
-                                Icon::Filled,
-                                fm == ShapeFillMode::Filled,
-                                tb.filled.clone(),
-                                cx,
-                                Box::new(|this, cx| {
-                                    this.set_color_target(ColorTarget::Fill, cx);
-                                    this.update_style_and_persist(cx, |st| {
-                                        st.set_fill_mode(ShapeFillMode::Filled);
-                                    });
-                                }),
-                            ))
-                            .child(make_icon_seg_btn(
-                                ("snip-fm", 2),
-                                Icon::StrokeAndFill,
-                                fm == ShapeFillMode::StrokeAndFill,
-                                tb.fill_both.clone(),
-                                cx,
-                                Box::new(|this, cx| {
-                                    this.update_style_and_persist(cx, |st| {
-                                        st.set_fill_mode(ShapeFillMode::StrokeAndFill);
-                                    });
-                                }),
-                            )),
-                    );
+                if !is_two_row_inspector {
+                    style_row =
+                        style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
+                }
+                style_row = style_row.child(
+                    seg_box()
+                        .child(make_icon_seg_btn(
+                            ("snip-fm", 0),
+                            Icon::Hollow,
+                            fm == ShapeFillMode::Hollow,
+                            tb.hollow.clone(),
+                            cx,
+                            Box::new(|this, cx| {
+                                this.set_color_target(ColorTarget::Stroke, cx);
+                                this.update_style_and_persist(cx, |st| {
+                                    st.set_fill_mode(ShapeFillMode::Hollow);
+                                });
+                            }),
+                        ))
+                        .child(make_icon_seg_btn(
+                            ("snip-fm", 1),
+                            Icon::Filled,
+                            fm == ShapeFillMode::Filled,
+                            tb.filled.clone(),
+                            cx,
+                            Box::new(|this, cx| {
+                                this.set_color_target(ColorTarget::Fill, cx);
+                                this.update_style_and_persist(cx, |st| {
+                                    st.set_fill_mode(ShapeFillMode::Filled);
+                                });
+                            }),
+                        ))
+                        .child(make_icon_seg_btn(
+                            ("snip-fm", 2),
+                            Icon::StrokeAndFill,
+                            fm == ShapeFillMode::StrokeAndFill,
+                            tb.fill_both.clone(),
+                            cx,
+                            Box::new(|this, cx| {
+                                this.update_style_and_persist(cx, |st| {
+                                    st.set_fill_mode(ShapeFillMode::StrokeAndFill);
+                                });
+                            }),
+                        )),
+                );
 
                 // Decorative Border Position (Inner / Dual Both Sides / Outer) — works across ALL fill modes!
                 // Clicking any button when outline_width == 0 activates a crisp 2.5px border immediately
@@ -1511,47 +1542,49 @@ pub fn render_snip_toolbar(
             AnnotationTool::Arrow => {
                 let ast = current_style.arrow_style;
                 let sd = current_style.stroke_dash;
-                style_row = style_row
-                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
-                    .child(
-                        seg_box()
-                            .child(make_icon_seg_btn(
-                                ("snip-ast", 0),
-                                Icon::Arrow,
-                                ast == ArrowStyle::Single,
-                                tb.arrow_single.clone(),
-                                cx,
-                                Box::new(|this, cx| {
-                                    this.update_style_and_persist(cx, |st| {
-                                        st.arrow_style = ArrowStyle::Single;
-                                    });
-                                }),
-                            ))
-                            .child(make_icon_seg_btn(
-                                ("snip-ast", 1),
-                                Icon::ArrowDouble,
-                                ast == ArrowStyle::Double,
-                                tb.arrow_double.clone(),
-                                cx,
-                                Box::new(|this, cx| {
-                                    this.update_style_and_persist(cx, |st| {
-                                        st.arrow_style = ArrowStyle::Double;
-                                    });
-                                }),
-                            ))
-                            .child(make_icon_seg_btn(
-                                ("snip-ast", 2),
-                                Icon::ArrowTapered,
-                                ast == ArrowStyle::Tapered,
-                                tb.arrow_tapered.clone(),
-                                cx,
-                                Box::new(|this, cx| {
-                                    this.update_style_and_persist(cx, |st| {
-                                        st.arrow_style = ArrowStyle::Tapered;
-                                    });
-                                }),
-                            )),
-                    );
+                if !is_two_row_inspector {
+                    style_row =
+                        style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
+                }
+                style_row = style_row.child(
+                    seg_box()
+                        .child(make_icon_seg_btn(
+                            ("snip-ast", 0),
+                            Icon::Arrow,
+                            ast == ArrowStyle::Single,
+                            tb.arrow_single.clone(),
+                            cx,
+                            Box::new(|this, cx| {
+                                this.update_style_and_persist(cx, |st| {
+                                    st.arrow_style = ArrowStyle::Single;
+                                });
+                            }),
+                        ))
+                        .child(make_icon_seg_btn(
+                            ("snip-ast", 1),
+                            Icon::ArrowDouble,
+                            ast == ArrowStyle::Double,
+                            tb.arrow_double.clone(),
+                            cx,
+                            Box::new(|this, cx| {
+                                this.update_style_and_persist(cx, |st| {
+                                    st.arrow_style = ArrowStyle::Double;
+                                });
+                            }),
+                        ))
+                        .child(make_icon_seg_btn(
+                            ("snip-ast", 2),
+                            Icon::ArrowTapered,
+                            ast == ArrowStyle::Tapered,
+                            tb.arrow_tapered.clone(),
+                            cx,
+                            Box::new(|this, cx| {
+                                this.update_style_and_persist(cx, |st| {
+                                    st.arrow_style = ArrowStyle::Tapered;
+                                });
+                            }),
+                        )),
+                );
 
                 if ast != ArrowStyle::Tapered {
                     style_row = style_row.child(
@@ -1586,35 +1619,37 @@ pub fn render_snip_toolbar(
 
             AnnotationTool::Polyline => {
                 let sd = current_style.stroke_dash;
-                style_row = style_row
-                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
-                    .child(
-                        seg_box()
-                            .child(make_icon_seg_btn(
-                                ("snip-psd", 0),
-                                Icon::StrokeSolid,
-                                sd == StrokeDash::Solid,
-                                tb.line_solid.clone(),
-                                cx,
-                                Box::new(|this, cx| {
-                                    this.update_style_and_persist(cx, |st| {
-                                        st.stroke_dash = StrokeDash::Solid;
-                                    });
-                                }),
-                            ))
-                            .child(make_icon_seg_btn(
-                                ("snip-psd", 1),
-                                Icon::StrokeDashed,
-                                sd == StrokeDash::Dashed,
-                                tb.line_dashed.clone(),
-                                cx,
-                                Box::new(|this, cx| {
-                                    this.update_style_and_persist(cx, |st| {
-                                        st.stroke_dash = StrokeDash::Dashed;
-                                    });
-                                }),
-                            )),
-                    );
+                if !is_two_row_inspector {
+                    style_row =
+                        style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
+                }
+                style_row = style_row.child(
+                    seg_box()
+                        .child(make_icon_seg_btn(
+                            ("snip-psd", 0),
+                            Icon::StrokeSolid,
+                            sd == StrokeDash::Solid,
+                            tb.line_solid.clone(),
+                            cx,
+                            Box::new(|this, cx| {
+                                this.update_style_and_persist(cx, |st| {
+                                    st.stroke_dash = StrokeDash::Solid;
+                                });
+                            }),
+                        ))
+                        .child(make_icon_seg_btn(
+                            ("snip-psd", 1),
+                            Icon::StrokeDashed,
+                            sd == StrokeDash::Dashed,
+                            tb.line_dashed.clone(),
+                            cx,
+                            Box::new(|this, cx| {
+                                this.update_style_and_persist(cx, |st| {
+                                    st.stroke_dash = StrokeDash::Dashed;
+                                });
+                            }),
+                        )),
+                );
             }
 
             AnnotationTool::Spotlight => {
@@ -1636,8 +1671,11 @@ pub fn render_snip_toolbar(
                 let italic = current_style.text_italic;
                 let tbg = current_style.text_bg;
                 let tfx = current_style.text_effect;
+                if !is_two_row_inspector {
+                    style_row =
+                        style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
+                }
                 style_row = style_row
-                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
                     .child(
                         seg_box()
                             .child(make_icon_seg_btn(
@@ -1813,19 +1851,21 @@ pub fn render_snip_toolbar(
                         _ => None,
                     })
                     .unwrap_or(step_counter);
-                style_row = style_row
-                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
-                    .child(make_scrubber(
-                        "snip-scrub-step",
-                        SnipScrubberId::StepNext,
-                        None,
-                        Some("#"),
-                        badge_num as f32,
-                        SPEC_STEP_NEXT,
-                        42.0,
-                        tb.step_next.clone(),
-                        cx,
-                    ));
+                if !is_two_row_inspector {
+                    style_row =
+                        style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
+                }
+                style_row = style_row.child(make_scrubber(
+                    "snip-scrub-step",
+                    SnipScrubberId::StepNext,
+                    None,
+                    Some("#"),
+                    badge_num as f32,
+                    SPEC_STEP_NEXT,
+                    42.0,
+                    tb.step_next.clone(),
+                    cx,
+                ));
             }
 
             AnnotationTool::Mosaic => {
@@ -2105,7 +2145,8 @@ pub fn render_snip_toolbar(
             );
         }
 
-        wrapper = wrapper.child(style_row);
+        style_card = style_card.child(style_row);
+        wrapper = wrapper.child(style_card);
         if let Some(popover) = picker_popover {
             let space_below = match placement.vertical {
                 ToolbarVAnchor::Below {

@@ -4,14 +4,14 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Bounds, Context, CursorStyle, ElementInputHandler, Entity, EntityInputHandler, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage,
-    ScrollEvent, Styled, StyledImage, UTF16Selection, Window, canvas, div, img, point, px, rgb,
-    rgba, size,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render,
+    RenderImage, ScrollEvent, Styled, StyledImage, UTF16Selection, Window, canvas, div, img, point,
+    px, rgb, rgba, size,
 };
 use pinpaste_core::annotation::{
-    AnnotationStyle, AnnotationTool, MosaicEffect, ShapeFillMode, TextBackground, TextEffect,
-    color_distance, contrasting_text_effect_color, estimate_text_line_width,
+    AnnotationHandle, AnnotationStyle, AnnotationTool, MosaicEffect, ShapeFillMode, TextBackground,
+    TextEffect, color_distance, contrasting_text_effect_color, estimate_text_line_width,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalPoint, MonitorInfo, Vec2};
@@ -61,6 +61,7 @@ pub struct SnipOverlayView {
     color_picker: ColorPickerState,
     color_target: ColorTarget,
     toolbar_hover_mask: u8,
+    space_pressed: bool,
     last_ime_enabled: bool,
     was_editing_text: bool,
     caret_visible: bool,
@@ -97,6 +98,7 @@ impl SnipOverlayView {
             color_picker: ColorPickerState::default(),
             color_target: ColorTarget::Stroke,
             toolbar_hover_mask: 0,
+            space_pressed: false,
             last_ime_enabled: false,
             was_editing_text: false,
             caret_visible: true,
@@ -230,6 +232,9 @@ impl SnipOverlayView {
                 }
 
                 let cursor = s.cursor_pos;
+                if self.space_pressed && !s.is_editing_text() {
+                    return CursorStyle::OpenHand;
+                }
                 match s.active_tool {
                     None => {
                         if let Some(h) = hit_test_resize_handle(sel, cursor, 8.0) {
@@ -260,13 +265,22 @@ impl SnipOverlayView {
                                     return CursorStyle::OpenHand;
                                 }
                             }
-                            if tool == AnnotationTool::Select
-                                && s.annotations
-                                    .items
-                                    .iter()
-                                    .rev()
-                                    .any(|i| i.hit_test(local, 10.0))
+                        }
+                        // Always-active 8 selection border/corner resize handles (Photoshop Crop!).
+                        if let Some(h) = hit_test_resize_handle(sel, cursor, 8.0) {
+                            return resize_handle_cursor(h, 0.0);
+                        }
+                        if !s.is_editing_text() && tool == AnnotationTool::Select {
+                            let local = Vec2::new(cursor.x - sel.x, cursor.y - sel.y);
+                            if s.annotations
+                                .items
+                                .iter()
+                                .rev()
+                                .any(|i| i.hit_test(local, 10.0))
                             {
+                                return CursorStyle::OpenHand;
+                            }
+                            if sel.contains(cursor) {
                                 return CursorStyle::OpenHand;
                             }
                         }
@@ -326,6 +340,9 @@ impl SnipOverlayView {
         persist: bool,
         cx: &mut Context<Self>,
     ) {
+        if let Some((id, val)) = self.scrubber.commit_typing() {
+            self.apply_scrubber_value(id, val, true, cx);
+        }
         self.session.update(cx, |s, cx| {
             s.update_active_style(move |st| match target {
                 ColorTarget::Stroke => {
@@ -496,11 +513,33 @@ impl SnipOverlayView {
         cx.notify();
     }
 
+    /// Commit any active scrubber numeric typing or color-picker hex typing without side effects.
+    /// Returns `true` if an active text/number input was committed and dismissed.
+    pub(crate) fn commit_pending_inputs(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut committed = false;
+        if let Some((id, val)) = self.scrubber.commit_typing() {
+            self.apply_scrubber_value(id, val, true, cx);
+            committed = true;
+        }
+        if let Some(hex_col) = self.color_picker.commit_hex_typing()
+            && let Some(tool) = self.active_inspector_tool(cx)
+        {
+            let target = self.resolved_color_target(tool, cx);
+            self.session.update(cx, |s, _| {
+                s.record_custom_color(tool, hex_col);
+            });
+            self.apply_color_for_target(tool, target, hex_col, true, cx);
+            committed = true;
+        }
+        committed
+    }
+
     pub(crate) fn update_style_and_persist(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut AnnotationStyle),
     ) {
+        self.commit_pending_inputs(cx);
         self.session.update(cx, |s, cx| {
             s.update_active_style(f);
             cx.notify();
@@ -668,17 +707,14 @@ impl SnipOverlayView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((id, val)) = self.scrubber.commit_typing() {
-            self.apply_scrubber_value(id, val, true, cx);
-        }
-        if let Some(hex_col) = self.color_picker.commit_hex_typing()
-            && let Some(tool) = self.active_inspector_tool(cx)
-        {
-            let target = self.resolved_color_target(tool, cx);
-            self.session.update(cx, |s, _| {
-                s.record_custom_color(tool, hex_col);
-            });
-            self.apply_color_for_target(tool, target, hex_col, true, cx);
+        // Clicking outside an active numeric scrubber pill or hex input ONLY commits & blurs
+        // that input — NEVER fall through to canvas drag/deselect!
+        if self.commit_pending_inputs(cx) {
+            if self.color_picker.open {
+                self.color_picker.close();
+            }
+            cx.notify();
+            return;
         }
         if self.color_picker.open {
             self.color_picker.close();
@@ -775,8 +811,9 @@ impl SnipOverlayView {
         }
 
         self.ensure_focused(window, cx);
+        let space_pan = self.space_pressed;
         self.session.update(cx, |session, cx| {
-            session.begin_drag(global);
+            session.begin_drag_with_space(global, space_pan);
             cx.notify();
         });
     }
@@ -958,6 +995,18 @@ impl SnipOverlayView {
             )
         };
         if !is_editing {
+            // Photoshop Spacebar Hand Tool: hold Space to pan/move the screenshot selection anytime.
+            if event.keystroke.key.as_str() == "space"
+                && !event.keystroke.modifiers.platform
+                && !event.keystroke.modifiers.control
+            {
+                if !self.space_pressed {
+                    self.space_pressed = true;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
             // Block unbound keys from falling through into OS IME (`NSTextInputContext::handleEvent:`).
             if !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
                 cx.stop_propagation();
@@ -1236,6 +1285,13 @@ impl SnipOverlayView {
             } else {
                 ToastManager::color(t.color_copied, formatted, color, cx);
             }
+        }
+    }
+
+    fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key.as_str() == "space" && self.space_pressed {
+            self.space_pressed = false;
+            cx.notify();
         }
     }
 
@@ -1520,6 +1576,7 @@ impl Render for SnipOverlayView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .on_action(|_: &CancelSnip, _, cx| {
                 let coord = cx.global::<AppStore>().snip.clone();
                 SnipCoordinator::cancel_snip(coord, cx);
@@ -1722,13 +1779,31 @@ impl Render for SnipOverlayView {
             }
         }
 
-        // Live vector/spotlight/step/text annotations + Photoshop transform handles inside selection.
-        let is_rotating = matches!(
-            drag_mode,
+        // Live vector/spotlight/step/text annotations + Photoshop transform handles (incl. outer-corner rotate).
+        let active_rotate_handle = match drag_mode {
             Some(SnipDragMode::TransformAnnotation(
-                pinpaste_core::annotation::AnnotationHandle::Rotate
-            ))
-        );
+                h @ (AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_)),
+            )) => Some(h),
+            _ => None,
+        };
+        let hovered_corner_rotate = if active_rotate_handle.is_none()
+            && drag_mode.is_none()
+            && !is_editing_text
+            && !self.space_pressed
+            && self.toolbar_hover_mask == 0
+        {
+            selection.and_then(|sel| {
+                let sid = selected_id?;
+                let sel_it = items.iter().find(|i| i.id == sid)?;
+                let local = Vec2::new(cursor_pos.x - sel.x, cursor_pos.y - sel.y);
+                match sel_it.hit_test_handle(local, 10.0) {
+                    Some(AnnotationHandle::CornerRotate(c)) => Some(c),
+                    _ => None,
+                }
+            })
+        } else {
+            None
+        };
         if let Some(sel) = selection {
             for layer in render_annotation_layers(
                 &self.monitor,
@@ -1738,7 +1813,8 @@ impl Render for SnipOverlayView {
                 selected_id,
                 text_draft.as_ref(),
                 current_style,
-                is_rotating,
+                active_rotate_handle,
+                hovered_corner_rotate,
                 self.caret_visible,
                 &mut self.text_fx_cache,
                 window,
@@ -1852,20 +1928,23 @@ impl Render for SnipOverlayView {
 
             root = root.child(frame_box);
 
-            // Render 8 interactive resize handle dots in Editing mode when no annotation tool is selected.
-            if phase == SnipPhase::Editing && active_tool.is_none() {
+            // Always render 8 interactive resize handles in Editing mode (Photoshop Crop!),
+            // slightly sleeker when an annotation tool is active so resizing stays effortless.
+            if phase == SnipPhase::Editing {
+                let dot_sz = if active_tool.is_none() { 8.0 } else { 7.0 };
+                let half = dot_sz * 0.5;
                 for handle in ResizeHandle::ALL {
                     let pt = handle.anchor_point(full_sel);
                     if mon_bounds.contains(pt) {
-                        let hx = pt.x - mon_bounds.x - 4.0;
-                        let hy = pt.y - mon_bounds.y - 4.0;
+                        let hx = pt.x - mon_bounds.x - half;
+                        let hy = pt.y - mon_bounds.y - half;
                         root = root.child(
                             div()
                                 .absolute()
                                 .left(px(hx))
                                 .top(px(hy))
-                                .w(px(8.0))
-                                .h(px(8.0))
+                                .w(px(dot_sz))
+                                .h(px(dot_sz))
                                 .rounded_full()
                                 .bg(rgb(0xFFFFFF))
                                 .border_2()

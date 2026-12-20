@@ -1120,12 +1120,69 @@ impl SnipSession {
     }
 
     pub fn begin_drag(&mut self, start: LogicalPoint) {
+        self.begin_drag_with_space(start, false);
+    }
+
+    /// Begin a selection or annotation drag. Supports Photoshop conventions at ALL times:
+    /// - Holding `Space` + drag pans/repositions the entire screenshot selection regardless of tool.
+    /// - Dragging any of the 8 selection border/corner handles resizes the screenshot selection
+    ///   at ANY time (even while a drawing tool is active!), keeping annotations pinned 1:1.
+    /// - Dragging empty canvas in `Select` tool (or with no tool active) repositions the selection.
+    pub fn begin_drag_with_space(&mut self, start: LogicalPoint, space_pan: bool) {
         self.cursor_pos = start;
 
         if self.phase == SnipPhase::Editing
             && let Some(sel) = self.selection
         {
-            // When an annotation tool is active, dragging inside the selection authors annotations.
+            // Photoshop Spacebar Hand Tool: drag anywhere to reposition the capture frame cleanly.
+            if space_pan {
+                if self.text_draft.is_some() {
+                    self.commit_text_draft();
+                }
+                self.commit_polyline_draft();
+                self.drag_anchor = Some(start);
+                self.drag_mode = Some(SnipDragMode::MoveSelection);
+                self.move_initial_selection = Some(sel);
+                return;
+            }
+
+            // Priority 1: Active selected annotation's transform handles (even if protruding outside `sel`).
+            let can_transform_selected = self
+                .active_tool
+                .is_some_and(|t| t != AnnotationTool::Eraser)
+                && !(self.active_tool == Some(AnnotationTool::Polyline) && self.polyline_building)
+                && self.text_draft.is_none();
+            if can_transform_selected
+                && let Some(sel_id) = self.annotations.selected_id
+                && let Some(selected_item) = self
+                    .annotations
+                    .items
+                    .iter()
+                    .find(|i| i.id == sel_id)
+                    .cloned()
+            {
+                let local = Vec2::new(start.x - sel.x, start.y - sel.y);
+                if let Some(handle) = selected_item.hit_test_handle(local, 10.0) {
+                    self.moving_annotation_before = Some(selected_item);
+                    self.drag_anchor = Some(start);
+                    self.drag_mode = Some(SnipDragMode::TransformAnnotation(handle));
+                    return;
+                }
+            }
+
+            // Priority 2: Always-available 8 selection border/corner resize handles (Photoshop Crop!).
+            if let Some(handle) = hit_test_resize_handle(sel, start, 8.0) {
+                if self.text_draft.is_some() {
+                    self.commit_text_draft();
+                }
+                self.commit_polyline_draft();
+                self.drag_anchor = Some(start);
+                self.drag_mode = Some(SnipDragMode::ResizeSelection(handle));
+                self.move_initial_selection = Some(sel);
+                return;
+            }
+
+            // When an annotation tool is active, dragging inside the selection authors/selects annotations.
             if let Some(tool) = self.active_tool {
                 if self.text_draft.is_some() {
                     self.commit_text_draft();
@@ -1133,10 +1190,10 @@ impl SnipSession {
                 if sel.contains(start) {
                     let local = Vec2::new(start.x - sel.x, start.y - sel.y);
 
-                    // For any non-Eraser tool (except mid-construction Polyline), clicking a handle
-                    // or body of the currently selected shape lets you immediately resize, rotate,
-                    // or reposition the shape you just drew without switching to Select!
+                    // Clicking the body of the currently selected shape lets you move it immediately
+                    // without switching to Select.
                     let check_active_selection = tool != AnnotationTool::Eraser
+                        && tool != AnnotationTool::Select
                         && !(tool == AnnotationTool::Polyline && self.polyline_building);
                     if check_active_selection
                         && let Some(sel_id) = self.annotations.selected_id
@@ -1146,24 +1203,18 @@ impl SnipSession {
                             .iter()
                             .find(|i| i.id == sel_id)
                             .cloned()
+                        && selected_item.hit_test(local, 10.0)
                     {
-                        if let Some(handle) = selected_item.hit_test_handle(local, 10.0) {
-                            self.moving_annotation_before = Some(selected_item);
-                            self.drag_anchor = Some(start);
-                            self.drag_mode = Some(SnipDragMode::TransformAnnotation(handle));
-                            return;
-                        }
-                        if tool != AnnotationTool::Select && selected_item.hit_test(local, 10.0) {
-                            self.moving_annotation_before = Some(selected_item);
-                            self.drag_anchor = Some(start);
-                            self.drag_mode = Some(SnipDragMode::MoveAnnotation);
-                            return;
-                        }
+                        self.moving_annotation_before = Some(selected_item);
+                        self.drag_anchor = Some(start);
+                        self.drag_mode = Some(SnipDragMode::MoveAnnotation);
+                        return;
                     }
 
                     match tool {
                         AnnotationTool::Select => {
-                            // Hit-test any annotation body in reverse z-order to select & move.
+                            // Hit-test any annotation body in reverse z-order to select & move;
+                            // dragging empty selection space smoothly repositions the selection frame!
                             let hit = self
                                 .annotations
                                 .items
@@ -1181,6 +1232,9 @@ impl SnipSession {
                             } else {
                                 self.annotations.selected_id = None;
                                 self.last_authored_id = None;
+                                self.drag_anchor = Some(start);
+                                self.drag_mode = Some(SnipDragMode::MoveSelection);
+                                self.move_initial_selection = Some(sel);
                             }
                             return;
                         }
@@ -1245,45 +1299,18 @@ impl SnipSession {
                         }
                     }
                 }
-                // Even if clicking slightly outside selection bounds (e.g., Rotate handle sticking
-                // above a top-edge annotation!), check active selected item's transform handles first!
-                if tool != AnnotationTool::Eraser
-                    && let Some(sel_id) = self.annotations.selected_id
-                    && let Some(selected_item) = self
-                        .annotations
-                        .items
-                        .iter()
-                        .find(|i| i.id == sel_id)
-                        .cloned()
-                {
-                    let local = Vec2::new(start.x - sel.x, start.y - sel.y);
-                    if let Some(handle) = selected_item.hit_test_handle(local, 10.0) {
-                        self.moving_annotation_before = Some(selected_item);
-                        self.drag_anchor = Some(start);
-                        self.drag_mode = Some(SnipDragMode::TransformAnnotation(handle));
-                        return;
-                    }
-                }
                 // Clicking outside the selection while an annotation tool is active must NOT
                 // accidentally wipe the selection and existing annotations.
                 self.commit_polyline_draft();
                 return;
             }
 
-            // Resize handle check always takes priority over inside-selection move when no tool active.
-            if self.active_tool.is_none() {
-                if let Some(handle) = hit_test_resize_handle(sel, start, 8.0) {
-                    self.drag_anchor = Some(start);
-                    self.drag_mode = Some(SnipDragMode::ResizeSelection(handle));
-                    self.move_initial_selection = Some(sel);
-                    return;
-                }
-                if sel.contains(start) {
-                    self.drag_anchor = Some(start);
-                    self.drag_mode = Some(SnipDragMode::MoveSelection);
-                    self.move_initial_selection = Some(sel);
-                    return;
-                }
+            // No annotation tool active: dragging inside `sel` moves the selection frame cleanly.
+            if sel.contains(start) {
+                self.drag_anchor = Some(start);
+                self.drag_mode = Some(SnipDragMode::MoveSelection);
+                self.move_initial_selection = Some(sel);
+                return;
             }
         }
 
@@ -1324,12 +1351,30 @@ impl SnipSession {
                 if let Some(initial) = self.move_initial_selection {
                     let dx = current.x - anchor.x;
                     let dy = current.y - anchor.y;
-                    self.selection = Some(initial.nudge(dx, dy));
+                    let prev_sel = self.selection.unwrap_or(initial);
+                    let next_sel = initial.nudge(dx, dy);
+                    self.selection = Some(next_sel);
+                    self.shift_annotations_for_selection_delta(
+                        prev_sel.x - next_sel.x,
+                        prev_sel.y - next_sel.y,
+                    );
                 }
             }
             Some(SnipDragMode::ResizeSelection(handle)) => {
                 if let Some(initial) = self.move_initial_selection {
-                    self.selection = Some(apply_resize_handle(initial, handle, current));
+                    let prev_sel = self.selection.unwrap_or(initial);
+                    let next_sel = apply_resize_handle_with_modifiers(
+                        initial,
+                        handle,
+                        current,
+                        shift_constrained,
+                        alt_from_center,
+                    );
+                    self.selection = Some(next_sel);
+                    self.shift_annotations_for_selection_delta(
+                        prev_sel.x - next_sel.x,
+                        prev_sel.y - next_sel.y,
+                    );
                 }
             }
             Some(SnipDragMode::DrawAnnotation) => {
@@ -1366,8 +1411,14 @@ impl SnipSession {
                             shift_constrained,
                             alt_from_center,
                         ),
-                        AnnotationHandle::Rotate => {
-                            AnnotationItem::rotate_toward(before, local, shift_constrained)
+                        AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_) => {
+                            let start_local = Vec2::new(anchor.x - sel.x, anchor.y - sel.y);
+                            AnnotationItem::rotate_by_drag(
+                                before,
+                                start_local,
+                                local,
+                                shift_constrained,
+                            )
                         }
                         AnnotationHandle::ArrowStart
                         | AnnotationHandle::ArrowEnd
@@ -1501,9 +1552,25 @@ impl SnipSession {
         self.phase = SnipPhase::Editing;
     }
 
+    fn shift_annotations_for_selection_delta(&mut self, dx: f32, dy: f32) {
+        if dx.abs() <= 1e-4 && dy.abs() <= 1e-4 {
+            return;
+        }
+        self.annotations.translate_all(dx, dy);
+        if let Some(ref mut td) = self.text_draft {
+            td.origin.x += dx;
+            td.origin.y += dy;
+        }
+        if let Some(ref mut before) = self.moving_annotation_before {
+            before.translate(dx, dy);
+        }
+    }
+
     pub fn nudge_selection(&mut self, dx: f32, dy: f32) {
         if let Some(sel) = self.selection {
-            self.selection = Some(sel.nudge(dx, dy));
+            let next = sel.nudge(dx, dy);
+            self.selection = Some(next);
+            self.shift_annotations_for_selection_delta(sel.x - next.x, sel.y - next.y);
         }
     }
 
@@ -1702,36 +1769,108 @@ impl SnipSession {
     }
 }
 
+#[cfg(test)]
 fn apply_resize_handle(
     initial: LogicalRect,
     handle: ResizeHandle,
     cursor: LogicalPoint,
 ) -> LogicalRect {
+    apply_resize_handle_with_modifiers(initial, handle, cursor, false, false)
+}
+
+/// Photoshop-grade crop/selection resize supporting `Shift` (lock aspect ratio on corners)
+/// and `Alt/Option` (symmetric resize around the initial selection center).
+fn apply_resize_handle_with_modifiers(
+    initial: LogicalRect,
+    handle: ResizeHandle,
+    cursor: LogicalPoint,
+    shift_aspect: bool,
+    alt_from_center: bool,
+) -> LogicalRect {
     let mut x0 = initial.x;
     let mut y0 = initial.y;
     let mut x1 = initial.right();
     let mut y1 = initial.bottom();
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
 
     match handle {
-        ResizeHandle::North => y0 = cursor.y,
-        ResizeHandle::South => y1 = cursor.y,
-        ResizeHandle::West => x0 = cursor.x,
-        ResizeHandle::East => x1 = cursor.x,
-        ResizeHandle::NorthWest => {
-            x0 = cursor.x;
+        ResizeHandle::North => {
             y0 = cursor.y;
+            if alt_from_center {
+                y1 = 2.0 * cy - y0;
+            }
         }
-        ResizeHandle::NorthEast => {
-            x1 = cursor.x;
-            y0 = cursor.y;
+        ResizeHandle::South => {
+            y1 = cursor.y;
+            if alt_from_center {
+                y0 = 2.0 * cy - y1;
+            }
         }
-        ResizeHandle::SouthWest => {
+        ResizeHandle::West => {
             x0 = cursor.x;
-            y1 = cursor.y;
+            if alt_from_center {
+                x1 = 2.0 * cx - x0;
+            }
         }
-        ResizeHandle::SouthEast => {
+        ResizeHandle::East => {
             x1 = cursor.x;
-            y1 = cursor.y;
+            if alt_from_center {
+                x0 = 2.0 * cx - x1;
+            }
+        }
+        ResizeHandle::NorthWest
+        | ResizeHandle::NorthEast
+        | ResizeHandle::SouthWest
+        | ResizeHandle::SouthEast => {
+            let (ax, ay) = if alt_from_center {
+                (cx, cy)
+            } else {
+                match handle {
+                    ResizeHandle::NorthWest => (x1, y1),
+                    ResizeHandle::NorthEast => (x0, y1),
+                    ResizeHandle::SouthWest => (x1, y0),
+                    ResizeHandle::SouthEast => (x0, y0),
+                    _ => unreachable!(),
+                }
+            };
+            let mut dx = cursor.x - ax;
+            let mut dy = cursor.y - ay;
+            if shift_aspect && initial.width > 1.0 && initial.height > 1.0 {
+                let aspect = initial.width / initial.height;
+                if dx.abs() / aspect >= dy.abs() {
+                    let sy = if dy == 0.0 {
+                        match handle {
+                            ResizeHandle::NorthWest | ResizeHandle::NorthEast => -1.0,
+                            _ => 1.0,
+                        }
+                    } else {
+                        dy.signum()
+                    };
+                    dy = sy * (dx.abs() / aspect);
+                } else {
+                    let sx = if dx == 0.0 {
+                        match handle {
+                            ResizeHandle::NorthWest | ResizeHandle::SouthWest => -1.0,
+                            _ => 1.0,
+                        }
+                    } else {
+                        dx.signum()
+                    };
+                    dx = sx * (dy.abs() * aspect);
+                }
+            }
+            if alt_from_center {
+                x0 = cx - dx.abs();
+                x1 = cx + dx.abs();
+                y0 = cy - dy.abs();
+                y1 = cy + dy.abs();
+            } else {
+                x0 = ax.min(ax + dx);
+                x1 = ax.max(ax + dx);
+                y0 = ay.min(ay + dy);
+                y1 = ay.max(ay + dy);
+            }
         }
     }
 
@@ -1842,6 +1981,89 @@ mod tests {
             Some(LogicalRect::new(100.0, 100.0, 200.0, 150.0))
         );
         assert_eq!(session.annotations.items.len(), 1);
+    }
+
+    #[test]
+    fn selection_stays_resizable_and_movable_with_active_tool_and_pins_annotations() {
+        let mut s = SnipSession::new(1, Vec::new(), Vec::new());
+        s.selection = Some(LogicalRect::new(100.0, 100.0, 300.0, 200.0));
+        s.phase = SnipPhase::Editing;
+        s.set_active_tool(Some(AnnotationTool::Rect));
+
+        // Draw a Rect at desktop (200, 150) .. (280, 210) -> local (100, 50) .. (180, 110)
+        s.begin_drag(LogicalPoint::new(200.0, 150.0));
+        s.update_drag(LogicalPoint::new(280.0, 210.0));
+        s.finish_drag();
+        assert_eq!(s.annotations.items.len(), 1);
+
+        // 1. With Rect tool STILL active, drag West selection edge left from x=100 -> x=60!
+        s.begin_drag(LogicalPoint::new(100.0, 200.0));
+        s.update_drag(LogicalPoint::new(60.0, 200.0));
+        s.finish_drag();
+        assert_eq!(
+            s.selection,
+            Some(LogicalRect::new(60.0, 100.0, 340.0, 200.0))
+        );
+        assert_eq!(s.active_tool, Some(AnnotationTool::Rect));
+        // Rect stays pinned to exact desktop (200, 150) -> local x shifted by +40 to 140!
+        match s.annotations.items[0].geometry {
+            AnnotationGeometry::Rect { min, max, .. } => {
+                assert!((min.x - 140.0).abs() < 0.01 && (max.x - 220.0).abs() < 0.01);
+            }
+            _ => panic!("expected Rect"),
+        }
+
+        // 2. Photoshop Space+drag pans entire selection while staying in Rect tool!
+        s.begin_drag_with_space(LogicalPoint::new(250.0, 200.0), true);
+        s.update_drag(LogicalPoint::new(270.0, 215.0));
+        s.finish_drag();
+        assert_eq!(
+            s.selection,
+            Some(LogicalRect::new(80.0, 115.0, 340.0, 200.0))
+        );
+        assert_eq!(s.active_tool, Some(AnnotationTool::Rect));
+        match s.annotations.items[0].geometry {
+            AnnotationGeometry::Rect { min, .. } => {
+                // Desktop (200, 150) - new origin (80, 115) = local (120, 35)
+                assert!((min.x - 120.0).abs() < 0.01 && (min.y - 35.0).abs() < 0.01);
+            }
+            _ => panic!("expected Rect"),
+        }
+
+        // 3. Alt symmetric resize around center & Shift aspect-locked corner resize
+        let before_alt = s.selection.unwrap();
+        let cx_before = before_alt.x + before_alt.width * 0.5;
+        let cy_before = before_alt.y + before_alt.height * 0.5;
+        s.begin_drag(LogicalPoint::new(before_alt.right(), before_alt.bottom()));
+        s.update_drag_with_modifiers(
+            LogicalPoint::new(before_alt.right() + 30.0, before_alt.bottom() + 10.0),
+            true,
+            true,
+        );
+        s.finish_drag();
+        let after_alt = s.selection.unwrap();
+        let cx_after = after_alt.x + after_alt.width * 0.5;
+        let cy_after = after_alt.y + after_alt.height * 0.5;
+        assert!((cx_after - cx_before).abs() < 0.1 && (cy_after - cy_before).abs() < 0.1);
+        let ratio_before = before_alt.width / before_alt.height;
+        let ratio_after = after_alt.width / after_alt.height;
+        assert!((ratio_after - ratio_before).abs() < 0.02);
+
+        // 4. Select tool dragging empty canvas inside selection repositions the capture frame
+        let sel_pre_move = s.selection.unwrap();
+        s.set_active_tool(Some(AnnotationTool::Select));
+        s.begin_drag(LogicalPoint::new(
+            sel_pre_move.x + 15.0,
+            sel_pre_move.y + 15.0,
+        ));
+        s.update_drag(LogicalPoint::new(
+            sel_pre_move.x + 35.0,
+            sel_pre_move.y + 25.0,
+        ));
+        s.finish_drag();
+        let sel_post_move = s.selection.unwrap();
+        assert!((sel_post_move.x - (sel_pre_move.x + 20.0)).abs() < 0.01);
+        assert!((sel_post_move.y - (sel_pre_move.y + 10.0)).abs() < 0.01);
     }
 
     #[test]
