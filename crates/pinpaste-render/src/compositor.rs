@@ -1926,9 +1926,26 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem, sc: f32) {
             } else if points.len() >= 2 {
                 let draw_stroke = make_stroke_scaled(sw_base, StrokeDash::Solid, sc);
                 let mut pb = PathBuilder::new();
-                pb.move_to(points[0].pos.x, points[0].pos.y);
-                for pt in &points[1..] {
-                    pb.line_to(pt.pos.x, pt.pos.y);
+                let p0 = points[0].pos;
+                pb.move_to(p0.x, p0.y);
+                if points.len() == 2 {
+                    let p1 = points[1].pos;
+                    pb.line_to(p1.x, p1.y);
+                } else {
+                    let p1 = points[1].pos;
+                    pb.line_to((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
+                    for i in 1..points.len() - 1 {
+                        let ctrl = points[i].pos;
+                        let next = points[i + 1].pos;
+                        pb.quad_to(
+                            ctrl.x,
+                            ctrl.y,
+                            (ctrl.x + next.x) * 0.5,
+                            (ctrl.y + next.y) * 0.5,
+                        );
+                    }
+                    let last = points[points.len() - 1].pos;
+                    pb.line_to(last.x, last.y);
                 }
                 if let Some(path) = pb.finish() {
                     if ow > 0.5 * sc {
@@ -4710,6 +4727,59 @@ mod tests {
                 && first_mosaic_ms < 5.0
                 && mosaic_150_ms < 2.0,
             "4K live redaction exceeded frame budget: blur_1st={first_blur_ms:.3}ms, blur_150th={blur_150_ms:.3}ms, mosaic_1st={first_mosaic_ms:.3}ms, mosaic_150th={mosaic_150_ms:.3}ms"
+        );
+    }
+
+    #[test]
+    fn freehand_c1_midpoint_bezier_renders_smooth_curve_through_apex() {
+        let base = BgraFrame::from_rgba(300, 200, &[20, 20, 20, 255].repeat(300 * 200));
+        let mut style =
+            AnnotationStyle::default_for_tool(pinpaste_core::annotation::AnnotationTool::Brush);
+        style.stroke_width = 6.0;
+        let arc = AnnotationItem::new(
+            style,
+            AnnotationGeometry::Freehand {
+                points: vec![
+                    pinpaste_core::annotation::StrokePoint {
+                        pos: Vec2::new(50.0, 150.0),
+                        pressure: 1.0,
+                    },
+                    pinpaste_core::annotation::StrokePoint {
+                        pos: Vec2::new(150.0, 30.0),
+                        pressure: 1.0,
+                    },
+                    pinpaste_core::annotation::StrokePoint {
+                        pos: Vec2::new(250.0, 150.0),
+                        pressure: 1.0,
+                    },
+                ],
+                is_highlighter: false,
+            },
+        );
+        let out = OffscreenCompositor::composite(&base, &[arc]).expect("composite brush arc");
+
+        // C1 midpoint quadratic Bezier `(50,150) -> (150,30) -> (250,150)` has midpoints
+        // `(100,90)` and `(200,90)`, so its t=0.5 apex is `(150, 60)` (`0.25*90 + 0.5*30 + 0.25*90 = 60`).
+        let apex_idx = (60 * 300 + 150) * 4;
+        let apex_b = out.pixels[apex_idx];
+        let apex_g = out.pixels[apex_idx + 1];
+        let apex_r = out.pixels[apex_idx + 2];
+        assert_eq!(
+            (apex_r, apex_g, apex_b),
+            (239, 68, 68),
+            "Bezier apex (150, 60) must render opaque brand red #EF4444, got RGB=({apex_r}, {apex_g}, {apex_b})"
+        );
+
+        // Raw control point (150, 30) is 30px above the smooth Bezier apex and must stay background!
+        let ctrl_idx = (30 * 300 + 150) * 4;
+        assert_eq!(
+            (
+                out.pixels[ctrl_idx + 2],
+                out.pixels[ctrl_idx + 1],
+                out.pixels[ctrl_idx]
+            ),
+            (20, 20, 20),
+            "unrendered control point (150, 30) must remain background"
         );
     }
 }

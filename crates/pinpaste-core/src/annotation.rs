@@ -4,6 +4,10 @@ use crate::color::Rgba8;
 pub use crate::geometry::ResizeHandle;
 use crate::geometry::Vec2;
 
+/// Studio primary brand red (`#EF4444`) shared across Rect, Ellipse, Arrow, Polyline, Brush,
+/// StepNumber, and Text outline presets.
+pub const DEFAULT_ANNOTATION_RED: Rgba8 = Rgba8::rgb(239, 68, 68);
+
 /// Distance (logical pixels) above the top-center edge where the circular rotation handle sits.
 pub const ROTATE_HANDLE_OFFSET: f32 = 24.0;
 
@@ -466,7 +470,9 @@ impl AnnotationStyle {
                 ..Self::default()
             },
             AnnotationTool::Brush => Self {
-                color: Rgba8::rgb(239, 68, 68),
+                color: DEFAULT_ANNOTATION_RED,
+                fill_color: DEFAULT_ANNOTATION_RED,
+                outline_color: Rgba8::rgb(255, 255, 255),
                 stroke_width: 4.0,
                 ..Self::default()
             },
@@ -2553,15 +2559,7 @@ impl AnnotationItem {
                     }
                 }
             }
-            AnnotationGeometry::Freehand { points, .. } => {
-                if points.len() == 1 {
-                    point_distance(pt, points[0].pos) <= tol
-                } else {
-                    points
-                        .windows(2)
-                        .any(|w| point_to_segment_distance(pt, w[0].pos, w[1].pos) <= tol)
-                }
-            }
+            AnnotationGeometry::Freehand { points, .. } => freehand_curve_hit_test(points, pt, tol),
             AnnotationGeometry::Text {
                 origin, content, ..
             } => {
@@ -2950,6 +2948,45 @@ fn point_to_segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / len_sq).clamp(0.0, 1.0);
     let proj = Vec2::new(a.x + abx * t, a.y + aby * t);
     point_distance(p, proj)
+}
+
+/// Hit-test a `Freehand` stroke along its exact C1 midpoint quadratic Bezier curve so `Select`
+/// and `Eraser` match the rendered smooth curve 1:1 even on fast wide-spaced strokes.
+fn freehand_curve_hit_test(points: &[StrokePoint], pt: Vec2, tol: f32) -> bool {
+    match points.len() {
+        0 => false,
+        1 => point_distance(pt, points[0].pos) <= tol,
+        2 => point_to_segment_distance(pt, points[0].pos, points[1].pos) <= tol,
+        n => {
+            let p0 = points[0].pos;
+            let p1 = points[1].pos;
+            let mut prev = Vec2::new((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
+            if point_to_segment_distance(pt, p0, prev) <= tol {
+                return true;
+            }
+            for i in 1..n - 1 {
+                let ctrl = points[i].pos;
+                let next = points[i + 1].pos;
+                let end = Vec2::new((ctrl.x + next.x) * 0.5, (ctrl.y + next.y) * 0.5);
+                let a = prev;
+                let mut sub_prev = a;
+                for step in 1..=4 {
+                    let t = step as f32 * 0.25;
+                    let omt = 1.0 - t;
+                    let cur = Vec2::new(
+                        omt * omt * a.x + 2.0 * omt * t * ctrl.x + t * t * end.x,
+                        omt * omt * a.y + 2.0 * omt * t * ctrl.y + t * t * end.y,
+                    );
+                    if point_to_segment_distance(pt, sub_prev, cur) <= tol {
+                        return true;
+                    }
+                    sub_prev = cur;
+                }
+                prev = end;
+            }
+            point_to_segment_distance(pt, prev, points[n - 1].pos) <= tol
+        }
+    }
 }
 
 #[cfg(test)]

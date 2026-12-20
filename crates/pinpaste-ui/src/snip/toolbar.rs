@@ -16,7 +16,7 @@ use pinpaste_core::snip::SnipSession;
 
 use crate::color_picker::ColorPickerState;
 use crate::icons::{Icon, build_tooltip};
-use crate::scrubber::{ScrubberSpec, ScrubberState, scrubber_pill};
+use crate::scrubber::{ScrubberSpec, ScrubberState, scrubber_pill_with_tooltip};
 use crate::snip::SnipOverlayView;
 use crate::state::{AppStore, SnipCommitMode, SnipCoordinator};
 use crate::theme::ThemePalette;
@@ -428,28 +428,32 @@ pub fn render_snip_toolbar(
         } else {
             palette.text_muted
         };
-        primary_row = primary_row.child(
-            div()
-                .id("snip-undo")
-                .w(px(28.0))
-                .h(px(28.0))
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.surface_hover))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.undo.clone(), Some(k_undo), palette))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.undo_annotation(cx);
-                    }),
-                )
-                .child(Icon::Undo.render(15.0, fg)),
-        );
+        let mut btn = div()
+            .id("snip-undo")
+            .w(px(28.0))
+            .h(px(28.0))
+            .rounded_md()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.undo_annotation(cx);
+                }),
+            )
+            .child(Icon::Undo.render(15.0, fg));
+        if show_tooltips {
+            btn = btn.tooltip_show_delay(TOOLTIP_DELAY).tooltip(build_tooltip(
+                tb.undo.clone(),
+                Some(k_undo),
+                palette,
+            ));
+        }
+        primary_row = primary_row.child(btn);
     }
     {
         let fg = if can_redo {
@@ -457,28 +461,32 @@ pub fn render_snip_toolbar(
         } else {
             palette.text_muted
         };
-        primary_row = primary_row.child(
-            div()
-                .id("snip-redo")
-                .w(px(28.0))
-                .h(px(28.0))
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.surface_hover))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.redo.clone(), Some(k_redo), palette))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.redo_annotation(cx);
-                    }),
-                )
-                .child(Icon::Redo.render(15.0, fg)),
-        );
+        let mut btn = div()
+            .id("snip-redo")
+            .w(px(28.0))
+            .h(px(28.0))
+            .rounded_md()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.redo_annotation(cx);
+                }),
+            )
+            .child(Icon::Redo.render(15.0, fg));
+        if show_tooltips {
+            btn = btn.tooltip_show_delay(TOOLTIP_DELAY).tooltip(build_tooltip(
+                tb.redo.clone(),
+                Some(k_redo),
+                palette,
+            ));
+        }
+        primary_row = primary_row.child(btn);
     }
 
     // Divider
@@ -497,8 +505,18 @@ pub fn render_snip_toolbar(
     let white = color_to_rgba(Rgba8::rgb(255, 255, 255));
 
     // Commit icons: OCR, Save, Save As, Pin, Cancel, Copy
+    let attach_tip = |mut el: gpui::Stateful<gpui::Div>, label: &str, key: Option<&str>| {
+        if show_tooltips {
+            el = el.tooltip_show_delay(TOOLTIP_DELAY).tooltip(build_tooltip(
+                label.to_string(),
+                key,
+                palette,
+            ));
+        }
+        el
+    };
     primary_row = primary_row
-        .child(
+        .child(attach_tip(
             div()
                 .id("snip-ocr")
                 .w(px(28.0))
@@ -509,8 +527,6 @@ pub fn render_snip_toolbar(
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.surface_hover))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.ocr.clone(), Some("O"), palette))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -519,8 +535,10 @@ pub fn render_snip_toolbar(
                     }),
                 )
                 .child(Icon::Ocr.render(16.0, ocr_fg)),
-        )
-        .child(
+            &tb.ocr,
+            Some("O"),
+        ))
+        .child(attach_tip(
             div()
                 .id("snip-save")
                 .w(px(28.0))
@@ -531,8 +549,6 @@ pub fn render_snip_toolbar(
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.surface_hover))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.save.clone(), Some(k_save), palette))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -541,8 +557,10 @@ pub fn render_snip_toolbar(
                     }),
                 )
                 .child(Icon::Save.render(15.0, palette.text_primary)),
-        )
-        .child(
+            &tb.save,
+            Some(k_save),
+        ))
+        .child(attach_tip(
             div()
                 .id("snip-save-as")
                 .w(px(28.0))
@@ -553,8 +571,6 @@ pub fn render_snip_toolbar(
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.surface_hover))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.save_as.clone(), Some(k_save_as), palette))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -563,8 +579,10 @@ pub fn render_snip_toolbar(
                     }),
                 )
                 .child(Icon::SaveAs.render(15.0, palette.text_secondary)),
-        )
-        .child(
+            &tb.save_as,
+            Some(k_save_as),
+        ))
+        .child(attach_tip(
             div()
                 .id("snip-pin")
                 .w(px(28.0))
@@ -576,8 +594,6 @@ pub fn render_snip_toolbar(
                 .cursor_pointer()
                 .bg(palette.surface)
                 .hover(move |s| s.bg(palette.surface_hover))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.pin.clone(), Some(&k_pin), palette))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -586,8 +602,10 @@ pub fn render_snip_toolbar(
                     }),
                 )
                 .child(Icon::Pin.render(15.0, palette.text_primary)),
-        )
-        .child(
+            &tb.pin,
+            Some(&k_pin),
+        ))
+        .child(attach_tip(
             div()
                 .id("snip-cancel")
                 .w(px(28.0))
@@ -598,16 +616,16 @@ pub fn render_snip_toolbar(
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.danger))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.cancel.clone(), Some(&k_cancel), palette))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                     let coord = cx.global::<AppStore>().snip.clone();
                     SnipCoordinator::cancel_snip(coord, cx);
                 })
                 .child(Icon::Cancel.render(16.0, cancel_fg)),
-        )
-        .child(
+            &tb.cancel,
+            Some(&k_cancel),
+        ))
+        .child(attach_tip(
             div()
                 .id("snip-copy")
                 .w(px(30.0))
@@ -619,8 +637,6 @@ pub fn render_snip_toolbar(
                 .cursor_pointer()
                 .bg(palette.success)
                 .hover(|s| s.bg(rgb(0x15803D)))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.copy.clone(), Some(&k_copy), palette))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -629,7 +645,9 @@ pub fn render_snip_toolbar(
                     }),
                 )
                 .child(Icon::Check.render(16.0, white)),
-        );
+            &tb.copy,
+            Some(&k_copy),
+        ));
 
     // Non-interactive positioning container: centers primary & sub-toolbar symmetrically on the
     // selection when space permits (clicks in empty wings pass straight through to the canvas),
@@ -726,7 +744,7 @@ pub fn render_snip_toolbar(
             } else {
                 palette.text_secondary
             };
-            div()
+            let mut btn = div()
                 .id(id)
                 .w(px(24.0))
                 .h(px(22.0))
@@ -753,8 +771,6 @@ pub fn render_snip_toolbar(
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tip, None, palette))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -769,7 +785,13 @@ pub fn render_snip_toolbar(
                         13.0
                     },
                     fg,
-                ))
+                ));
+            if show_tooltips {
+                btn = btn
+                    .tooltip_show_delay(TOOLTIP_DELAY)
+                    .tooltip(build_tooltip(tip, None, palette));
+            }
+            btn
         };
 
         let make_scrubber = |id_tag: &'static str,
@@ -781,7 +803,7 @@ pub fn render_snip_toolbar(
                              min_w: f32,
                              title: String,
                              cx: &Context<SnipOverlayView>| {
-            scrubber_pill(
+            scrubber_pill_with_tooltip(
                 id_tag,
                 icon,
                 prefix_txt,
@@ -792,6 +814,7 @@ pub fn render_snip_toolbar(
                 min_w,
                 title,
                 &tb.scrubber_hint,
+                show_tooltips,
                 palette,
             )
             .on_mouse_down(
@@ -887,38 +910,40 @@ pub fn render_snip_toolbar(
                         .into_any_element()
                 };
 
-                target_box = target_box.child(
-                    div()
-                        .id("snip-target-stroke")
-                        .w(px(24.0))
-                        .h(px(22.0))
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(if is_stroke {
-                            palette.control_active_border
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .bg(if is_stroke {
-                            palette.control_active
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
+                let mut t_btn = div()
+                    .id("snip-target-stroke")
+                    .w(px(24.0))
+                    .h(px(22.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if is_stroke {
+                        palette.control_active_border
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .bg(if is_stroke {
+                        palette.control_active
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_color_target(ColorTarget::Stroke, cx);
+                        }),
+                    )
+                    .child(stroke_glyph);
+                if show_tooltips {
+                    t_btn = t_btn
                         .tooltip_show_delay(TOOLTIP_DELAY)
-                        .tooltip(build_tooltip(stroke_tip, None, palette))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_color_target(ColorTarget::Stroke, cx);
-                            }),
-                        )
-                        .child(stroke_glyph),
-                );
+                        .tooltip(build_tooltip(stroke_tip, None, palette));
+                }
+                target_box = target_box.child(t_btn);
             }
 
             if targets.fill {
@@ -947,92 +972,96 @@ pub fn render_snip_toolbar(
                         .border_color(palette.panel_border)
                         .into_any_element()
                 };
-                target_box = target_box.child(
-                    div()
-                        .id("snip-target-fill")
-                        .w(px(24.0))
-                        .h(px(22.0))
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(if is_fill {
-                            palette.control_active_border
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .bg(if is_fill {
-                            palette.control_active
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
+                let mut t_btn = div()
+                    .id("snip-target-fill")
+                    .w(px(24.0))
+                    .h(px(22.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if is_fill {
+                        palette.control_active_border
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .bg(if is_fill {
+                        palette.control_active
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_color_target(ColorTarget::Fill, cx);
+                        }),
+                    )
+                    .child(fill_glyph);
+                if show_tooltips {
+                    t_btn = t_btn
                         .tooltip_show_delay(TOOLTIP_DELAY)
-                        .tooltip(build_tooltip(fill_tip, None, palette))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_color_target(ColorTarget::Fill, cx);
-                            }),
-                        )
-                        .child(fill_glyph),
-                );
+                        .tooltip(build_tooltip(fill_tip, None, palette));
+                }
+                target_box = target_box.child(t_btn);
             }
 
             if targets.outline {
-                target_box = target_box.child(
-                    div()
-                        .id("snip-target-outline")
-                        .w(px(24.0))
-                        .h(px(22.0))
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(if is_outline {
-                            palette.control_active_border
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .bg(if is_outline {
-                            palette.control_active
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
+                let mut t_btn = div()
+                    .id("snip-target-outline")
+                    .w(px(24.0))
+                    .h(px(22.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if is_outline {
+                        palette.control_active_border
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .bg(if is_outline {
+                        palette.control_active
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_color_target(ColorTarget::Outline, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(palette.panel_border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w(px(11.0))
+                                    .h(px(11.0))
+                                    .rounded_xs()
+                                    .border_2()
+                                    .border_color(rgb(outline_hex))
+                                    .bg(rgba(0x00000000)),
+                            ),
+                    );
+                if show_tooltips {
+                    t_btn = t_btn
                         .tooltip_show_delay(TOOLTIP_DELAY)
-                        .tooltip(build_tooltip(tb.color_outline.clone(), None, palette))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_color_target(ColorTarget::Outline, cx);
-                            }),
-                        )
-                        .child(
-                            div()
-                                .w(px(14.0))
-                                .h(px(14.0))
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(palette.panel_border)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .w(px(11.0))
-                                        .h(px(11.0))
-                                        .rounded_xs()
-                                        .border_2()
-                                        .border_color(rgb(outline_hex))
-                                        .bg(rgba(0x00000000)),
-                                ),
-                        ),
-                );
+                        .tooltip(build_tooltip(tb.color_outline.clone(), None, palette));
+                }
+                target_box = target_box.child(t_btn);
             }
 
             style_row = style_row.child(target_box);
@@ -1056,7 +1085,6 @@ pub fn render_snip_toolbar(
                     matched_preset = true;
                 }
                 let hex = color_to_u32(color);
-                let hex_label = format!("#{hex:06X}");
                 let target = active_target;
                 let luma = 0.299 * color.r as f32 + 0.587 * color.g as f32 + 0.114 * color.b as f32;
                 let dot_border = if is_active {
@@ -1074,46 +1102,48 @@ pub fn render_snip_toolbar(
                 };
                 // Double-ring active indicator (outer accent ring + dark/light toolbar gap + inner dot)
                 // so Pure White on dark theme and Pure Black on light theme are 100% unmistakable!
-                swatch_group = swatch_group.child(
-                    div()
-                        .id(("snip-color", c_idx))
-                        .w(px(20.0))
-                        .h(px(20.0))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_2()
-                        .border_color(if is_active {
-                            palette.accent
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .bg(if is_active {
-                            palette.toolbar_bg
-                        } else {
-                            rgba(0x00000000)
-                        })
+                let mut sw_btn = div()
+                    .id(("snip-color", c_idx))
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_2()
+                    .border_color(if is_active {
+                        palette.accent
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .bg(if is_active {
+                        palette.toolbar_bg
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.apply_color_for_target(tool, target, color, true, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(if is_active { 12.0 } else { 15.0 }))
+                            .h(px(if is_active { 12.0 } else { 15.0 }))
+                            .rounded_full()
+                            .bg(rgb(hex))
+                            .border_1()
+                            .border_color(dot_border),
+                    );
+                if show_tooltips {
+                    sw_btn = sw_btn
                         .tooltip_show_delay(TOOLTIP_DELAY)
-                        .tooltip(build_tooltip(hex_label, None, palette))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.apply_color_for_target(tool, target, color, true, cx);
-                            }),
-                        )
-                        .child(
-                            div()
-                                .w(px(if is_active { 12.0 } else { 15.0 }))
-                                .h(px(if is_active { 12.0 } else { 15.0 }))
-                                .rounded_full()
-                                .bg(rgb(hex))
-                                .border_1()
-                                .border_color(dot_border),
-                        ),
-                );
+                        .tooltip(build_tooltip(format!("#{hex:06X}"), None, palette));
+                }
+                swatch_group = swatch_group.child(sw_btn);
             }
 
             // Rainbow Color Wheel trigger button (highlights with double-ring when custom color or picker is active)
@@ -1142,8 +1172,6 @@ pub fn render_snip_toolbar(
                 } else {
                     rgba(0x00000000)
                 })
-                .tooltip_show_delay(TOOLTIP_DELAY)
-                .tooltip(build_tooltip(tb.color_picker.clone(), None, palette))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -1151,6 +1179,11 @@ pub fn render_snip_toolbar(
                         this.toggle_color_picker(active_color, cx);
                     }),
                 );
+            if show_tooltips {
+                wheel_btn = wheel_btn
+                    .tooltip_show_delay(TOOLTIP_DELAY)
+                    .tooltip(build_tooltip(tb.color_picker.clone(), None, palette));
+            }
             if let Some(wheel) = wheel_img {
                 wheel_btn = wheel_btn.child(
                     img(wheel)
@@ -1212,8 +1245,7 @@ pub fn render_snip_toolbar(
                 let mut dot_group = div().flex().items_center().gap_0p5();
                 for (s_idx, (label, fs, dot_px)) in font_presets.into_iter().enumerate() {
                     let is_active = (current_style.font_size - fs).abs() <= 0.6;
-                    let tip = format!("{label} ({fs:.0}px)");
-                    dot_group = dot_group.child(
+                    let mut d_btn =
                         div()
                             .id(("snip-fsize", s_idx))
                             .w(px(20.0))
@@ -1241,8 +1273,6 @@ pub fn render_snip_toolbar(
                                     s.bg(palette.surface_hover)
                                 }
                             })
-                            .tooltip_show_delay(TOOLTIP_DELAY)
-                            .tooltip(build_tooltip(tip, None, palette))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -1256,8 +1286,13 @@ pub fn render_snip_toolbar(
                                 } else {
                                     palette.text_primary
                                 },
-                            )),
-                    );
+                            ));
+                    if show_tooltips {
+                        d_btn = d_btn
+                            .tooltip_show_delay(TOOLTIP_DELAY)
+                            .tooltip(build_tooltip(format!("{label} ({fs:.0}px)"), None, palette));
+                    }
+                    dot_group = dot_group.child(d_btn);
                 }
                 style_row = style_row.child(dot_group).child(make_scrubber(
                     "snip-scrub-font",
@@ -1290,8 +1325,7 @@ pub fn render_snip_toolbar(
                 let mut dot_group = div().flex().items_center().gap_0p5();
                 for (s_idx, (label, sw, dot_px)) in width_presets.into_iter().enumerate() {
                     let is_active = (current_style.stroke_width - sw).abs() <= 0.6;
-                    let tip = format!("{label} ({sw:.0}px)");
-                    dot_group = dot_group.child(
+                    let mut d_btn =
                         div()
                             .id(("snip-stroke", s_idx))
                             .w(px(20.0))
@@ -1319,8 +1353,6 @@ pub fn render_snip_toolbar(
                                     s.bg(palette.surface_hover)
                                 }
                             })
-                            .tooltip_show_delay(TOOLTIP_DELAY)
-                            .tooltip(build_tooltip(tip, None, palette))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -1334,8 +1366,13 @@ pub fn render_snip_toolbar(
                                 } else {
                                     palette.text_primary
                                 },
-                            )),
-                    );
+                            ));
+                    if show_tooltips {
+                        d_btn = d_btn
+                            .tooltip_show_delay(TOOLTIP_DELAY)
+                            .tooltip(build_tooltip(format!("{label} ({sw:.0}px)"), None, palette));
+                    }
+                    dot_group = dot_group.child(d_btn);
                 }
                 style_row = style_row.child(dot_group).child(make_scrubber(
                     "snip-scrub-width",
@@ -1965,54 +2002,59 @@ pub fn render_snip_toolbar(
                     let mut dot_group = div().flex().items_center().gap_0p5();
                     for (s_idx, (label, sw, dot_px)) in mosaic_presets.into_iter().enumerate() {
                         let is_active = (current_style.stroke_width - sw).abs() <= 0.6;
-                        let tip = format!("{label} ({sw:.0}px)");
-                        dot_group = dot_group.child(
-                            div()
-                                .id(("snip-mstroke", s_idx))
-                                .w(px(20.0))
-                                .h(px(24.0))
-                                .rounded_md()
-                                .border_1()
-                                .border_color(if is_active {
-                                    palette.control_active_border
+                        let mut d_btn = div()
+                            .id(("snip-mstroke", s_idx))
+                            .w(px(20.0))
+                            .h(px(24.0))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(if is_active {
+                                palette.control_active_border
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(if is_active {
+                                palette.control_active
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .hover(move |s| {
+                                if is_active {
+                                    s.bg(palette.control_active)
                                 } else {
-                                    rgba(0x00000000)
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .bg(if is_active {
-                                    palette.control_active
+                                    s.bg(palette.surface_hover)
+                                }
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.stroke_width = sw;
+                                    });
+                                }),
+                            )
+                            .child(div().w(px(dot_px)).h(px(dot_px)).rounded_full().bg(
+                                if is_active {
+                                    palette.control_active_text
                                 } else {
-                                    rgba(0x00000000)
-                                })
-                                .hover(move |s| {
-                                    if is_active {
-                                        s.bg(palette.control_active)
-                                    } else {
-                                        s.bg(palette.surface_hover)
-                                    }
-                                })
+                                    palette.text_primary
+                                },
+                            ));
+                        if show_tooltips {
+                            d_btn = d_btn
                                 .tooltip_show_delay(TOOLTIP_DELAY)
-                                .tooltip(build_tooltip(tip, None, palette))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.update_style_and_persist(cx, |st| {
-                                            st.stroke_width = sw;
-                                        });
-                                    }),
-                                )
-                                .child(div().w(px(dot_px)).h(px(dot_px)).rounded_full().bg(
-                                    if is_active {
-                                        palette.control_active_text
-                                    } else {
-                                        palette.text_primary
-                                    },
-                                )),
-                        );
+                                .tooltip(build_tooltip(
+                                    format!("{label} ({sw:.0}px)"),
+                                    None,
+                                    palette,
+                                ));
+                        }
+                        dot_group = dot_group.child(d_btn);
                     }
                     style_row = style_row
                         .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
@@ -2111,71 +2153,75 @@ pub fn render_snip_toolbar(
                     cx,
                 ));
             }
-            style_row = style_row.child(
-                div()
-                    .id("snip-delete-selected")
-                    .w(px(26.0))
-                    .h(px(24.0))
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(palette.danger)
-                    .hover(move |s| s.bg(palette.danger_hover))
+            let mut del_btn = div()
+                .id("snip-delete-selected")
+                .w(px(26.0))
+                .h(px(24.0))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(palette.danger)
+                .hover(move |s| s.bg(palette.danger_hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.delete_selected_annotation(cx);
+                    }),
+                )
+                .child(Icon::Trash.render(14.0, palette.danger_text));
+            if show_tooltips {
+                del_btn = del_btn
                     .tooltip_show_delay(TOOLTIP_DELAY)
                     .tooltip(build_tooltip(
                         tb.delete_selected.clone(),
                         Some("Del"),
                         palette,
-                    ))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.delete_selected_annotation(cx);
-                        }),
-                    )
-                    .child(Icon::Trash.render(14.0, palette.danger_text)),
-            );
+                    ));
+            }
+            style_row = style_row.child(del_btn);
         }
 
         // 8. Explicit clickable `[✓ Finish]` action pill while actively constructing a multi-vertex Polyline,
         // plus context-aware first-time-user inline guidance sized strictly within Row 1's width budget!
         if tool == AnnotationTool::Polyline && is_polyline_building {
+            let mut fin_btn = div()
+                .id("snip-polyline-finish")
+                .h(px(22.0))
+                .px_2()
+                .rounded_md()
+                .bg(palette.success)
+                .hover(|s| s.bg(rgb(0x15803D)))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(11.0))
+                .text_color(rgb(0xFFFFFF))
+                .whitespace_nowrap()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.finish_active_polyline(cx);
+                    }),
+                )
+                .child(Icon::Check.render(12.0, white))
+                .child(tb.polyline_finish.clone());
+            if show_tooltips {
+                fin_btn = fin_btn
+                    .tooltip_show_delay(TOOLTIP_DELAY)
+                    .tooltip(build_tooltip(
+                        tb.polyline_finish.clone(),
+                        Some(tb.copy_hint_keys.as_str()),
+                        palette,
+                    ));
+            }
             style_row = style_row
                 .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider))
-                .child(
-                    div()
-                        .id("snip-polyline-finish")
-                        .h(px(22.0))
-                        .px_2()
-                        .rounded_md()
-                        .bg(palette.success)
-                        .hover(|s| s.bg(rgb(0x15803D)))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_size(px(11.0))
-                        .text_color(rgb(0xFFFFFF))
-                        .whitespace_nowrap()
-                        .tooltip_show_delay(TOOLTIP_DELAY)
-                        .tooltip(build_tooltip(
-                            tb.polyline_finish.clone(),
-                            Some(tb.copy_hint_keys.as_str()),
-                            palette,
-                        ))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.finish_active_polyline(cx);
-                            }),
-                        )
-                        .child(Icon::Check.render(12.0, white))
-                        .child(tb.polyline_finish.clone()),
-                );
+                .child(fin_btn);
         }
 
         let inline_hint: Option<String> = match tool {

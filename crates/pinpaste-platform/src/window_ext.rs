@@ -190,6 +190,13 @@ pub trait WindowExtender: Send + Sync {
         false
     }
 
+    /// Toggle uncoalesced high-frequency hardware pointer sampling (`125Hz–1000Hz`) while
+    /// actively capturing or annotating so fast brush/mosaic strokes never collapse into
+    /// 60Hz VSync-coalesced straight lines on macOS (`+[NSEvent setMouseCoalescingEnabled:]`).
+    fn set_high_rate_mouse_input(&self, enabled: bool) {
+        let _ = enabled;
+    }
+
     /// Install or clear a hardware-composited cursor reticle over `handle`.
     /// When `spec` is `None`, `fallback_crosshair` selects whether an active pointer inside
     /// `handle` should immediately revert to the system crosshair or arrow cursor.
@@ -470,6 +477,14 @@ impl WindowExtender for DefaultWindowExtender {
 
     fn supports_native_reticle_cursor(&self) -> bool {
         cfg!(target_os = "macos")
+    }
+
+    fn set_high_rate_mouse_input(&self, enabled: bool) {
+        #[cfg(target_os = "macos")]
+        crate::macos::set_high_rate_mouse_input(enabled);
+
+        #[cfg(not(target_os = "macos"))]
+        let _ = enabled;
     }
 
     fn set_custom_reticle_cursor(

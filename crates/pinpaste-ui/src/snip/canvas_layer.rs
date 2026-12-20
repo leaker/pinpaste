@@ -463,18 +463,167 @@ struct SpotlightCutoutSpec {
     opacity: f32,
 }
 
-/// Per-window tessellated `gpui::Path` (`Arc<[PathCurve]>`) cache for committed vector annotations.
+const FREEHAND_DRAFT_CHUNK_SPANS: usize = 48;
+
+/// Incremental O(1) prefix-chunk cache for an actively drawn opaque `Freehand` brush draft.
+///
+/// Freezes completed 48-span C1 midpoint quadratic Bezier sub-paths into tight local GPU tile boxes
+/// and only tessellates the live trailing `<= 50` points on each frame—keeping both CPU tessellation
+/// and 4K Metal `path_tiles` fragment shading strictly O(1) even on 3,000-point scribbles.
+#[derive(Default)]
+struct IncrementalFreehandDraftCache {
+    key: Option<u64>,
+    frozen_chunks: usize,
+    outline_chunks: Vec<Path>,
+    stroke_chunks: Vec<Path>,
+}
+
+impl IncrementalFreehandDraftCache {
+    fn clear(&mut self) {
+        self.key = None;
+        self.frozen_chunks = 0;
+        self.outline_chunks.clear();
+        self.stroke_chunks.clear();
+    }
+}
+
+/// Per-window tessellated `gpui::Path` (`Arc<[PathCurve]>`) cache for committed vector annotations
+/// and incremental O(1) opaque freehand draft chunks.
 ///
 /// Prevents re-computing `rounded_rect_points` / `ellipse_points` / `dash_polyline` and re-running
 /// `lyon_path` + `tiny_skia_path::stroke` on unchanged committed annotations during active drawing.
 #[derive(Default)]
 pub struct LiveVectorPathCache {
     entries: HashMap<AnnotationId, (u64, Arc<[VectorPaintOp]>)>,
+    freehand_draft: IncrementalFreehandDraftCache,
 }
 
 impl LiveVectorPathCache {
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.freehand_draft.clear();
+    }
+
+    fn resolve_draft(
+        &mut self,
+        ox: f32,
+        oy: f32,
+        draft: Option<&AnnotationItem>,
+    ) -> Vec<VectorPaintOp> {
+        let Some(item) = draft else {
+            self.freehand_draft.clear();
+            return Vec::new();
+        };
+
+        // Incremental O(1) chunked spline path for opaque unrotated Brush drafts with >= 3 points.
+        if let AnnotationGeometry::Freehand {
+            points,
+            is_highlighter: false,
+        } = &item.geometry
+            && points.len() >= 3
+            && item.rotation_rad.abs() <= 1e-5
+            && item.style.opacity >= 0.999
+            && item.style.color.a == 255
+            && (item.style.outline_width <= 0.5 || item.style.outline_color.a == 255)
+        {
+            let sw_f = item.style.stroke_width.max(1.0);
+            let ow = item.style.outline_width.max(0.0);
+            let p0 = points[0].pos;
+            let p1 = points[1].pos;
+
+            let mut kh = DefaultHasher::new();
+            ox.to_bits().hash(&mut kh);
+            oy.to_bits().hash(&mut kh);
+            sw_f.to_bits().hash(&mut kh);
+            ow.to_bits().hash(&mut kh);
+            p0.x.to_bits().hash(&mut kh);
+            p0.y.to_bits().hash(&mut kh);
+            // Include p1 once locked (`points.len() >= 3` locks p1!) so erasing/restarting resets cleanly.
+            p1.x.to_bits().hash(&mut kh);
+            p1.y.to_bits().hash(&mut kh);
+            let key = kh.finish();
+
+            let n = points.len();
+            // Span `end_k` uses `points[end_k + 1]`; since `points[n - 1]` is the live mutable tip,
+            // spans `1..=end_k` are 100% immutable as soon as `end_k + 1 < n - 1` (`n >= end_k + 3`).
+            let available_chunks = (n.saturating_sub(3)) / FREEHAND_DRAFT_CHUNK_SPANS;
+            if self.freehand_draft.key != Some(key)
+                || available_chunks < self.freehand_draft.frozen_chunks
+            {
+                self.freehand_draft.clear();
+                self.freehand_draft.key = Some(key);
+            }
+
+            while self.freehand_draft.frozen_chunks < available_chunks {
+                let c = self.freehand_draft.frozen_chunks;
+                let start_k = c * FREEHAND_DRAFT_CHUNK_SPANS + 1;
+                let end_k = (c + 1) * FREEHAND_DRAFT_CHUNK_SPANS;
+                if ow > 0.5
+                    && let Some(op) = build_freehand_chunk_path(
+                        points,
+                        c == 0,
+                        start_k,
+                        end_k,
+                        false,
+                        ox,
+                        oy,
+                        sw_f + ow * 2.0,
+                    )
+                {
+                    self.freehand_draft.outline_chunks.push(op);
+                }
+                if let Some(sp) =
+                    build_freehand_chunk_path(points, c == 0, start_k, end_k, false, ox, oy, sw_f)
+                {
+                    self.freehand_draft.stroke_chunks.push(sp);
+                }
+                self.freehand_draft.frozen_chunks += 1;
+            }
+
+            let frozen = self.freehand_draft.frozen_chunks;
+            let tail_start_k = frozen * FREEHAND_DRAFT_CHUNK_SPANS + 1;
+            let tail_end_k = n - 2;
+            let color = rgba8_to_hsla(item.style.color, item.style.opacity);
+            let outline_color = rgba8_to_hsla(item.style.outline_color, item.style.opacity);
+
+            let mut ops = Vec::with_capacity((frozen + 1) * if ow > 0.5 { 2 } else { 1 });
+            if ow > 0.5 {
+                for p in &self.freehand_draft.outline_chunks {
+                    ops.push(VectorPaintOp::Path(p.clone(), outline_color));
+                }
+                if let Some(tail_o) = build_freehand_chunk_path(
+                    points,
+                    frozen == 0,
+                    tail_start_k,
+                    tail_end_k,
+                    true,
+                    ox,
+                    oy,
+                    sw_f + ow * 2.0,
+                ) {
+                    ops.push(VectorPaintOp::Path(tail_o, outline_color));
+                }
+            }
+            for p in &self.freehand_draft.stroke_chunks {
+                ops.push(VectorPaintOp::Path(p.clone(), color));
+            }
+            if let Some(tail_s) = build_freehand_chunk_path(
+                points,
+                frozen == 0,
+                tail_start_k,
+                tail_end_k,
+                true,
+                ox,
+                oy,
+                sw_f,
+            ) {
+                ops.push(VectorPaintOp::Path(tail_s, color));
+            }
+            return ops;
+        }
+
+        self.freehand_draft.clear();
+        build_single_annotation_ops(ox, oy, item)
     }
 
     fn resolve_committed(
@@ -1274,9 +1423,9 @@ fn render_items_internal(
     let committed_ops = text_fx_cache
         .vector_paths
         .resolve_committed(offset_x, offset_y, items);
-    let draft_ops: Vec<VectorPaintOp> = draft
-        .map(|d| build_single_annotation_ops(offset_x, offset_y, d))
-        .unwrap_or_default();
+    let draft_ops: Vec<VectorPaintOp> = text_fx_cache
+        .vector_paths
+        .resolve_draft(offset_x, offset_y, draft);
 
     let has_canvas_work = !spotlights.is_empty()
         || !committed_ops.is_empty()
@@ -1915,6 +2064,89 @@ fn push_polyline_op(
     }
 }
 
+/// Build one sub-path of a C1-continuous midpoint quadratic Bezier freehand stroke
+/// (`start_k..=end_k` quadratic spans, optionally including the leading cap segment from `points[0]`
+/// and/or the trailing tip segment to `points[points.len() - 1]`).
+#[allow(clippy::too_many_arguments)]
+fn build_freehand_chunk_path(
+    points: &[pinpaste_core::annotation::StrokePoint],
+    include_head: bool,
+    start_k: usize,
+    end_k: usize,
+    include_tail: bool,
+    ox: f32,
+    oy: f32,
+    stroke_w: f32,
+) -> Option<Path> {
+    if points.len() < 2 {
+        return None;
+    }
+    let sw_f = stroke_w.max(1.0);
+    let to_pt = |v: Vec2| point(px(ox + v.x), px(oy + v.y));
+    let mid = |a: Vec2, b: Vec2| Vec2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+    let style = PathStyle::Stroke(StrokeOptions {
+        line_width: sw_f,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    });
+    let mut pb = PathBuilder::stroke(px(sw_f)).with_style(style);
+    if points.len() == 2 {
+        pb.move_to(to_pt(points[0].pos));
+        pb.line_to(to_pt(points[1].pos));
+        return pb.build().ok();
+    }
+
+    if include_head {
+        pb.move_to(to_pt(points[0].pos));
+        pb.line_to(to_pt(mid(points[0].pos, points[1].pos)));
+    } else {
+        pb.move_to(to_pt(mid(points[start_k - 1].pos, points[start_k].pos)));
+    }
+    if start_k <= end_k {
+        for k in start_k..=end_k {
+            let ctrl = points[k].pos;
+            let next = points[k + 1].pos;
+            pb.curve_to(to_pt(mid(ctrl, next)), to_pt(ctrl));
+        }
+    }
+    if include_tail {
+        pb.line_to(to_pt(points[points.len() - 1].pos));
+    }
+    pb.build().ok()
+}
+
+/// Build a full C1-continuous midpoint quadratic Bezier path across `pts` (`len >= 2`),
+/// matching `OffscreenCompositor`'s `tiny_skia` `quad_to` path 1:1.
+fn build_freehand_spline_path(pts: &[Vec2], ox: f32, oy: f32, stroke_w: f32) -> Option<Path> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let sw_f = stroke_w.max(1.0);
+    let to_pt = |v: Vec2| point(px(ox + v.x), px(oy + v.y));
+    let mid = |a: Vec2, b: Vec2| Vec2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+    let style = PathStyle::Stroke(StrokeOptions {
+        line_width: sw_f,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    });
+    let mut pb = PathBuilder::stroke(px(sw_f)).with_style(style);
+    pb.move_to(to_pt(pts[0]));
+    if pts.len() == 2 {
+        pb.line_to(to_pt(pts[1]));
+    } else {
+        pb.line_to(to_pt(mid(pts[0], pts[1])));
+        for i in 1..pts.len() - 1 {
+            let ctrl = pts[i];
+            let next = pts[i + 1];
+            pb.curve_to(to_pt(mid(ctrl, next)), to_pt(ctrl));
+        }
+        pb.line_to(to_pt(pts[pts.len() - 1]));
+    }
+    pb.build().ok()
+}
+
 fn rotate_points_if_needed(pts: Vec<Vec2>, item: &AnnotationItem) -> Vec<Vec2> {
     if item.rotation_rad.abs() <= 1e-5 {
         return pts;
@@ -2280,30 +2512,14 @@ fn build_single_annotation_ops(ox: f32, oy: f32, item: &AnnotationItem) -> Vec<V
             } else if points.len() >= 2 {
                 let pts: Vec<Vec2> =
                     rotate_points_if_needed(points.iter().map(|p| p.pos).collect(), item);
-                if ow > 0.5 {
-                    push_polyline_op(
-                        &mut ops,
-                        &pts,
-                        false,
-                        ox,
-                        oy,
-                        draw_w + ow * 2.0,
-                        draw_w + ow * 2.0,
-                        StrokeDash::Solid,
-                        outline_color,
-                    );
+                if ow > 0.5
+                    && let Some(path) = build_freehand_spline_path(&pts, ox, oy, draw_w + ow * 2.0)
+                {
+                    ops.push(VectorPaintOp::Path(path, outline_color));
                 }
-                push_polyline_op(
-                    &mut ops,
-                    &pts,
-                    false,
-                    ox,
-                    oy,
-                    draw_w,
-                    draw_w,
-                    StrokeDash::Solid,
-                    color,
-                );
+                if let Some(path) = build_freehand_spline_path(&pts, ox, oy, draw_w) {
+                    ops.push(VectorPaintOp::Path(path, color));
+                }
             }
         }
         AnnotationGeometry::Spotlight { .. } => {
@@ -2455,6 +2671,99 @@ mod tests {
         assert!(
             batched_dash_ms < 5.0 && freehand_frame_ms < 5.0 && icons_ms < 2.0,
             "vector/UI hot path exceeded frame budget: dashed={batched_dash_ms:.3}ms, freehand={freehand_frame_ms:.3}ms, icons={icons_ms:.4}ms"
+        );
+    }
+
+    #[test]
+    fn incremental_2000pt_brush_draft_freezes_48_span_chunks_under_2ms() {
+        let mut vec_cache = LiveVectorPathCache::default();
+        let mut brush_st = AnnotationStyle::default_for_tool(AnnotationTool::Brush);
+        brush_st.outline_width = 2.0;
+
+        let mut pts = Vec::with_capacity(2000);
+        for i in 0..1999 {
+            let t = i as f32;
+            pts.push(StrokePoint {
+                pos: Vec2::new(60.0 + t * 1.6, 400.0 + (t * 0.11).sin() * 140.0),
+                pressure: 1.0,
+            });
+            if i >= 2 && (i % 48 == 3 || i == 1998) {
+                let draft = AnnotationItem {
+                    id: AnnotationId(0),
+                    style: brush_st,
+                    geometry: AnnotationGeometry::Freehand {
+                        points: pts.clone(),
+                        is_highlighter: false,
+                    },
+                    z_index: 0,
+                    rotation_rad: 0.0,
+                };
+                let _ = vec_cache.resolve_draft(0.0, 0.0, Some(&draft));
+            }
+        }
+
+        // Append the 2,000th point and measure O(1) incremental tail tessellation cost.
+        pts.push(StrokePoint {
+            pos: Vec2::new(
+                60.0 + 1999.0 * 1.6,
+                400.0 + (1999.0_f32 * 0.11).sin() * 140.0,
+            ),
+            pressure: 1.0,
+        });
+        let draft_2000 = AnnotationItem {
+            id: AnnotationId(0),
+            style: brush_st,
+            geometry: AnnotationGeometry::Freehand {
+                points: pts.clone(),
+                is_highlighter: false,
+            },
+            z_index: 0,
+            rotation_rad: 0.0,
+        };
+        let t_step = Instant::now();
+        let ops = vec_cache.resolve_draft(0.0, 0.0, Some(&draft_2000));
+        let step_2000_ms = t_step.elapsed().as_secs_f64() * 1000.0;
+
+        let expected_frozen = (2000 - 3) / FREEHAND_DRAFT_CHUNK_SPANS;
+        assert_eq!(vec_cache.freehand_draft.frozen_chunks, expected_frozen);
+        // (41 frozen + 1 live tail) * 2 passes (all outlines first, then all primary strokes) = 84 ops.
+        assert_eq!(ops.len(), (expected_frozen + 1) * 2);
+        let outline_hsla = rgba8_to_hsla(brush_st.outline_color, brush_st.opacity);
+        let primary_hsla = rgba8_to_hsla(brush_st.color, brush_st.opacity);
+        for op in &ops[..(expected_frozen + 1)] {
+            let VectorPaintOp::Path(_, c) = op else {
+                panic!("expected Path op for outline chunk");
+            };
+            assert_eq!(*c, outline_hsla);
+        }
+        for op in &ops[(expected_frozen + 1)..] {
+            let VectorPaintOp::Path(_, c) = op else {
+                panic!("expected Path op for primary chunk");
+            };
+            assert_eq!(*c, primary_hsla);
+        }
+        assert!(
+            step_2000_ms < 2.0,
+            "2000th Brush draft point exceeded O(1) incremental budget: {step_2000_ms:.3}ms"
+        );
+
+        // Translucent Highlighter must stay a single unchunked path so overlapping round caps never double-darken!
+        let hl_st = AnnotationStyle::default_for_tool(AnnotationTool::Highlighter);
+        let hl_draft = AnnotationItem {
+            id: AnnotationId(0),
+            style: hl_st,
+            geometry: AnnotationGeometry::Freehand {
+                points: pts[..200].to_vec(),
+                is_highlighter: true,
+            },
+            z_index: 0,
+            rotation_rad: 0.0,
+        };
+        let hl_ops = vec_cache.resolve_draft(0.0, 0.0, Some(&hl_draft));
+        assert_eq!(
+            hl_ops.len(),
+            1,
+            "translucent Highlighter draft must render as 1 unchunked stroke path"
         );
     }
 }

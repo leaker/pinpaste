@@ -204,8 +204,12 @@ impl SnipOverlayView {
         if !self.monitor.logical_bounds.contains(s.cursor_pos) {
             return None;
         }
+        let actively_drawing = matches!(
+            s.drag_mode,
+            Some(SnipDragMode::DrawAnnotation | SnipDragMode::EraseAnnotation)
+        );
         let sel = s.selection?;
-        if !sel.contains(s.cursor_pos) {
+        if !actively_drawing && !sel.contains(s.cursor_pos) {
             return None;
         }
         let tool = s.active_tool?;
@@ -1022,11 +1026,13 @@ impl SnipOverlayView {
         coord.update(cx, |c, _| c.set_focused_display(self.monitor.id));
         window.focus(&self.focus_handle, cx);
 
-        let handle = window.window_handle();
-        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
-        gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
-            let _ = ext.focus_window(raw);
-        });
+        if !window.is_window_active() {
+            let handle = window.window_handle();
+            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+            gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
+                let _ = ext.focus_window(raw);
+            });
+        }
     }
 
     fn on_mouse_down(
@@ -1191,8 +1197,9 @@ impl SnipOverlayView {
                 let crossed_monitor = !self.monitor.logical_bounds.contains(prev_cursor)
                     && self.monitor.logical_bounds.contains(global);
                 if session.drag_anchor.is_some() {
-                    session.update_drag_with_modifiers(global, shift, alt);
-                    cx.notify();
+                    if session.update_drag_with_modifiers_changed(global, shift, alt) {
+                        cx.notify();
+                    }
                     (false, false)
                 } else if session.phase == SnipPhase::Editing && !session.polyline_building {
                     // Idle pointer glide in Editing mode: notify sibling displays ONLY when crossing

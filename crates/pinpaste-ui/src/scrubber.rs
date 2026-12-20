@@ -453,9 +453,39 @@ pub fn scrubber_pill(
     scrubber_hint: &str,
     palette: ThemePalette,
 ) -> Stateful<gpui::Div> {
+    scrubber_pill_with_tooltip(
+        id,
+        prefix_icon,
+        prefix_text,
+        value,
+        spec,
+        typing_input,
+        is_dragging,
+        min_width,
+        tooltip_title,
+        scrubber_hint,
+        true,
+        palette,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn scrubber_pill_with_tooltip(
+    id: impl Into<ElementId>,
+    prefix_icon: Option<Icon>,
+    prefix_text: Option<&'static str>,
+    value: f32,
+    spec: ScrubberSpec,
+    typing_input: Option<&LineInputState>,
+    is_dragging: bool,
+    min_width: f32,
+    tooltip_title: String,
+    scrubber_hint: &str,
+    show_tooltip: bool,
+    palette: ThemePalette,
+) -> Stateful<gpui::Div> {
     let is_typing = typing_input.is_some();
     let active = is_typing || is_dragging;
-    let tip = format!("{tooltip_title} · {scrubber_hint}");
 
     let mut pill = div()
         .id(id)
@@ -491,9 +521,13 @@ pub fn scrubber_pill(
         .justify_between()
         .gap_1()
         .text_size(px(11.0))
-        .whitespace_nowrap()
-        .tooltip_show_delay(Duration::from_millis(220))
-        .tooltip(build_tooltip(tip, None, palette));
+        .whitespace_nowrap();
+    if show_tooltip {
+        let tip = format!("{tooltip_title} · {scrubber_hint}");
+        pill = pill
+            .tooltip_show_delay(Duration::from_millis(220))
+            .tooltip(build_tooltip(tip, None, palette));
+    }
 
     let mut left_group = div().flex().items_center().gap_1();
     if let Some(icon) = prefix_icon {

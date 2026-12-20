@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::annotation::{AnnotationStyle, AnnotationTool};
 use crate::color::Rgba8;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 6;
+pub const CONFIG_SCHEMA_VERSION: u32 = 7;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -595,6 +595,49 @@ impl AppConfig {
                     .tool_styles
                     .remove(AnnotationTool::Polyline.config_key());
             }
+            if cfg.schema_version < 7 {
+                // Ensure Brush defaults to brand Red (#EF4444) across upgraded configs and clean
+                // up any stale v1 pre-isolation tool presets (`mosaic_block_size == 5` or legacy
+                // un-outlined blue StepNumber).
+                if let Some(st) = cfg
+                    .snip
+                    .tool_styles
+                    .get_mut(AnnotationTool::Brush.config_key())
+                {
+                    st.color = crate::annotation::DEFAULT_ANNOTATION_RED;
+                    st.fill_color = crate::annotation::DEFAULT_ANNOTATION_RED;
+                    if st.mosaic_block_size == 5
+                        && (st.stroke_width - 4.0).abs() < 0.01
+                        && st.outline_width <= 0.5
+                    {
+                        cfg.snip
+                            .tool_styles
+                            .remove(AnnotationTool::Brush.config_key());
+                    }
+                }
+                if let Some(st) = cfg
+                    .snip
+                    .tool_styles
+                    .get(AnnotationTool::Highlighter.config_key())
+                    && st.mosaic_block_size == 5
+                    && st.color == Rgba8::rgb(34, 197, 94)
+                {
+                    cfg.snip
+                        .tool_styles
+                        .remove(AnnotationTool::Highlighter.config_key());
+                }
+                if let Some(st) = cfg
+                    .snip
+                    .tool_styles
+                    .get(AnnotationTool::StepNumber.config_key())
+                    && st.color == Rgba8::rgb(59, 130, 246)
+                    && st.outline_width <= 0.5
+                {
+                    cfg.snip
+                        .tool_styles
+                        .remove(AnnotationTool::StepNumber.config_key());
+                }
+            }
             cfg.schema_version = CONFIG_SCHEMA_VERSION;
             let _ = cfg.save_atomic(path);
         }
@@ -787,5 +830,35 @@ stroke_width = 16.0
             decoded.snip.custom_colors_for_tool(AnnotationTool::Rect),
             vec![rect_color]
         );
+    }
+
+    #[test]
+    fn migrates_v6_config_upgrading_brush_default_color_to_brand_red() {
+        let dir = std::env::temp_dir().join(format!("pinpaste_mig_v7_{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let _ = fs::create_dir_all(&dir);
+        let v6_toml = r#"
+schema_version = 6
+
+[snip.tool_styles.brush]
+stroke_width = 7.0
+color = { r = 34, g = 197, b = 94, a = 255 }
+fill_color = { r = 34, g = 197, b = 94, a = 255 }
+
+[snip.tool_styles.highlighter]
+stroke_width = 14.0
+opacity = 0.45
+mosaic_block_size = 5
+color = { r = 34, g = 197, b = 94, a = 255 }
+"#;
+        fs::write(&path, v6_toml).unwrap();
+        let migrated = AppConfig::load_or_default(&path).unwrap();
+        assert_eq!(migrated.schema_version, CONFIG_SCHEMA_VERSION);
+        let brush = migrated.snip.style_for_tool(AnnotationTool::Brush);
+        assert_eq!(brush.color, Rgba8::rgb(239, 68, 68));
+        assert!((brush.stroke_width - 7.0).abs() < 1e-4);
+        let hi = migrated.snip.style_for_tool(AnnotationTool::Highlighter);
+        assert_eq!(hi.color, Rgba8::rgb(234, 179, 8));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -66,6 +66,34 @@ pub struct AppStore {
 impl Global for AppStore {}
 
 impl AppStore {
+    /// Enable uncoalesced high-frequency mouse sampling strictly while Snip or any Pin annotation
+    /// canvas is active, and restore OS default event coalescing whenever idle in the background.
+    pub fn sync_high_rate_mouse_input(cx: &mut App) {
+        let Some(services) = cx.try_global::<AppServices>() else {
+            return;
+        };
+        let ext = Arc::clone(&services.platform.window_ext);
+        let Some(store) = cx.try_global::<AppStore>() else {
+            ext.set_high_rate_mouse_input(false);
+            return;
+        };
+        let snip_ent = store.snip.clone();
+        let pins_ent = store.pins.clone();
+        let snip_active = snip_ent.read(cx).is_active();
+        let pin_handles: Vec<WindowHandle<PinWindowView>> =
+            pins_ent.read(cx).windows.values().copied().collect();
+        let any_pin_annotating = !snip_active
+            && pin_handles.into_iter().any(|h| {
+                cx.update_window(h.into(), |view, _, cx| {
+                    view.downcast::<PinWindowView>()
+                        .ok()
+                        .is_some_and(|v| v.read(cx).is_annotating())
+                })
+                .unwrap_or(false)
+            });
+        ext.set_high_rate_mouse_input(snip_active || any_pin_annotating);
+    }
+
     pub fn open_or_focus_permission_dialog(cx: &mut App) {
         let existing = cx.global::<AppStore>().permission_window;
         if let Some(handle) = existing {
@@ -510,6 +538,7 @@ impl SnipCoordinator {
             s
         });
         let window_ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        window_ext.set_high_rate_mouse_input(true);
 
         let should_replay = entity.update(cx, |this, cx| {
             this.capturing = false;
@@ -646,6 +675,7 @@ impl SnipCoordinator {
             });
         }
         gpui_compat::close_windows_deferred(windows, cx);
+        AppStore::sync_high_rate_mouse_input(cx);
     }
 
     pub fn commit_snip(entity: Entity<Self>, mode: SnipCommitMode, cx: &mut App) {

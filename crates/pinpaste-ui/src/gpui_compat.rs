@@ -40,6 +40,9 @@ pub fn snip_overlay_window_options(monitor: &MonitorInfo, focus: bool) -> Window
         // ensuring mouse-move hover tracking works seamlessly across all monitors.
         kind: WindowKind::Normal,
         is_movable: false,
+        // Mark the entire borderless view as app-owned interactive content on macOS so AppKit
+        // never delays `LeftMouseDown` while disambiguating window-drag/titlebar gestures (macOS 27+).
+        app_owns_titlebar_drag: true,
         is_resizable: false,
         is_minimizable: false,
         inactive_frame_interval: None,
@@ -219,6 +222,7 @@ pub fn close_windows_deferred(handles: Vec<AnyWindowHandle>, cx: &mut App) {
                 tracing::debug!(?handle, %err, "window already closed during deferred close");
             }
         }
+        cx.update(crate::state::AppStore::sync_high_rate_mouse_input);
     })
     .detach();
 }

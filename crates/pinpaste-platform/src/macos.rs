@@ -235,6 +235,7 @@ pub fn configure_snip_overlay(
     window.setOpaque(true);
     window.setHasShadow(false);
     window.setHidesOnDeactivate(false);
+    window.setMovableByWindowBackground(false);
     window.setAcceptsMouseMovedEvents(true);
     window.setFrame_display(target_frame, true);
 
@@ -445,10 +446,19 @@ pub fn set_custom_reticle_cursor(
     Ok(true)
 }
 
+/// Toggle uncoalesced high-frequency hardware mouse/trackpad event delivery on macOS.
+/// When `enabled == true`, disables AppKit's VSync `mouseDragged:` coalescing so fast freehand
+/// strokes receive every 125Hz–1000Hz HID sample instead of collapsing into 2-point straight lines.
+pub fn set_high_rate_mouse_input(enabled: bool) {
+    NSEvent::setMouseCoalescingEnabled(!enabled);
+}
+
 pub fn focus_window(handle: RawWindowHandle) -> PlatformResult<()> {
     let (view, window) = ns_view_and_window(handle)?;
-    let _ = window.makeFirstResponder(Some(view));
-    window.makeKeyAndOrderFront(None);
+    if !window.isKeyWindow() {
+        let _ = window.makeFirstResponder(Some(view));
+        window.makeKeyAndOrderFront(None);
+    }
     Ok(())
 }
 

@@ -230,6 +230,10 @@ impl PinWindowView {
             (s.hud.clone(), s.toast.clone())
         };
         if entering {
+            cx.global::<AppServices>()
+                .platform
+                .window_ext
+                .set_high_rate_mouse_input(true);
             self.show_hud(hud.annotate_on, cx);
             ToastManager::info(toast.pin_annotate_on, Some(toast.pin_annotate_hint), cx);
         } else {
@@ -238,6 +242,7 @@ impl PinWindowView {
             if let Some(mgr) = self.manager.upgrade() {
                 PinManager::schedule_backup(mgr, cx);
             }
+            cx.defer(AppStore::sync_high_rate_mouse_input);
         }
         cx.notify();
     }
@@ -484,7 +489,9 @@ impl PinWindowView {
             };
             let id = before.id;
             self.pin.update(cx, |p, cx| {
-                if let Some(item) = p.annotations.items.iter_mut().find(|i| i.id == id) {
+                if let Some(item) = p.annotations.items.iter_mut().find(|i| i.id == id)
+                    && *item != next_item
+                {
                     *item = next_item;
                     cx.notify();
                 }
@@ -499,7 +506,7 @@ impl PinWindowView {
             _ => {
                 self.pin.update(cx, |p, cx| {
                     if let Some(ref mut draft) = p.annotations.draft {
-                        match &mut draft.geometry {
+                        let changed = match &mut draft.geometry {
                             AnnotationGeometry::Rect { min, max, .. }
                             | AnnotationGeometry::Spotlight { min, max, .. }
                             | AnnotationGeometry::RedactRect { min, max, .. } => {
@@ -508,8 +515,15 @@ impl PinWindowView {
                                 } else {
                                     local
                                 };
-                                *min = Vec2::new(anchor.x.min(end.x), anchor.y.min(end.y));
-                                *max = Vec2::new(anchor.x.max(end.x), anchor.y.max(end.y));
+                                let nmin = Vec2::new(anchor.x.min(end.x), anchor.y.min(end.y));
+                                let nmax = Vec2::new(anchor.x.max(end.x), anchor.y.max(end.y));
+                                if *min == nmin && *max == nmax {
+                                    false
+                                } else {
+                                    *min = nmin;
+                                    *max = nmax;
+                                    true
+                                }
                             }
                             AnnotationGeometry::Ellipse { center, radii } => {
                                 let end = if shift {
@@ -517,48 +531,99 @@ impl PinWindowView {
                                 } else {
                                     local
                                 };
-                                *center =
+                                let nc =
                                     Vec2::new((anchor.x + end.x) * 0.5, (anchor.y + end.y) * 0.5);
-                                *radii = Vec2::new(
+                                let nr = Vec2::new(
                                     (end.x - anchor.x).abs() * 0.5,
                                     (end.y - anchor.y).abs() * 0.5,
                                 );
+                                if *center == nc && *radii == nr {
+                                    false
+                                } else {
+                                    *center = nc;
+                                    *radii = nr;
+                                    true
+                                }
                             }
                             AnnotationGeometry::Arrow { start, end, .. } => {
-                                *end = if shift {
+                                let ne = if shift {
                                     snap_point_45_deg(*start, local)
                                 } else {
                                     local
                                 };
-                            }
-                            AnnotationGeometry::Polyline { points } => {
-                                if let Some(last) = points.last_mut() {
-                                    *last = local;
+                                if *end == ne {
+                                    false
+                                } else {
+                                    *end = ne;
+                                    true
                                 }
                             }
-                            AnnotationGeometry::Freehand { points, .. } => {
-                                let far = points.last().is_none_or(|prev| {
-                                    (prev.pos.x - local.x).hypot(prev.pos.y - local.y) >= 2.0
-                                });
-                                if far {
+                            AnnotationGeometry::Polyline { points } => {
+                                if let Some(last) = points.last_mut()
+                                    && *last != local
+                                {
+                                    *last = local;
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            AnnotationGeometry::Freehand { points, .. } => match points.len() {
+                                0 => {
                                     points.push(StrokePoint {
                                         pos: local,
                                         pressure: 1.0,
                                     });
+                                    true
                                 }
-                            }
+                                1 => {
+                                    if (points[0].pos.x - local.x).hypot(points[0].pos.y - local.y)
+                                        >= 0.4
+                                    {
+                                        points.push(StrokePoint {
+                                            pos: local,
+                                            pressure: 1.0,
+                                        });
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                n => {
+                                    let tip = points[n - 1].pos;
+                                    if (tip.x - local.x).hypot(tip.y - local.y) < 0.25 {
+                                        false
+                                    } else {
+                                        let anchor_pt = points[n - 2].pos;
+                                        if (anchor_pt.x - tip.x).hypot(anchor_pt.y - tip.y) >= 1.5 {
+                                            points.push(StrokePoint {
+                                                pos: local,
+                                                pressure: 1.0,
+                                            });
+                                        } else {
+                                            points[n - 1].pos = local;
+                                        }
+                                        true
+                                    }
+                                }
+                            },
                             AnnotationGeometry::Mosaic { strokes, .. }
                             | AnnotationGeometry::GaussianBlur { strokes, .. } => {
                                 let far = strokes.last().is_none_or(|prev| {
-                                    (prev.x - local.x).hypot(prev.y - local.y) >= 2.0
+                                    (prev.x - local.x).hypot(prev.y - local.y) >= 1.5
                                 });
                                 if far {
                                     strokes.push(local);
+                                    true
+                                } else {
+                                    false
                                 }
                             }
-                            _ => {}
+                            _ => false,
+                        };
+                        if changed {
+                            cx.notify();
                         }
-                        cx.notify();
                     }
                 });
             }
@@ -649,7 +714,10 @@ impl PinWindowView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<CursorReticleSpec> {
-        if !self.annotating || self.bar_hovered || pin_cursor != CursorStyle::Crosshair {
+        if !self.annotating
+            || (self.bar_hovered && self.annotate_drag_start.is_none())
+            || pin_cursor != CursorStyle::Crosshair
+        {
             return None;
         }
         let pin = self.pin.read(cx);

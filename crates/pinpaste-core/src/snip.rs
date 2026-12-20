@@ -1528,7 +1528,7 @@ impl SnipSession {
                             self.last_authored_id = None;
                             self.drag_anchor = Some(start);
                             self.drag_mode = Some(SnipDragMode::EraseAnnotation);
-                            self.erase_at(local);
+                            let _ = self.erase_at(local);
                             return;
                         }
                         _ => {
@@ -1589,9 +1589,21 @@ impl SnipSession {
         shift_constrained: bool,
         alt_from_center: bool,
     ) {
+        let _ =
+            self.update_drag_with_modifiers_changed(current, shift_constrained, alt_from_center);
+    }
+
+    /// Update an active drag and return `true` strictly when visible session geometry/selection
+    /// changed (allowing callers to ignore stationary 16ms OS synthetic drag replays).
+    pub fn update_drag_with_modifiers_changed(
+        &mut self,
+        current: LogicalPoint,
+        shift_constrained: bool,
+        alt_from_center: bool,
+    ) -> bool {
         self.cursor_pos = current;
         let Some(anchor) = self.drag_anchor else {
-            return;
+            return false;
         };
         match self.drag_mode {
             Some(SnipDragMode::MoveSelection) => {
@@ -1600,11 +1612,17 @@ impl SnipSession {
                     let dy = current.y - anchor.y;
                     let prev_sel = self.selection.unwrap_or(initial);
                     let next_sel = initial.nudge(dx, dy);
+                    if next_sel == prev_sel {
+                        return false;
+                    }
                     self.selection = Some(next_sel);
                     self.shift_annotations_for_selection_delta(
                         prev_sel.x - next_sel.x,
                         prev_sel.y - next_sel.y,
                     );
+                    true
+                } else {
+                    false
                 }
             }
             Some(SnipDragMode::ResizeSelection(handle)) => {
@@ -1617,17 +1635,25 @@ impl SnipSession {
                         shift_constrained,
                         alt_from_center,
                     );
+                    if next_sel == prev_sel {
+                        return false;
+                    }
                     self.selection = Some(next_sel);
                     self.shift_annotations_for_selection_delta(
                         prev_sel.x - next_sel.x,
                         prev_sel.y - next_sel.y,
                     );
+                    true
+                } else {
+                    false
                 }
             }
             Some(SnipDragMode::DrawAnnotation) => {
                 if let Some(sel) = self.selection {
                     let local = Vec2::new(current.x - sel.x, current.y - sel.y);
-                    self.update_annotation_draft(local, shift_constrained);
+                    self.update_annotation_draft(local, shift_constrained)
+                } else {
+                    false
                 }
             }
             Some(SnipDragMode::MoveAnnotation) => {
@@ -1641,10 +1667,13 @@ impl SnipSession {
                         .items
                         .iter_mut()
                         .find(|item| item.id == before.id)
+                        && *slot != moved
                     {
                         *slot = moved;
+                        return true;
                     }
                 }
+                false
             }
             Some(SnipDragMode::TransformAnnotation(handle)) => {
                 if let (Some(before), Some(sel)) = (&self.moving_annotation_before, self.selection)
@@ -1684,19 +1713,30 @@ impl SnipSession {
                         .items
                         .iter_mut()
                         .find(|item| item.id == before.id)
+                        && *slot != transformed
                     {
                         *slot = transformed;
+                        return true;
                     }
                 }
+                false
             }
             Some(SnipDragMode::EraseAnnotation) => {
                 if let Some(sel) = self.selection {
                     let local = Vec2::new(current.x - sel.x, current.y - sel.y);
-                    self.erase_at(local);
+                    self.erase_at(local)
+                } else {
+                    false
                 }
             }
             Some(SnipDragMode::NewSelection) | None => {
-                self.selection = Some(LogicalRect::from_points(anchor, current));
+                let next = LogicalRect::from_points(anchor, current);
+                if self.selection == Some(next) {
+                    false
+                } else {
+                    self.selection = Some(next);
+                    true
+                }
             }
         }
     }
@@ -1958,19 +1998,25 @@ impl SnipSession {
         });
     }
 
-    fn update_annotation_draft(&mut self, local: Vec2, shift_constrained: bool) {
+    fn update_annotation_draft(&mut self, local: Vec2, shift_constrained: bool) -> bool {
         let Some(ref mut draft) = self.annotations.draft else {
-            return;
+            return false;
         };
         match &mut draft.geometry {
             AnnotationGeometry::Rect { min, max, .. }
             | AnnotationGeometry::Spotlight { min, max, .. }
             | AnnotationGeometry::RedactRect { min, max, .. } => {
-                *max = if shift_constrained {
+                let next = if shift_constrained {
                     constrain_point_square(*min, local)
                 } else {
                     local
                 };
+                if *max == next {
+                    false
+                } else {
+                    *max = next;
+                    true
+                }
             }
             AnnotationGeometry::Ellipse { center, radii } => {
                 if let (Some(anchor), Some(sel)) = (self.drag_anchor, self.selection) {
@@ -1980,9 +2026,18 @@ impl SnipSession {
                     } else {
                         local
                     };
-                    *center = Vec2::new((start.x + end.x) * 0.5, (start.y + end.y) * 0.5);
-                    *radii =
+                    let next_c = Vec2::new((start.x + end.x) * 0.5, (start.y + end.y) * 0.5);
+                    let next_r =
                         Vec2::new((end.x - start.x).abs() * 0.5, (end.y - start.y).abs() * 0.5);
+                    if *center == next_c && *radii == next_r {
+                        false
+                    } else {
+                        *center = next_c;
+                        *radii = next_r;
+                        true
+                    }
+                } else {
+                    false
                 }
             }
             AnnotationGeometry::Polyline { points } => {
@@ -1991,44 +2046,90 @@ impl SnipSession {
                 } else {
                     local
                 };
-                if let Some(last) = points.last_mut() {
+                if let Some(last) = points.last_mut()
+                    && *last != target
+                {
                     *last = target;
+                    true
+                } else {
+                    false
                 }
             }
             AnnotationGeometry::Arrow { start, end, .. } => {
-                *end = if shift_constrained {
+                let next = if shift_constrained {
                     snap_point_45_deg(*start, local)
                 } else {
                     local
                 };
+                if *end == next {
+                    false
+                } else {
+                    *end = next;
+                    true
+                }
             }
             AnnotationGeometry::Freehand { points, .. } => {
-                let should_push = points
-                    .last()
-                    .is_none_or(|p| (p.pos.x - local.x).hypot(p.pos.y - local.y) >= 2.0);
-                if should_push {
-                    points.push(StrokePoint {
-                        pos: local,
-                        pressure: 1.0,
-                    });
+                // Zero-dead-zone live tip tracking + locked >= 1.5px spine spacing:
+                // - Stationary synthetic drag replays (< 0.25px) return `false` (0 redraws).
+                // - Sub-1.5px movements slide the live trailing tip directly under the cursor.
+                // - Once the trailing tip clears 1.5px from the previous spine vertex, it locks
+                //   into the immutable prefix spine and starts a new live tip point.
+                match points.len() {
+                    0 => {
+                        points.push(StrokePoint {
+                            pos: local,
+                            pressure: 1.0,
+                        });
+                        true
+                    }
+                    1 => {
+                        if (points[0].pos.x - local.x).hypot(points[0].pos.y - local.y) >= 0.4 {
+                            points.push(StrokePoint {
+                                pos: local,
+                                pressure: 1.0,
+                            });
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    n => {
+                        let tip = points[n - 1].pos;
+                        if (tip.x - local.x).hypot(tip.y - local.y) < 0.25 {
+                            return false;
+                        }
+                        let anchor = points[n - 2].pos;
+                        if (anchor.x - tip.x).hypot(anchor.y - tip.y) >= 1.5 {
+                            points.push(StrokePoint {
+                                pos: local,
+                                pressure: 1.0,
+                            });
+                        } else {
+                            points[n - 1].pos = local;
+                        }
+                        true
+                    }
                 }
             }
             AnnotationGeometry::Mosaic { strokes, .. }
             | AnnotationGeometry::GaussianBlur { strokes, .. } => {
                 let should_push = strokes
                     .last()
-                    .is_none_or(|p| (p.x - local.x).hypot(p.y - local.y) >= 2.0);
+                    .is_none_or(|p| (p.x - local.x).hypot(p.y - local.y) >= 1.5);
                 if should_push {
                     strokes.push(local);
+                    true
+                } else {
+                    false
                 }
             }
             AnnotationGeometry::Text { .. }
             | AnnotationGeometry::StepNumber { .. }
-            | AnnotationGeometry::AnnotationEraser { .. } => {}
+            | AnnotationGeometry::AnnotationEraser { .. } => false,
         }
     }
 
-    fn erase_at(&mut self, local: Vec2) {
+    fn erase_at(&mut self, local: Vec2) -> bool {
         let hit_id = self
             .hit_test_visual_topmost(local, 10.0)
             .map(|item| item.id);
@@ -2038,8 +2139,10 @@ impl SnipSession {
             }
             if self.annotations.remove_by_id(id) {
                 self.sync_step_counter_after_layer_mutation();
+                return true;
             }
         }
+        false
     }
 }
 
@@ -3032,5 +3135,76 @@ mod tests {
         assert_eq!(s.step_counter, 1);
         assert!(s.redo_committed_annotation());
         assert_eq!(s.step_counter, 2);
+    }
+
+    #[test]
+    fn brush_default_brand_red_zero_deadzone_live_tip_and_bezier_hit_test() {
+        let mut s = SnipSession::new(1, Vec::new(), Vec::new());
+        s.select_rect(LogicalRect::new(0.0, 0.0, 500.0, 500.0));
+        s.set_active_tool(Some(AnnotationTool::Brush));
+
+        assert_eq!(
+            s.current_style.color,
+            crate::annotation::DEFAULT_ANNOTATION_RED
+        );
+        assert_eq!(
+            s.current_style.fill_color,
+            crate::annotation::DEFAULT_ANNOTATION_RED
+        );
+        assert_eq!(s.current_style.outline_color, Rgba8::rgb(255, 255, 255));
+        assert!((s.current_style.stroke_width - 4.0).abs() < 1e-4);
+
+        // 1. Stationary / sub-0.25px synthetic drag replay returns `false` (no redundant 4K repaint)
+        s.begin_drag(LogicalPoint::new(100.0, 200.0));
+        assert!(!s.update_drag_with_modifiers_changed(
+            LogicalPoint::new(100.1, 200.1),
+            false,
+            false
+        ));
+
+        // 2. Zero-dead-zone live tip: >= 0.4px move appends live tip; < 1.5px slides tip in-place
+        assert!(s.update_drag_with_modifiers_changed(
+            LogicalPoint::new(100.8, 200.0),
+            false,
+            false
+        ));
+        match &s.annotations.draft.as_ref().unwrap().geometry {
+            AnnotationGeometry::Freehand { points, .. } => assert_eq!(points.len(), 2),
+            _ => panic!("expected Freehand draft"),
+        }
+        assert!(s.update_drag_with_modifiers_changed(
+            LogicalPoint::new(101.2, 200.0),
+            false,
+            false
+        ));
+        match &s.annotations.draft.as_ref().unwrap().geometry {
+            AnnotationGeometry::Freehand { points, .. } => {
+                assert_eq!(points.len(), 2);
+                assert!((points[1].pos.x - 101.2).abs() < 1e-4);
+            }
+            _ => panic!("expected Freehand draft"),
+        }
+
+        // 3. >= 1.5px locks spine vertex; subsequent moves advance a smooth curved arc
+        assert!(s.update_drag_with_modifiers_changed(LogicalPoint::new(200.0, 40.0), false, false));
+        assert!(s.update_drag_with_modifiers_changed(
+            LogicalPoint::new(300.0, 200.0),
+            false,
+            false
+        ));
+        s.finish_drag();
+
+        assert_eq!(s.annotations.items.len(), 1);
+        let item = &s.annotations.items[0];
+        // 3-point C1 midpoint quadratic Bezier `(100,200) -> (200,40) -> (300,200)`:
+        // m0 = (150, 120), ctrl = (200, 40), m1 = (250, 120) -> apex at t=0.5 is (200, 80)!
+        assert!(
+            item.hit_test(Vec2::new(200.0, 80.0), 5.0),
+            "hit_test must match the rendered C1 quadratic Bezier apex at (200, 80)"
+        );
+        assert!(
+            !item.hit_test(Vec2::new(200.0, 40.0), 5.0),
+            "hit_test must not false-trigger at unrendered raw control point (200, 40)"
+        );
     }
 }
