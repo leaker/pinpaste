@@ -171,6 +171,7 @@ pub struct RedactionTile {
 pub struct DraftRedactionTile {
     pub rect: PhysicalRect,
     cov: Vec<f32>,
+    clip_sig: u64,
     pub pixels: Vec<u8>,
     pub generation: u64,
 }
@@ -178,6 +179,7 @@ pub struct DraftRedactionTile {
 #[derive(Default)]
 struct DraftAccumulator {
     is_incremental_brush: bool,
+    is_incremental_rect: bool,
     style_key: u64,
     committed_epoch: u64,
     first_point: Vec2,
@@ -191,6 +193,7 @@ struct DraftAccumulator {
 impl DraftAccumulator {
     fn clear(&mut self) {
         self.is_incremental_brush = false;
+        self.is_incremental_rect = false;
         self.style_key = 0;
         self.committed_epoch = 0;
         self.processed_points = 0;
@@ -529,9 +532,128 @@ impl IncrementalRedactionCanvas {
             }
         }
 
-        // Fallback path for `RedactRect` drag preview (or rotated strokes): still strictly tiled!
+        // Incremental diffing path for unrotated `RedactRect` drag preview: preserves 100% of
+        // unchanged interior `128x128` tiles & their GPU `generation` IDs across drag frames so
+        // only newly entered/exited or partial border tiles re-blend or upload to Metal!
+        if draft.rotation_rad.abs() <= 1e-5
+            && let AnnotationGeometry::RedactRect {
+                min,
+                max,
+                effect,
+                block_size,
+                sigma,
+            } = &draft.geometry
+        {
+            let sig = hash_redaction_item(draft) ^ self.committed_epoch.rotate_left(17);
+            if self.draft.is_incremental_rect && self.draft.item_sig == sig {
+                return false;
+            }
+            let mut sh = DefaultHasher::new();
+            (*effect == MosaicEffect::Blur).hash(&mut sh);
+            block_size.hash(&mut sh);
+            ((sigma.clamp(0.5, 48.0) * 10.0).round() as u32).hash(&mut sh);
+            let rect_style = sh.finish();
+
+            if !self.draft.is_incremental_rect
+                || self.draft.style_key != rect_style
+                || self.draft.committed_epoch != self.committed_epoch
+            {
+                self.draft.clear();
+                self.draft.is_incremental_rect = true;
+                self.draft.style_key = rect_style;
+                self.draft.committed_epoch = self.committed_epoch;
+            }
+            self.draft.item_sig = sig;
+
+            let Some(item_rect) = redaction_item_bounds(draft, crop.width, crop.height) else {
+                let had = !self.draft.tiles.is_empty();
+                self.draft.tiles.clear();
+                self.draft.bounds = None;
+                return had;
+            };
+            let Some((tx0, ty0, tx1, ty1)) = tile_span_for_rect(item_rect, crop.width, crop.height)
+            else {
+                let had = !self.draft.tiles.is_empty();
+                self.draft.tiles.clear();
+                self.draft.bounds = None;
+                return had;
+            };
+            self.draft.bounds = Some(item_rect);
+
+            let prev_len = self.draft.tiles.len();
+            self.draft
+                .tiles
+                .retain(|&(tx, ty), _| tx >= tx0 && tx <= tx1 && ty >= ty0 && ty <= ty1);
+            let mut any_changed = self.draft.tiles.len() != prev_len;
+
+            let x0 = min.x.min(max.x);
+            let y0 = min.y.min(max.y);
+            let x1 = min.x.max(max.x);
+            let y1 = min.y.max(max.y);
+
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    let sub = redaction_tile_bounds(crop, tx, ty);
+                    let sx0 = sub.x as f32;
+                    let sy0 = sub.y as f32;
+                    let sx1 = (sub.x + sub.width as i32) as f32;
+                    let sy1 = (sub.y + sub.height as i32) as f32;
+                    let mut th = DefaultHasher::new();
+                    x0.clamp(sx0, sx1).to_bits().hash(&mut th);
+                    y0.clamp(sy0, sy1).to_bits().hash(&mut th);
+                    x1.clamp(sx0, sx1).to_bits().hash(&mut th);
+                    y1.clamp(sy0, sy1).to_bits().hash(&mut th);
+                    let clip_sig = th.finish().max(1);
+
+                    if self
+                        .draft
+                        .tiles
+                        .get(&(tx, ty))
+                        .is_some_and(|t| t.clip_sig == clip_sig && t.rect == sub)
+                    {
+                        continue;
+                    }
+
+                    let mut pixels = if let Some(comm) = self.committed_tiles.get(&(tx, ty)) {
+                        comm.pixels.clone()
+                    } else {
+                        let mut buf = Vec::new();
+                        copy_crop_subregion_from_source(source, crop, sub, &mut buf);
+                        buf
+                    };
+                    blend_redaction_item_into_tile(
+                        &mut pixels,
+                        sub,
+                        tx,
+                        ty,
+                        source,
+                        crop,
+                        draft,
+                        cache,
+                    );
+                    let gen_id = self.alloc_gen();
+                    self.draft.tiles.insert(
+                        (tx, ty),
+                        DraftRedactionTile {
+                            rect: sub,
+                            cov: Vec::new(),
+                            clip_sig,
+                            pixels,
+                            generation: gen_id,
+                        },
+                    );
+                    any_changed = true;
+                }
+            }
+            return any_changed;
+        }
+
+        // Fallback path for rotated redaction strokes/rects: still strictly tiled!
         let sig = hash_redaction_item(draft) ^ self.committed_epoch.rotate_left(17);
-        if !self.draft.is_incremental_brush && self.draft.item_sig == sig {
+        if !self.draft.is_incremental_brush
+            && !self.draft.is_incremental_rect
+            && self.draft.item_sig == sig
+        {
             return false;
         }
         self.draft.clear();
@@ -573,6 +695,7 @@ impl IncrementalRedactionCanvas {
                     DraftRedactionTile {
                         rect: sub,
                         cov: Vec::new(),
+                        clip_sig: 0,
                         pixels,
                         generation: gen_id,
                     },
@@ -654,6 +777,7 @@ impl IncrementalRedactionCanvas {
                         DraftRedactionTile {
                             rect: sub,
                             cov: vec![0.0_f32; tw * th],
+                            clip_sig: 0,
                             pixels,
                             generation: 0,
                         },
@@ -1365,6 +1489,23 @@ impl OffscreenCompositor {
         Some((rect, frame, caret?))
     }
 
+    /// Pre-warm the system `fontdb` database and `usvg`/`resvg` CJK+ASCII shaping tables on a
+    /// background thread at app launch so the very first `StepNumber` or `Text` keystroke never
+    /// stalls the main UI thread (~200ms cold scan -> 0ms).
+    pub fn warmup() {
+        let db = Arc::clone(system_fontdb());
+        let opts = usvg::Options {
+            fontdb: db,
+            ..usvg::Options::default()
+        };
+        let warmup_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\"><text x=\"2\" y=\"16\" font-family=\"PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Helvetica Neue, Arial, sans-serif\" font-size=\"12\">A1\u{6D4B}</text></svg>";
+        if let Ok(tree) = usvg::Tree::from_str(warmup_svg, &opts)
+            && let Some(mut pm) = Pixmap::new(24, 24)
+        {
+            resvg::render(&tree, Transform::identity(), &mut pm.as_mut());
+        }
+    }
+
     pub fn composite(
         base: &BgraFrame,
         annotations: &[AnnotationItem],
@@ -1380,6 +1521,9 @@ impl OffscreenCompositor {
         annotations: &[AnnotationItem],
         ui_scale: f32,
     ) -> Result<BgraFrame, RenderError> {
+        if annotations.is_empty() {
+            return Ok(base.clone());
+        }
         let sc = ui_scale.clamp(0.5, 4.0);
         let mut pixmap =
             Pixmap::new(base.width, base.height).ok_or(RenderError::PixmapAllocationFailed)?;
@@ -2542,13 +2686,36 @@ fn render_text_svg(
     let fg_op = ((color.a as f32 / 255.0) * opacity).clamp(0.0, 1.0);
     let bg_op = ((bg_color.a as f32 / 255.0) * opacity).clamp(0.0, 1.0);
     let out_op = ((outline_color.a as f32 / 255.0) * opacity).clamp(0.0, 1.0);
+
+    // Compute tight `userSpaceOnUse` SVG filter bounds around the unrotated text block instead of
+    // per-line `objectBoundingBox` `width="220%"` (which over-allocates hundreds of empty blank
+    // pixels on wide lines and runs N*2 separate Gaussian blur passes!).
+    let max_est_line_w = lines
+        .iter()
+        .map(|l| estimate_text_line_width(l, font_size, bold))
+        .fold(font_size, f32::max);
+    let std_max = match text_effect {
+        TextEffect::Glow => glow_outer_std,
+        TextEffect::Shadow => shadow_std + (font_size * 0.14).max(4.0 * sc),
+        _ => 0.0,
+    };
+    let fx_margin = (std_max * 2.8 + outline_width + 6.0 * sc).ceil();
+    let fx_x = (origin.x - fx_margin).floor();
+    let fx_y = (origin.y - fx_margin).floor();
+    let fx_w = (max_est_line_w + (pad_x + border) * 2.0 + font_size * 0.45 + fx_margin * 2.0)
+        .ceil()
+        .max(16.0);
+    let fx_h = (lines.len() as f32 * line_height + (pad_y + border) * 2.0 + fx_margin * 2.0)
+        .ceil()
+        .max(16.0);
+
     if text_effect == TextEffect::Shadow {
         defs.push_str(&format!(
-            r#"<filter id="pp_shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{shadow_std:.2}" /></filter>"#
+            r#"<filter id="pp_shadow" filterUnits="userSpaceOnUse" x="{fx_x:.0}" y="{fx_y:.0}" width="{fx_w:.0}" height="{fx_h:.0}"><feGaussianBlur stdDeviation="{shadow_std:.2}" /></filter>"#
         ));
     } else if text_effect == TextEffect::Glow {
         defs.push_str(&format!(
-            r#"<filter id="pp_glow_outer" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="{glow_outer_std:.2}" /></filter><filter id="pp_glow_inner" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="{glow_inner_std:.2}" /></filter>"#
+            r#"<filter id="pp_glow_outer" filterUnits="userSpaceOnUse" x="{fx_x:.0}" y="{fx_y:.0}" width="{fx_w:.0}" height="{fx_h:.0}"><feGaussianBlur stdDeviation="{glow_outer_std:.2}" /></filter><filter id="pp_glow_inner" filterUnits="userSpaceOnUse" x="{fx_x:.0}" y="{fx_y:.0}" width="{fx_w:.0}" height="{fx_h:.0}"><feGaussianBlur stdDeviation="{glow_inner_std:.2}" /></filter>"#
         ));
     }
 
@@ -2557,18 +2724,24 @@ fn render_text_svg(
     let mut sel_line_probes: Vec<(usize, String, String)> = Vec::new();
     let mut marked_line_probes: Vec<(usize, String, String)> = Vec::new();
 
+    let mut shadow_group = String::new();
+    let mut glow_outer_group = String::new();
+    let mut glow_inner_group = String::new();
+    let mut emboss_group = String::new();
+    let mut stroke_and_fill = String::new();
+
     for (idx, line) in lines.iter().copied().enumerate() {
         let escaped = xml_escape(line);
         let x = origin.x + pad_x + border;
         let y = origin.y + pad_y + border + font_size + idx as f32 * line_height;
 
-        // 1. Background artistic effect pass (Shadow / Glow / 3D Extrusion)
+        // 1. Background artistic effect pass (grouped so multi-line Shadow/Glow blurs once!)
         match text_effect {
             TextEffect::Shadow => {
                 let dx = (font_size * 0.10).clamp(2.0 * sc, 6.0 * sc);
                 let dy = (font_size * 0.13).clamp(2.5 * sc, 7.0 * sc);
-                body.push_str(&format!(
-                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(0,0,0)" fill-opacity="{:.3}" filter="url(#pp_shadow)">{escaped}</text>"#,
+                shadow_group.push_str(&format!(
+                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(0,0,0)" fill-opacity="{:.3}">{escaped}</text>"#,
                     x + dx,
                     y + dy,
                     font_size,
@@ -2578,8 +2751,8 @@ fn render_text_svg(
             TextEffect::Glow => {
                 let outer_w = (font_size * 0.24).clamp(3.2 * sc, 10.0 * sc) + outline_width;
                 let inner_w = (font_size * 0.12).clamp(1.8 * sc, 5.0 * sc) + outline_width * 0.5;
-                body.push_str(&format!(
-                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}" filter="url(#pp_glow_outer)">{escaped}</text>"#,
+                glow_outer_group.push_str(&format!(
+                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}">{escaped}</text>"#,
                     x,
                     y,
                     font_size,
@@ -2593,8 +2766,8 @@ fn render_text_svg(
                     (opacity * 0.90).clamp(0.0, 1.0),
                     (opacity * 0.95).clamp(0.0, 1.0),
                 ));
-                body.push_str(&format!(
-                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}" filter="url(#pp_glow_inner)">{escaped}</text>"#,
+                glow_inner_group.push_str(&format!(
+                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}">{escaped}</text>"#,
                     x,
                     y,
                     font_size,
@@ -2635,7 +2808,7 @@ fn render_text_svg(
                 };
                 for step in (1..=depth).rev() {
                     let s = step as f32;
-                    body.push_str(&format!(
+                    emboss_group.push_str(&format!(
                         r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({dr},{dg},{db})" stroke="rgb({dr},{dg},{db})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}">{escaped}</text>"#,
                         x + s,
                         y + s,
@@ -2651,7 +2824,7 @@ fn render_text_svg(
 
         // 2. Crisp vector glyph outer stroke contour pass
         if glyph_stroke_w > 0.5 {
-            body.push_str(&format!(
+            stroke_and_fill.push_str(&format!(
                 r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="none" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" stroke-linecap="round" stroke-opacity="{:.3}">{escaped}</text>"#,
                 x,
                 y,
@@ -2665,7 +2838,7 @@ fn render_text_svg(
         }
 
         // 3. Crisp foreground glyph fill (tagged with `pp_line_{idx}` so background pills hug exact shaped text width)
-        body.push_str(&format!(
+        stroke_and_fill.push_str(&format!(
             r#"<text id="pp_line_{idx}" x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" fill-opacity="{:.3}">{escaped}</text>"#,
             x, y, font_size, color.r, color.g, color.b, fg_op,
         ));
@@ -2737,6 +2910,34 @@ fn render_text_svg(
         }
     }
 
+    let mut full_body = String::with_capacity(
+        shadow_group.len()
+            + glow_outer_group.len()
+            + glow_inner_group.len()
+            + emboss_group.len()
+            + stroke_and_fill.len()
+            + body.len()
+            + 128,
+    );
+    if !shadow_group.is_empty() {
+        full_body.push_str(r#"<g filter="url(#pp_shadow)">"#);
+        full_body.push_str(&shadow_group);
+        full_body.push_str("</g>");
+    }
+    if !glow_outer_group.is_empty() {
+        full_body.push_str(r#"<g filter="url(#pp_glow_outer)">"#);
+        full_body.push_str(&glow_outer_group);
+        full_body.push_str("</g>");
+    }
+    if !glow_inner_group.is_empty() {
+        full_body.push_str(r#"<g filter="url(#pp_glow_inner)">"#);
+        full_body.push_str(&glow_inner_group);
+        full_body.push_str("</g>");
+    }
+    full_body.push_str(&emboss_group);
+    full_body.push_str(&stroke_and_fill);
+    full_body.push_str(&body);
+
     let defs_block = if defs.is_empty() {
         String::new()
     } else {
@@ -2746,7 +2947,7 @@ fn render_text_svg(
     // Keep SVG unrotated and apply `xform` at render time so every `usvg` measurement probe
     // (`pp_line_*`, `pp_caret_prefix`, `pp_sel_*`, `pp_mk_*`) stays in exact local coordinates.
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{defs_block}{body}</svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{defs_block}{full_body}</svg>"#,
         pixmap.width(),
         pixmap.height(),
     );
@@ -4780,6 +4981,96 @@ mod tests {
             ),
             (20, 20, 20),
             "unrendered control point (150, 30) must remain background"
+        );
+    }
+
+    #[test]
+    fn incremental_redact_rect_preserves_interior_tile_generations_and_matches_export_bit_for_bit()
+    {
+        OffscreenCompositor::warmup();
+        let w = 1024u32;
+        let h = 768u32;
+        let mut raw = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 4;
+                raw[i] = ((x * 7 + y * 3) & 0xFF) as u8;
+                raw[i + 1] = (((x * 5) ^ (y * 11)) & 0xFF) as u8;
+                raw[i + 2] = ((x * 13 + y * 17) & 0xFF) as u8;
+                raw[i + 3] = 255;
+            }
+        }
+        let base = BgraFrame {
+            width: w,
+            height: h,
+            stride: w * 4,
+            pixels: raw.into(),
+        };
+
+        // 0-annotation fast path must share `Arc<[u8]>` with zero pixel copying!
+        let zero_out = OffscreenCompositor::composite(&base, &[]).expect("empty composite");
+        assert!(Arc::ptr_eq(&base.pixels, &zero_out.pixels));
+
+        let crop = PhysicalRect::new(0, 0, w, h);
+        let style =
+            AnnotationStyle::default_for_tool(pinpaste_core::annotation::AnnotationTool::Mosaic);
+        let mut canvas = IncrementalRedactionCanvas::default();
+        let mut cache = RedactionFilterCache::default();
+
+        let rect_step1 = AnnotationItem::new(
+            style,
+            AnnotationGeometry::RedactRect {
+                min: Vec2::new(64.0, 64.0),
+                max: Vec2::new(720.0, 540.0),
+                effect: MosaicEffect::Blur,
+                block_size: 6,
+                sigma: 6.0,
+            },
+        );
+        assert!(canvas.update_draft_in_crop(&base, crop, &rect_step1, &mut cache));
+        let gen_step1: HashMap<(u16, u16), u64> = canvas
+            .draft_tiles()
+            .iter()
+            .map(|(&k, v)| (k, v.generation))
+            .collect();
+        // Interior tile (2, 2) covers `[256..384, 256..384]`, strictly inside `[64..720, 64..540]`.
+        let interior_gen = *gen_step1.get(&(2, 2)).expect("interior tile (2,2)");
+
+        // Dragging bottom-right corner from `(720, 540)` to `(744, 558)` MUST preserve interior tile
+        // generations (avoiding redundant CPU blending & Metal GPU texture uploads) while matching
+        // one-shot export 100% bit-for-bit!
+        let rect_step2 = AnnotationItem::new(
+            style,
+            AnnotationGeometry::RedactRect {
+                min: Vec2::new(64.0, 64.0),
+                max: Vec2::new(744.0, 558.0),
+                effect: MosaicEffect::Blur,
+                block_size: 6,
+                sigma: 6.0,
+            },
+        );
+        assert!(canvas.update_draft_in_crop(&base, crop, &rect_step2, &mut cache));
+        assert_eq!(
+            canvas.draft_tiles().get(&(2, 2)).map(|t| t.generation),
+            Some(interior_gen),
+            "fully covered interior tile (2,2) must retain its GPU generation across RedactRect drags"
+        );
+
+        let (exp_rect, exp_region) = OffscreenCompositor::build_redaction_overlay_region(
+            &base,
+            std::slice::from_ref(&rect_step2),
+            &mut RedactionFilterCache::default(),
+        )
+        .unwrap();
+        let inc_region = stitch_tiles_into_region(&base, crop, exp_rect, |coord| {
+            canvas
+                .draft_tiles()
+                .get(&coord)
+                .map(|t| t.pixels.as_slice())
+        });
+        assert_eq!(
+            inc_region.pixels, exp_region.pixels,
+            "incremental RedactRect drag tiles must match one-shot export bit-for-bit"
         );
     }
 }

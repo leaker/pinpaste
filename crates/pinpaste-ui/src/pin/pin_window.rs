@@ -77,6 +77,8 @@ pub struct PinWindowView {
     native_reticle_supported: bool,
     last_native_reticle: Option<CursorReticleSpec>,
     last_rendered_cursor: CursorStyle,
+    pending_zoom_factor: f32,
+    zoom_task_active: bool,
     focus_handle: FocusHandle,
 }
 
@@ -128,6 +130,8 @@ impl PinWindowView {
             native_reticle_supported,
             last_native_reticle: None,
             last_rendered_cursor: CursorStyle::OpenHand,
+            pending_zoom_factor: 1.0,
+            zoom_task_active: false,
             focus_handle,
         }
     }
@@ -1200,66 +1204,101 @@ impl PinWindowView {
             return;
         }
 
+        // Accumulate high-frequency 120Hz trackpad/wheel deltas synchronously and coalesce
+        // native `set_window_frame_global` calls into a single serial worker so bursty scroll
+        // packets never read stale pre-resize window bounds or flood the main dispatch queue!
+        self.pending_zoom_factor = (self.pending_zoom_factor * zoom_factor).clamp(0.05, 20.0);
+        if self.zoom_task_active {
+            return;
+        }
+        self.zoom_task_active = true;
+
         let handle = window.window_handle();
         let platform = Arc::clone(&cx.global::<AppServices>().platform);
         let pin_entity = self.pin.clone();
         let mgr_weak = self.manager.clone();
 
         cx.spawn(async move |weak, cx| {
-            let mut target_bounds: Option<LogicalRect> = None;
-            let mut new_pct = 100u32;
             let ext = Arc::clone(&platform.window_ext);
-            let current_frame = {
-                let mut frame = None;
-                gpui_compat::apply_native_window_op_async(handle, cx, |raw| {
-                    frame = ext.window_frame_global(raw).ok();
+            let mut last_pct: Option<u32> = None;
+
+            loop {
+                let factor = weak
+                    .update(cx, |this, _| {
+                        let f = this.pending_zoom_factor;
+                        this.pending_zoom_factor = 1.0;
+                        if (f - 1.0).abs() < 1e-4 {
+                            this.zoom_task_active = false;
+                            None
+                        } else {
+                            Some(f)
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                let Some(factor) = factor else {
+                    break;
+                };
+
+                let current_frame = {
+                    let mut frame = None;
+                    gpui_compat::apply_native_window_op_async(handle, cx, |raw| {
+                        frame = ext.window_frame_global(raw).ok();
+                    });
+                    frame
+                };
+                let Some(current_frame) = current_frame else {
+                    let _ = weak.update(cx, |this, _| {
+                        this.pending_zoom_factor = 1.0;
+                        this.zoom_task_active = false;
+                    });
+                    break;
+                };
+                let cursor_global = platform.cursor_position().unwrap_or_else(|| {
+                    LogicalPoint::new(
+                        current_frame.x + current_frame.width * 0.5,
+                        current_frame.y + current_frame.height * 0.5,
+                    )
                 });
-                frame
-            };
-            let Some(current_frame) = current_frame else {
-                return;
-            };
-            let cursor_global = platform.cursor_position().unwrap_or_else(|| {
-                LogicalPoint::new(
-                    current_frame.x + current_frame.width * 0.5,
-                    current_frame.y + current_frame.height * 0.5,
-                )
-            });
 
-            cx.update(|cx| {
-                let next = pin_entity.update(cx, |pin, cx| {
-                    let (base_w, base_h) = pin.content.logical_base_size();
-                    let min_dim_scale = (48.0 / base_w.min(base_h).max(1.0)).max(0.1);
-                    let old_scale = pin.transform.scale;
-                    let new_scale = (old_scale * zoom_factor).clamp(min_dim_scale, 10.0);
-                    let actual_ratio = new_scale / old_scale;
+                let (bounds, pct) = cx.update(|cx| {
+                    pin_entity.update(cx, |pin, cx| {
+                        let (base_w, base_h) = pin.content.logical_base_size();
+                        let min_dim_scale = (48.0 / base_w.min(base_h).max(1.0)).max(0.1);
+                        let old_scale = pin.transform.scale;
+                        let new_scale = (old_scale * factor).clamp(min_dim_scale, 10.0);
+                        let actual_ratio = new_scale / old_scale;
 
-                    let new_x =
-                        cursor_global.x - (cursor_global.x - current_frame.x) * actual_ratio;
-                    let new_y =
-                        cursor_global.y - (cursor_global.y - current_frame.y) * actual_ratio;
-                    let next_w = (current_frame.width * actual_ratio).max(48.0);
-                    let next_h = (current_frame.height * actual_ratio).max(48.0);
+                        let new_x =
+                            cursor_global.x - (cursor_global.x - current_frame.x) * actual_ratio;
+                        let new_y =
+                            cursor_global.y - (cursor_global.y - current_frame.y) * actual_ratio;
+                        let next_w = (current_frame.width * actual_ratio).max(48.0);
+                        let next_h = (current_frame.height * actual_ratio).max(48.0);
 
-                    pin.transform.origin = LogicalPoint::new(new_x, new_y);
-                    pin.transform.scale = new_scale;
-                    new_pct = (new_scale * 100.0).round() as u32;
-                    cx.notify();
-                    LogicalRect::new(new_x, new_y, next_w, next_h)
+                        pin.transform.origin = LogicalPoint::new(new_x, new_y);
+                        pin.transform.scale = new_scale;
+                        let pct = (new_scale * 100.0).round() as u32;
+                        cx.notify();
+                        (LogicalRect::new(new_x, new_y, next_w, next_h), pct)
+                    })
                 });
-                target_bounds = Some(next);
-                if let Some(mgr) = mgr_weak.upgrade() {
-                    PinManager::schedule_backup(mgr, cx);
-                }
-            });
+                last_pct = Some(pct);
 
-            let _ = weak.update(cx, |this, cx| {
-                this.show_hud(format!("{new_pct}%"), cx);
-            });
-
-            if let Some(bounds) = target_bounds {
+                let ext_set = Arc::clone(&ext);
                 gpui_compat::apply_native_window_op_async(handle, cx, move |raw| {
-                    let _ = ext.set_window_frame_global(raw, bounds);
+                    let _ = ext_set.set_window_frame_global(raw, bounds);
+                });
+            }
+
+            if let Some(pct) = last_pct {
+                let _ = weak.update(cx, |this, cx| {
+                    this.show_hud(format!("{pct}%"), cx);
+                });
+                cx.update(|cx| {
+                    if let Some(mgr) = mgr_weak.upgrade() {
+                        PinManager::schedule_backup(mgr, cx);
+                    }
                 });
             }
         })

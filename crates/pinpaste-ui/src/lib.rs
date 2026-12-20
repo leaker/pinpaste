@@ -157,10 +157,12 @@ pub fn run_app() {
             PinManager::restore_from_backup(pins_entity, cx);
         }
 
-        // Pre-warm screen capture backend asynchronously to keep F1 latency < 100ms.
+        // Pre-warm screen capture backend AND system font/SVG shaping tables asynchronously
+        // so neither F1 Snip startup nor the first StepNumber/Text keystroke stalls the UI thread.
         let warmup_platform = Arc::clone(&platform);
         cx.background_executor()
             .spawn(async move {
+                pinpaste_render::compositor::OffscreenCompositor::warmup();
                 if let Err(err) = warmup_platform.capturer.warmup().await {
                     tracing::debug!(%err, "screen capturer warmup skipped");
                 }

@@ -87,6 +87,17 @@ impl SnipOverlayView {
         cx: &mut Context<Self>,
     ) -> Self {
         let frozen_image = gpui_compat::bgra_frame_to_render_image(&frame);
+        Self::new_with_image(monitor, frame, frozen_image, session, window, cx)
+    }
+
+    pub fn new_with_image(
+        monitor: MonitorInfo,
+        frame: BgraFrame,
+        frozen_image: Option<Arc<RenderImage>>,
+        session: Entity<SnipSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         // Always focus this overlay's root focus handle so actions (Esc/Enter/Cmd+C/Cmd+T/WASD)
         // dispatch immediately whenever this monitor's overlay receives key events.

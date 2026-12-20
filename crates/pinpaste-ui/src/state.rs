@@ -418,24 +418,54 @@ impl SnipCoordinator {
         cx.spawn(async move |cx: &mut AsyncApp| {
             let capture_task = cx.background_executor().spawn(async move {
                 let displays = platform.capturer.capture_all_displays().await?;
-                let windows = if detect_windows {
-                    platform
-                        .inspector
-                        .list_visible_windows(own_pid)
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                Ok::<_, pinpaste_platform::PlatformError>((displays, windows))
+                // Pre-build 4K/Retina GPUI `RenderImage` buffers concurrently on worker threads
+                // alongside window enumeration so `open_overlays` runs in 0ms on the main thread!
+                let (windows, prebuilt_images) = std::thread::scope(|scope| {
+                    let img_handles: Vec<_> = displays
+                        .iter()
+                        .map(|d| {
+                            let id = d.monitor.id;
+                            let frame_ref = &d.frame;
+                            scope.spawn(move || {
+                                (id, gpui_compat::bgra_frame_to_render_image(frame_ref))
+                            })
+                        })
+                        .collect();
+                    let wins = if detect_windows {
+                        platform
+                            .inspector
+                            .list_visible_windows(own_pid)
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    let mut imgs = HashMap::with_capacity(img_handles.len());
+                    for h in img_handles {
+                        if let Ok((id, img_opt)) = h.join()
+                            && let Some(img) = img_opt
+                        {
+                            imgs.insert(id, img);
+                        }
+                    }
+                    (wins, imgs)
+                });
+                Ok::<_, pinpaste_platform::PlatformError>((displays, windows, prebuilt_images))
             });
 
             match capture_task.await {
-                Ok((displays, windows)) => {
+                Ok((displays, windows, prebuilt_images)) => {
                     cx.update(|cx| {
                         if !entity.read(cx).capturing {
                             return;
                         }
-                        Self::open_overlays(entity.clone(), displays, windows, initial_cursor, cx);
+                        Self::open_overlays(
+                            entity.clone(),
+                            displays,
+                            windows,
+                            prebuilt_images,
+                            initial_cursor,
+                            cx,
+                        );
                     });
                 }
                 Err(err) => {
@@ -476,6 +506,7 @@ impl SnipCoordinator {
         entity: Entity<Self>,
         displays: Vec<pinpaste_core::snip::CapturedDisplay>,
         windows: Vec<pinpaste_core::snip::DetectedElement>,
+        mut prebuilt_images: HashMap<DisplayId, Arc<gpui::RenderImage>>,
         initial_cursor: Option<LogicalPoint>,
         cx: &mut App,
     ) {
@@ -563,10 +594,20 @@ impl SnipCoordinator {
             let options = snip_overlay_window_options(&monitor, make_key);
             let session_clone = session.clone();
             let monitor_for_view = monitor.clone();
+            let prebuilt = prebuilt_images
+                .remove(&monitor.id)
+                .or_else(|| gpui_compat::bgra_frame_to_render_image(&frame));
 
             let task = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| {
-                    SnipOverlayView::new(monitor_for_view, frame, session_clone, window, cx)
+                    SnipOverlayView::new_with_image(
+                        monitor_for_view,
+                        frame,
+                        prebuilt,
+                        session_clone,
+                        window,
+                        cx,
+                    )
                 })
             });
             open_tasks.push((monitor, make_key, task));
@@ -728,6 +769,7 @@ impl SnipCoordinator {
         let pins_entity = cx.global::<AppStore>().pins.clone();
         let coord_entity = entity.clone();
 
+        let platform_bg = Arc::clone(&platform);
         cx.spawn(async move |cx: &mut AsyncApp| {
             let annotations_for_hist = logical_annotations.clone();
             let work = cx.background_executor().spawn(async move {
@@ -737,10 +779,27 @@ impl SnipCoordinator {
                     .iter()
                     .map(|item| item.scaled(out_scale))
                     .collect();
-                let composited =
-                    OffscreenCompositor::composite_with_scale(&cropped, &scaled_annotations, out_scale)?;
+                let composited = OffscreenCompositor::composite_with_scale(
+                    &cropped,
+                    &scaled_annotations,
+                    out_scale,
+                )?;
                 let png =
                     encode_frame(&composited, OutputImageFormat::Png, output_cfg.jpeg_quality)?;
+
+                // Write PNG directly to the OS clipboard BEFORE history disk I/O so `Enter` ->
+                // immediate `Cmd+V` paste in another app never waits on filesystem latency!
+                let early_copy_res = if mode == SnipCommitMode::CopyToClipboard {
+                    Some(
+                        platform_bg
+                            .clipboard
+                            .write_image_png(&png)
+                            .map_err(|e| e.to_string()),
+                    )
+                } else {
+                    None
+                };
+
                 let save_bytes = if mode == SnipCommitMode::QuickSave
                     && output_cfg.default_format != OutputImageFormat::Png
                 {
@@ -772,12 +831,17 @@ impl SnipCoordinator {
                 };
 
                 Ok::<_, pinpaste_render::RenderError>((
-                    composited, out_scale, png, save_bytes, hist_entry,
+                    composited,
+                    out_scale,
+                    png,
+                    save_bytes,
+                    hist_entry,
+                    early_copy_res,
                 ))
             });
 
             match work.await {
-                Ok((composited, out_scale, png, save_bytes, hist_entry)) => {
+                Ok((composited, out_scale, png, save_bytes, hist_entry, early_copy_res)) => {
                     if let Some(entry) = hist_entry {
                         cx.update(|cx| {
                             coord_entity.update(cx, |this, _| {
@@ -789,7 +853,13 @@ impl SnipCoordinator {
                     match mode {
                         SnipCommitMode::CopyToClipboard => {
                             let dims = format!("{} × {}", composited.width, composited.height);
-                            match platform.clipboard.write_image_png(&png) {
+                            let copy_res = early_copy_res.unwrap_or_else(|| {
+                                platform
+                                    .clipboard
+                                    .write_image_png(&png)
+                                    .map_err(|e| e.to_string())
+                            });
+                            match copy_res {
                                 Ok(()) => {
                                     cx.update(|cx| {
                                         ToastManager::success(
@@ -804,7 +874,7 @@ impl SnipCoordinator {
                                     cx.update(|cx| {
                                         ToastManager::error(
                                             toast_strings.snip_copy_failed.clone(),
-                                            Some(err.to_string()),
+                                            Some(err),
                                             cx,
                                         );
                                     });
