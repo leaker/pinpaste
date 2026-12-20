@@ -10,9 +10,10 @@ use gpui::{
 };
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationStyle, ArrowStyle, MosaicEffect,
-    ResizeHandle, STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, adjusted_ellipse_for_align,
-    adjusted_rect_for_align, compute_arrow_head, compute_tapered_arrow_polygon, dash_polyline,
-    ellipse_points, rotate_vec2, rounded_rect_points, step_badge_font_size,
+    ResizeHandle, STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, compute_arrow_head,
+    compute_tapered_arrow_polygon, dash_polyline, decorative_ellipse_borders,
+    decorative_rect_borders, ellipse_points, rotate_vec2, rounded_rect_points,
+    step_badge_font_size,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, MonitorInfo, PhysicalRect, Vec2};
@@ -1612,6 +1613,25 @@ fn stroke_polyline(
     dash: StrokeDash,
     color: Hsla,
 ) {
+    stroke_polyline_with_dash_base(
+        window, points, closed, ox, oy, stroke_w, stroke_w, dash, color,
+    );
+}
+
+/// Stroke a polyline while deriving dashed segment/gap lengths from `dash_base_w` (the primary
+/// stroke width) so dual-sided outer contours stay 1:1 phase-locked to dashed primary strokes.
+#[allow(clippy::too_many_arguments)]
+fn stroke_polyline_with_dash_base(
+    window: &mut gpui::Window,
+    points: &[Vec2],
+    closed: bool,
+    ox: f32,
+    oy: f32,
+    stroke_w: f32,
+    dash_base_w: f32,
+    dash: StrokeDash,
+    color: Hsla,
+) {
     if points.len() < 2 {
         return;
     }
@@ -1635,8 +1655,9 @@ fn stroke_polyline(
             }
         }
         StrokeDash::Dashed => {
-            let dash_len = (stroke_w * 3.0).max(6.0);
-            let gap_len = (stroke_w * 2.0).max(4.0);
+            let base = dash_base_w.max(1.0);
+            let dash_len = (base * 3.0).max(6.0);
+            let gap_len = (base * 2.0).max(4.0);
             for seg in dash_polyline(points, closed, dash_len, gap_len) {
                 if seg.len() < 2 {
                     continue;
@@ -1691,43 +1712,7 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             }
             let r = corner_radius.max(0.0);
 
-            // Outer contour border pass underneath fill & primary stroke.
-            if ow > 0.5 {
-                if item.style.has_stroke() {
-                    if let Some((ax0, ay0, ax1, ay1, ar)) =
-                        adjusted_rect_for_align(x0, y0, x1, y1, r, sw_f, item.style.stroke_align)
-                    {
-                        let pts = rotate_points_if_needed(
-                            rounded_rect_points(ax0, ay0, ax1, ay1, ar, 8),
-                            item,
-                        );
-                        stroke_polyline(
-                            window,
-                            &pts,
-                            true,
-                            ox,
-                            oy,
-                            sw_f + ow * 2.0,
-                            item.style.stroke_dash,
-                            outline_color,
-                        );
-                    }
-                } else if item.style.has_fill() {
-                    let pts =
-                        rotate_points_if_needed(rounded_rect_points(x0, y0, x1, y1, r, 8), item);
-                    stroke_polyline(
-                        window,
-                        &pts,
-                        true,
-                        ox,
-                        oy,
-                        ow * 2.0,
-                        StrokeDash::Solid,
-                        outline_color,
-                    );
-                }
-            }
-
+            // Pass 1: Shape interior fill
             if item.style.has_fill() {
                 if r < 0.5 && item.rotation_rad.abs() <= 1e-5 {
                     window.paint_quad(fill(
@@ -1748,12 +1733,49 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                 }
             }
 
-            if item.style.has_stroke()
-                && let Some((ax0, ay0, ax1, ay1, ar)) =
-                    adjusted_rect_for_align(x0, y0, x1, y1, r, sw_f, item.style.stroke_align)
+            // Pass 2: Decorative Inner / Dual (Both Sides) / Outer border (on top of fill, beneath primary stroke)
+            for contour in decorative_rect_borders(
+                x0,
+                y0,
+                x1,
+                y1,
+                r,
+                item.style.has_stroke(),
+                sw_f,
+                ow,
+                item.style.stroke_align,
+                item.style.stroke_dash,
+            )
+            .into_iter()
+            .flatten()
             {
-                let pts =
-                    rotate_points_if_needed(rounded_rect_points(ax0, ay0, ax1, ay1, ar, 8), item);
+                let pts = rotate_points_if_needed(
+                    rounded_rect_points(
+                        contour.x0,
+                        contour.y0,
+                        contour.x1,
+                        contour.y1,
+                        contour.corner_radius,
+                        8,
+                    ),
+                    item,
+                );
+                stroke_polyline_with_dash_base(
+                    window,
+                    &pts,
+                    true,
+                    ox,
+                    oy,
+                    contour.stroke_width,
+                    sw_f,
+                    contour.dash,
+                    outline_color,
+                );
+            }
+
+            // Pass 3: Primary stroke locked strictly on the shape contour
+            if item.style.has_stroke() {
+                let pts = rotate_points_if_needed(rounded_rect_points(x0, y0, x1, y1, r, 8), item);
                 stroke_polyline(
                     window,
                     &pts,
@@ -1770,37 +1792,7 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
             if radii.x.abs() < 1.0 || radii.y.abs() < 1.0 {
                 return;
             }
-            if ow > 0.5 {
-                if item.style.has_stroke() {
-                    if let Some(adj) =
-                        adjusted_ellipse_for_align(*radii, sw_f, item.style.stroke_align)
-                    {
-                        let pts = rotate_points_if_needed(ellipse_points(*center, adj, 48), item);
-                        stroke_polyline(
-                            window,
-                            &pts,
-                            true,
-                            ox,
-                            oy,
-                            sw_f + ow * 2.0,
-                            item.style.stroke_dash,
-                            outline_color,
-                        );
-                    }
-                } else if item.style.has_fill() {
-                    let pts = rotate_points_if_needed(ellipse_points(*center, *radii, 48), item);
-                    stroke_polyline(
-                        window,
-                        &pts,
-                        true,
-                        ox,
-                        oy,
-                        ow * 2.0,
-                        StrokeDash::Solid,
-                        outline_color,
-                    );
-                }
-            }
+            // Pass 1: Shape interior fill
             if item.style.has_fill() {
                 let pts: Vec<_> =
                     rotate_points_if_needed(ellipse_points(*center, *radii, 48), item)
@@ -1813,10 +1805,36 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                     window.paint_path(path, fill_color);
                 }
             }
-            if item.style.has_stroke()
-                && let Some(adj) = adjusted_ellipse_for_align(*radii, sw_f, item.style.stroke_align)
+
+            // Pass 2: Decorative Inner / Dual (Both Sides) / Outer border
+            for contour in decorative_ellipse_borders(
+                *radii,
+                item.style.has_stroke(),
+                sw_f,
+                ow,
+                item.style.stroke_align,
+                item.style.stroke_dash,
+            )
+            .into_iter()
+            .flatten()
             {
-                let pts = rotate_points_if_needed(ellipse_points(*center, adj, 48), item);
+                let pts = rotate_points_if_needed(ellipse_points(*center, contour.radii, 48), item);
+                stroke_polyline_with_dash_base(
+                    window,
+                    &pts,
+                    true,
+                    ox,
+                    oy,
+                    contour.stroke_width,
+                    sw_f,
+                    contour.dash,
+                    outline_color,
+                );
+            }
+
+            // Pass 3: Primary stroke locked strictly on the ellipse contour
+            if item.style.has_stroke() {
+                let pts = rotate_points_if_needed(ellipse_points(*center, *radii, 48), item);
                 stroke_polyline(
                     window,
                     &pts,
@@ -1832,13 +1850,14 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
         AnnotationGeometry::Polyline { points } => {
             let pts = rotate_points_if_needed(points.clone(), item);
             if ow > 0.5 {
-                stroke_polyline(
+                stroke_polyline_with_dash_base(
                     window,
                     &pts,
                     false,
                     ox,
                     oy,
                     sw_f + ow * 2.0,
+                    sw_f,
                     item.style.stroke_dash,
                     outline_color,
                 );
@@ -1909,13 +1928,14 @@ fn paint_single_annotation(window: &mut gpui::Window, ox: f32, oy: f32, item: &A
                 // Outer contour pass drawn underneath shaft + heads so joins stay crisp.
                 if ow > 0.5 {
                     if let Some(ref spts) = shaft_pts {
-                        stroke_polyline(
+                        stroke_polyline_with_dash_base(
                             window,
                             spts,
                             false,
                             ox,
                             oy,
                             sw_f + ow * 2.0,
+                            sw_f,
                             item.style.stroke_dash,
                             outline_color,
                         );

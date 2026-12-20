@@ -4,8 +4,8 @@ use std::sync::{Arc, OnceLock};
 
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationItem, ArrowStyle, MosaicEffect, STEP_BADGE_FONT_BYTES,
-    STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, TextEffect, adjusted_ellipse_for_align,
-    adjusted_rect_for_align, compute_arrow_head, compute_tapered_arrow_polygon,
+    STEP_BADGE_FONT_FAMILY, StrokeDash, TextBackground, TextEffect, compute_arrow_head,
+    compute_tapered_arrow_polygon, decorative_ellipse_borders, decorative_rect_borders,
     estimate_text_line_width, inv_rotate_vec2, point_in_rounded_rect, rotate_vec2,
     rounded_rect_points, step_badge_font_size, text_annotation_box,
 };
@@ -903,11 +903,18 @@ fn make_paint(color: Rgba8, opacity: f32) -> Paint<'static> {
 }
 
 fn make_stroke(width: f32, dash: StrokeDash) -> Stroke {
+    make_stroke_with_dash_base(width, width, dash)
+}
+
+/// Build a `tiny-skia` stroke whose dash/gap lengths derive from `dash_base_w` (the primary stroke
+/// width), keeping dual-sided outer contours 1:1 phase-locked to dashed primary strokes!
+fn make_stroke_with_dash_base(width: f32, dash_base_w: f32, dash: StrokeDash) -> Stroke {
     let sw = width.max(1.0);
+    let base = dash_base_w.max(1.0);
     let skia_dash = match dash {
         StrokeDash::Solid => None,
         StrokeDash::Dashed => {
-            SkiaStrokeDash::new(vec![(sw * 3.0).max(6.0), (sw * 2.0).max(4.0)], 0.0)
+            SkiaStrokeDash::new(vec![(base * 3.0).max(6.0), (base * 2.0).max(4.0)], 0.0)
         }
     };
     Stroke {
@@ -1033,49 +1040,48 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
             let y1 = min.y.max(max.y);
             let r = corner_radius.max(0.0);
 
-            // Outer contour border pass underneath fill & primary stroke.
-            if ow > 0.5 {
-                if item.style.has_stroke() {
-                    if let Some((ax0, ay0, ax1, ay1, ar)) = adjusted_rect_for_align(
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        r,
-                        item.style.stroke_width,
-                        item.style.stroke_align,
-                    ) && let Some(path) = build_rounded_rect_path(ax0, ay0, ax1, ay1, ar)
-                    {
-                        let o_stroke = make_stroke(
-                            item.style.stroke_width.max(1.0) + ow * 2.0,
-                            item.style.stroke_dash,
-                        );
-                        pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
-                    }
-                } else if item.style.has_fill()
-                    && let Some(path) = build_rounded_rect_path(x0, y0, x1, y1, r)
-                {
-                    let o_stroke = make_stroke(ow * 2.0, StrokeDash::Solid);
-                    pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
-                }
-            }
-
+            // Pass 1: Shape interior fill
             if item.style.has_fill()
                 && let Some(path) = build_rounded_rect_path(x0, y0, x1, y1, r)
             {
                 pixmap.fill_path(&path, &fill_paint, FillRule::Winding, xform, None);
             }
+
+            // Pass 2: Decorative Inner / Dual (Both Sides) / Outer border (on top of fill, beneath primary stroke)
+            for contour in decorative_rect_borders(
+                x0,
+                y0,
+                x1,
+                y1,
+                r,
+                item.style.has_stroke(),
+                item.style.stroke_width,
+                ow,
+                item.style.stroke_align,
+                item.style.stroke_dash,
+            )
+            .into_iter()
+            .flatten()
+            {
+                if let Some(path) = build_rounded_rect_path(
+                    contour.x0,
+                    contour.y0,
+                    contour.x1,
+                    contour.y1,
+                    contour.corner_radius,
+                ) {
+                    let o_stroke = make_stroke_with_dash_base(
+                        contour.stroke_width,
+                        item.style.stroke_width,
+                        contour.dash,
+                    );
+                    pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
+                }
+            }
+
+            // Pass 3: Primary stroke locked strictly on the shape contour
             if item.style.has_stroke()
-                && let Some((ax0, ay0, ax1, ay1, ar)) = adjusted_rect_for_align(
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    r,
-                    item.style.stroke_width,
-                    item.style.stroke_align,
-                )
-                && let Some(path) = build_rounded_rect_path(ax0, ay0, ax1, ay1, ar)
+                && let Some(path) = build_rounded_rect_path(x0, y0, x1, y1, r)
             {
                 pixmap.stroke_path(&path, &paint, &stroke, xform, None);
             }
@@ -1084,35 +1090,7 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
             let rx = radii.x.abs();
             let ry = radii.y.abs();
 
-            if ow > 0.5 {
-                if item.style.has_stroke() {
-                    if let Some(adj) = adjusted_ellipse_for_align(
-                        *radii,
-                        item.style.stroke_width,
-                        item.style.stroke_align,
-                    ) && let Some(rect) = Rect::from_ltrb(
-                        center.x - adj.x,
-                        center.y - adj.y,
-                        center.x + adj.x,
-                        center.y + adj.y,
-                    ) && let Some(path) = PathBuilder::from_oval(rect)
-                    {
-                        let o_stroke = make_stroke(
-                            item.style.stroke_width.max(1.0) + ow * 2.0,
-                            item.style.stroke_dash,
-                        );
-                        pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
-                    }
-                } else if item.style.has_fill()
-                    && let Some(rect) =
-                        Rect::from_ltrb(center.x - rx, center.y - ry, center.x + rx, center.y + ry)
-                    && let Some(path) = PathBuilder::from_oval(rect)
-                {
-                    let o_stroke = make_stroke(ow * 2.0, StrokeDash::Solid);
-                    pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
-                }
-            }
-
+            // Pass 1: Shape interior fill
             if item.style.has_fill()
                 && let Some(rect) =
                     Rect::from_ltrb(center.x - rx, center.y - ry, center.x + rx, center.y + ry)
@@ -1120,18 +1098,39 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
             {
                 pixmap.fill_path(&path, &fill_paint, FillRule::Winding, xform, None);
             }
+
+            // Pass 2: Decorative Inner / Dual (Both Sides) / Outer border
+            for contour in decorative_ellipse_borders(
+                *radii,
+                item.style.has_stroke(),
+                item.style.stroke_width,
+                ow,
+                item.style.stroke_align,
+                item.style.stroke_dash,
+            )
+            .into_iter()
+            .flatten()
+            {
+                if let Some(rect) = Rect::from_ltrb(
+                    center.x - contour.radii.x,
+                    center.y - contour.radii.y,
+                    center.x + contour.radii.x,
+                    center.y + contour.radii.y,
+                ) && let Some(path) = PathBuilder::from_oval(rect)
+                {
+                    let o_stroke = make_stroke_with_dash_base(
+                        contour.stroke_width,
+                        item.style.stroke_width,
+                        contour.dash,
+                    );
+                    pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
+                }
+            }
+
+            // Pass 3: Primary stroke locked strictly on the ellipse contour
             if item.style.has_stroke()
-                && let Some(adj) = adjusted_ellipse_for_align(
-                    *radii,
-                    item.style.stroke_width,
-                    item.style.stroke_align,
-                )
-                && let Some(rect) = Rect::from_ltrb(
-                    center.x - adj.x,
-                    center.y - adj.y,
-                    center.x + adj.x,
-                    center.y + adj.y,
-                )
+                && let Some(rect) =
+                    Rect::from_ltrb(center.x - rx, center.y - ry, center.x + rx, center.y + ry)
                 && let Some(path) = PathBuilder::from_oval(rect)
             {
                 pixmap.stroke_path(&path, &paint, &stroke, xform, None);
@@ -1146,8 +1145,9 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
                 }
                 if let Some(path) = pb.finish() {
                     if ow > 0.5 {
-                        let o_stroke = make_stroke(
+                        let o_stroke = make_stroke_with_dash_base(
                             item.style.stroke_width.max(1.0) + ow * 2.0,
+                            item.style.stroke_width,
                             item.style.stroke_dash,
                         );
                         pixmap.stroke_path(&path, &outline_paint, &o_stroke, xform, None);
@@ -1237,8 +1237,9 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem) {
 
                 // Outer contour pass drawn completely underneath the shaft + heads so joins stay clean.
                 if ow > 0.5 {
-                    let shaft_o = make_stroke(
+                    let shaft_o = make_stroke_with_dash_base(
                         item.style.stroke_width.max(1.0) + ow * 2.0,
+                        item.style.stroke_width,
                         item.style.stroke_dash,
                     );
                     let head_o = make_stroke(ow * 2.0, StrokeDash::Solid);
@@ -2594,55 +2595,113 @@ mod tests {
     fn composites_stroke_align_dual_color_dashed_arrows_text_bg_and_spotlight() {
         use pinpaste_core::annotation::{ShapeFillMode, StrokeAlign};
 
-        // 1. Inside vs Outside stroke alignment on black canvas
-        let black = BgraFrame::from_rgba(80, 80, &[0, 0, 0, 255].repeat(80 * 80));
-        let mut inside_style = AnnotationStyle {
-            color: Rgba8::rgb(255, 0, 0),
-            fill_color: Rgba8::rgb(0, 0, 255),
-            stroke_width: 6.0,
-            stroke_align: StrokeAlign::Inside,
-            ..Default::default()
-        };
-        inside_style.set_fill_mode(ShapeFillMode::StrokeAndFill);
-        let inside_rect = AnnotationItem {
-            id: AnnotationId(1),
-            style: inside_style,
-            geometry: AnnotationGeometry::Rect {
-                min: Vec2::new(20.0, 20.0),
-                max: Vec2::new(60.0, 60.0),
-                corner_radius: 4.0,
-            },
-            z_index: 0,
-            rotation_rad: 0.0,
-        };
-        let out_in = OffscreenCompositor::composite(&black, &[inside_rect]).unwrap();
-        // Outside (18, 40) stays black because stroke is strictly Inside!
-        assert_eq!(out_in.pixel_at(17, 40), Some(Rgba8::rgb(0, 0, 0)));
-        // Just inside left edge (22, 40) is Red stroke
-        assert_eq!(out_in.pixel_at(22, 40), Some(Rgba8::rgb(255, 0, 0)));
-        // Center (40, 40) is Blue independent fill color
-        assert_eq!(out_in.pixel_at(40, 40), Some(Rgba8::rgb(0, 0, 255)));
-
-        // Outside stroke extends outward to x=16 while keeping (22, 40) untouched
-        let outside_rect = AnnotationItem {
-            id: AnnotationId(2),
-            style: AnnotationStyle {
-                color: Rgba8::rgb(0, 255, 0),
-                stroke_width: 6.0,
-                stroke_align: StrokeAlign::Outside,
+        // 1. Inner / Dual (Both Sides) / Outer decorative borders on black canvas
+        let black = BgraFrame::from_rgba(100, 100, &[0, 0, 0, 255].repeat(100 * 100));
+        let make_rect = |align: StrokeAlign, fill_mode: ShapeFillMode| {
+            let mut style = AnnotationStyle {
+                color: Rgba8::rgb(255, 0, 0),
+                fill_color: Rgba8::rgb(0, 0, 255),
+                outline_color: Rgba8::rgb(255, 255, 255),
+                stroke_width: 4.0,
+                outline_width: 3.0,
+                stroke_align: align,
                 ..Default::default()
-            },
-            geometry: AnnotationGeometry::Rect {
-                min: Vec2::new(20.0, 20.0),
-                max: Vec2::new(60.0, 60.0),
-                corner_radius: 0.0,
-            },
-            z_index: 0,
-            rotation_rad: 0.0,
+            };
+            style.set_fill_mode(fill_mode);
+            AnnotationItem {
+                id: AnnotationId(1),
+                style,
+                geometry: AnnotationGeometry::Rect {
+                    min: Vec2::new(24.0, 24.0),
+                    max: Vec2::new(76.0, 76.0),
+                    corner_radius: 0.0,
+                },
+                z_index: 0,
+                rotation_rad: 0.0,
+            }
         };
-        let out_out = OffscreenCompositor::composite(&black, &[outside_rect]).unwrap();
-        assert_eq!(out_out.pixel_at(17, 40), Some(Rgba8::rgb(0, 255, 0)));
-        assert_eq!(out_out.pixel_at(22, 40), Some(Rgba8::rgb(0, 0, 0)));
+
+        // 1a. Inner Border (StrokeAndFill): outside (20,50) stays pure black, primary (24,50) is Red,
+        // inner border (27,50) is White, center (50,50) is Blue fill!
+        let out_in = OffscreenCompositor::composite(
+            &black,
+            &[make_rect(StrokeAlign::Inside, ShapeFillMode::StrokeAndFill)],
+        )
+        .unwrap();
+        assert_eq!(out_in.pixel_at(20, 50), Some(Rgba8::rgb(0, 0, 0)));
+        assert_eq!(out_in.pixel_at(24, 50), Some(Rgba8::rgb(255, 0, 0)));
+        assert_eq!(out_in.pixel_at(27, 50), Some(Rgba8::rgb(255, 255, 255)));
+        assert_eq!(out_in.pixel_at(50, 50), Some(Rgba8::rgb(0, 0, 255)));
+
+        // 1b. Dual Border (StrokeAndFill): BOTH outside (20,50) AND inside (27,50) are White,
+        // sandwiching the primary Red stroke at (24,50)!
+        let out_dual = OffscreenCompositor::composite(
+            &black,
+            &[make_rect(StrokeAlign::Center, ShapeFillMode::StrokeAndFill)],
+        )
+        .unwrap();
+        assert_eq!(out_dual.pixel_at(20, 50), Some(Rgba8::rgb(255, 255, 255)));
+        assert_eq!(out_dual.pixel_at(24, 50), Some(Rgba8::rgb(255, 0, 0)));
+        assert_eq!(out_dual.pixel_at(27, 50), Some(Rgba8::rgb(255, 255, 255)));
+
+        // 1c. Outer Border (StrokeAndFill): outside (20,50) is White, primary (24,50) is Red,
+        // inside (27,50) is pure Blue fill (no inner white line)!
+        let out_out = OffscreenCompositor::composite(
+            &black,
+            &[make_rect(
+                StrokeAlign::Outside,
+                ShapeFillMode::StrokeAndFill,
+            )],
+        )
+        .unwrap();
+        assert_eq!(out_out.pixel_at(20, 50), Some(Rgba8::rgb(255, 255, 255)));
+        assert_eq!(out_out.pixel_at(24, 50), Some(Rgba8::rgb(255, 0, 0)));
+        assert_eq!(out_out.pixel_at(27, 50), Some(Rgba8::rgb(0, 0, 255)));
+
+        // 1d. Filled-only Dual Border: outside (22,50) is White, 3px Blue strip at (25,50),
+        // inset inner border (28,50) is White, center (50,50) is Blue!
+        let out_filled_dual = OffscreenCompositor::composite(
+            &black,
+            &[make_rect(StrokeAlign::Center, ShapeFillMode::Filled)],
+        )
+        .unwrap();
+        assert_eq!(
+            out_filled_dual.pixel_at(22, 50),
+            Some(Rgba8::rgb(255, 255, 255))
+        );
+        assert_eq!(
+            out_filled_dual.pixel_at(25, 50),
+            Some(Rgba8::rgb(0, 0, 255))
+        );
+        assert_eq!(
+            out_filled_dual.pixel_at(28, 50),
+            Some(Rgba8::rgb(255, 255, 255))
+        );
+        assert_eq!(
+            out_filled_dual.pixel_at(50, 50),
+            Some(Rgba8::rgb(0, 0, 255))
+        );
+
+        // 1e. Dashed Hollow Dual Border must remain 1:1 phase-locked with clean black gaps (no merged white tube)
+        let mut dashed_dual = make_rect(StrokeAlign::Center, ShapeFillMode::Hollow);
+        dashed_dual.style.stroke_dash = StrokeDash::Dashed;
+        let out_dashed = OffscreenCompositor::composite(&black, &[dashed_dual]).unwrap();
+        // Top edge y=24 from x=24..76 should have BOTH pure red dash pixels AND pure black gap pixels!
+        let mut saw_red = false;
+        let mut saw_gap = false;
+        for x in 28..72 {
+            let p = out_dashed.pixel_at(x, 24).unwrap();
+            if p.r > 220 && p.g < 40 && p.b < 40 {
+                saw_red = true;
+            }
+            if p.r < 10 && p.g < 10 && p.b < 10 {
+                saw_gap = true;
+            }
+        }
+        assert!(
+            saw_red && saw_gap,
+            "dashed dual border must keep clean open gaps between red dashes (saw_red={saw_red}, saw_gap={saw_gap})"
+        );
 
         // 2. Spotlight dims surrounding white pixels while keeping cutout pure white
         let white = BgraFrame::from_rgba(80, 80, &[255, 255, 255, 255].repeat(80 * 80));
@@ -3089,10 +3148,19 @@ mod tests {
             assert_control_visible(&mut s, &mut prev, "Rect StrokeWidth 8px", |s| {
                 s.update_active_style(|st| st.stroke_width = 8.0);
             });
-            assert_control_visible(&mut s, &mut prev, "Rect StrokeAlign::Inside", |s| {
+            assert_control_visible(&mut s, &mut prev, "Rect OutlineWidth 3px White", |s| {
+                s.update_active_style(|st| {
+                    st.outline_width = 3.0;
+                    st.outline_color = Rgba8::rgb(255, 255, 255);
+                });
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect Border::Inside", |s| {
                 s.update_active_style(|st| st.stroke_align = StrokeAlign::Inside);
             });
-            assert_control_visible(&mut s, &mut prev, "Rect StrokeAlign::Outside", |s| {
+            assert_control_visible(&mut s, &mut prev, "Rect Border::Dual (Center)", |s| {
+                s.update_active_style(|st| st.stroke_align = StrokeAlign::Center);
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect Border::Outside", |s| {
                 s.update_active_style(|st| st.stroke_align = StrokeAlign::Outside);
             });
             assert_control_visible(&mut s, &mut prev, "Rect StrokeDash::Dashed", |s| {
@@ -3100,12 +3168,6 @@ mod tests {
             });
             assert_control_visible(&mut s, &mut prev, "Rect CornerRadius 22px", |s| {
                 s.update_active_style(|st| st.corner_radius = 22.0);
-            });
-            assert_control_visible(&mut s, &mut prev, "Rect OutlineWidth 3px White", |s| {
-                s.update_active_style(|st| {
-                    st.outline_width = 3.0;
-                    st.outline_color = Rgba8::rgb(255, 255, 255);
-                });
             });
             assert_control_visible(&mut s, &mut prev, "Rect StrokeColor Yellow", |s| {
                 s.update_active_style(|st| st.color = Rgba8::rgb(234, 179, 8));
@@ -3142,14 +3204,20 @@ mod tests {
             assert_control_visible(&mut s, &mut prev, "Ellipse StrokeWidth 8px", |s| {
                 s.update_active_style(|st| st.stroke_width = 8.0);
             });
-            assert_control_visible(&mut s, &mut prev, "Ellipse StrokeAlign::Inside", |s| {
+            assert_control_visible(&mut s, &mut prev, "Ellipse Outline 3px", |s| {
+                s.update_active_style(|st| st.outline_width = 3.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse Border::Inside", |s| {
                 s.update_active_style(|st| st.stroke_align = StrokeAlign::Inside);
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse Border::Dual", |s| {
+                s.update_active_style(|st| st.stroke_align = StrokeAlign::Center);
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse Border::Outside", |s| {
+                s.update_active_style(|st| st.stroke_align = StrokeAlign::Outside);
             });
             assert_control_visible(&mut s, &mut prev, "Ellipse Dashed", |s| {
                 s.update_active_style(|st| st.stroke_dash = StrokeDash::Dashed);
-            });
-            assert_control_visible(&mut s, &mut prev, "Ellipse Outline 3px", |s| {
-                s.update_active_style(|st| st.outline_width = 3.0);
             });
             assert_control_visible(&mut s, &mut prev, "Ellipse Opacity 45%", |s| {
                 s.update_active_style(|st| st.opacity = 0.45);

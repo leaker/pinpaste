@@ -1651,6 +1651,61 @@ async fn capture_all(
         &out_dir.join("10q_rect_post_draw_live_restyle.png"),
     )?;
 
+    // 2h-5: Side-by-side matrix of Inner / Dual (Both Sides) / Outer decorative borders across
+    // Hollow Solid, Hollow Dashed (phase-locked 1:1!), and Filled shapes + live toolbar icons!
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            s.annotations.selected_id = None;
+            s.select_rect(LogicalRect::new(540.0, 180.0, 680.0, 430.0));
+            let aligns = [
+                StrokeAlign::Inside,
+                StrokeAlign::Center,
+                StrokeAlign::Outside,
+            ];
+            let rows = [
+                (ShapeFillMode::Hollow, StrokeDash::Solid, 30.0),
+                (ShapeFillMode::Hollow, StrokeDash::Dashed, 165.0),
+                (ShapeFillMode::Filled, StrokeDash::Solid, 300.0),
+            ];
+            for (fill_mode, dash, y0) in rows {
+                for (col, align) in aligns.into_iter().enumerate() {
+                    let x0 = 45.0 + col as f32 * 210.0;
+                    let mut st = AnnotationStyle::default_for_tool(AnnotationTool::Rect);
+                    st.set_fill_mode(fill_mode);
+                    st.stroke_width = 4.0;
+                    st.stroke_align = align;
+                    st.stroke_dash = dash;
+                    st.corner_radius = 10.0;
+                    st.outline_width = 3.0;
+                    st.outline_color = Rgba8::rgb(255, 255, 255);
+                    s.annotations.push_item(AnnotationItem::new(
+                        st,
+                        AnnotationGeometry::Rect {
+                            min: Vec2::new(x0, y0),
+                            max: Vec2::new(x0 + 170.0, y0 + 96.0),
+                            corner_radius: 10.0,
+                        },
+                    ));
+                }
+            }
+            // Show active Dual Border state in the toolbar right below!
+            let mut tb_st = AnnotationStyle::default_for_tool(AnnotationTool::Rect);
+            tb_st.stroke_align = StrokeAlign::Center;
+            tb_st.outline_width = 3.0;
+            tb_st.outline_color = Rgba8::rgb(255, 255, 255);
+            s.current_style = tb_st;
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(470.0, 160.0, 820.0, 620.0),
+        &out_dir.join("10r_rect_inner_dual_outer_borders.png"),
+    )?;
+
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(CancelSnip), cx);
     });

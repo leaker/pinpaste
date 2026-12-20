@@ -1381,75 +1381,96 @@ pub fn render_snip_toolbar(
                             )),
                     );
 
-                // Stroke Align (Inside / Center / Outside) & Dash (Solid / Dashed) when stroke visible
+                // Decorative Border Position (Inner / Dual Both Sides / Outer) — works across ALL fill modes!
+                // Clicking any button when outline_width == 0 activates a crisp 2.5px border immediately
+                // (with automatic high-contrast color); clicking the active button again turns it off.
+                let border_active = current_style.outline_width > 0.5;
+                let toggle_border = |target_align: StrokeAlign| {
+                    Box::new(
+                        move |this: &mut SnipOverlayView, cx: &mut Context<SnipOverlayView>| {
+                            this.update_style_and_persist(cx, |st| {
+                                if st.outline_width > 0.5 && st.stroke_align == target_align {
+                                    st.outline_width = 0.0;
+                                } else {
+                                    st.stroke_align = target_align;
+                                    if st.outline_width <= 0.5 {
+                                        st.outline_width = 2.5;
+                                    }
+                                    let ref_color = if st.has_stroke() {
+                                        st.color
+                                    } else {
+                                        st.effective_fill_color()
+                                    };
+                                    if color_distance(ref_color, st.outline_color) < 90 {
+                                        st.outline_color = contrasting_text_effect_color(
+                                            ref_color,
+                                            TextEffect::Outline,
+                                            st.outline_color,
+                                        );
+                                    }
+                                }
+                            });
+                        },
+                    )
+                        as Box<dyn Fn(&mut SnipOverlayView, &mut Context<SnipOverlayView>)>
+                };
+                style_row = style_row.child(
+                    seg_box()
+                        .child(make_icon_seg_btn(
+                            ("snip-sa", 0),
+                            Icon::AlignInside,
+                            border_active && sa == StrokeAlign::Inside,
+                            tb.align_inside.clone(),
+                            cx,
+                            toggle_border(StrokeAlign::Inside),
+                        ))
+                        .child(make_icon_seg_btn(
+                            ("snip-sa", 1),
+                            Icon::AlignCenter,
+                            border_active && sa == StrokeAlign::Center,
+                            tb.align_center.clone(),
+                            cx,
+                            toggle_border(StrokeAlign::Center),
+                        ))
+                        .child(make_icon_seg_btn(
+                            ("snip-sa", 2),
+                            Icon::AlignOutside,
+                            border_active && sa == StrokeAlign::Outside,
+                            tb.align_outside.clone(),
+                            cx,
+                            toggle_border(StrokeAlign::Outside),
+                        )),
+                );
+
+                // Line Dash (Solid / Dashed) when stroke visible
                 if current_style.has_stroke() {
-                    style_row = style_row
-                        .child(
-                            seg_box()
-                                .child(make_icon_seg_btn(
-                                    ("snip-sa", 0),
-                                    Icon::AlignInside,
-                                    sa == StrokeAlign::Inside,
-                                    tb.align_inside.clone(),
-                                    cx,
-                                    Box::new(|this, cx| {
-                                        this.update_style_and_persist(cx, |st| {
-                                            st.stroke_align = StrokeAlign::Inside;
-                                        });
-                                    }),
-                                ))
-                                .child(make_icon_seg_btn(
-                                    ("snip-sa", 1),
-                                    Icon::AlignCenter,
-                                    sa == StrokeAlign::Center,
-                                    tb.align_center.clone(),
-                                    cx,
-                                    Box::new(|this, cx| {
-                                        this.update_style_and_persist(cx, |st| {
-                                            st.stroke_align = StrokeAlign::Center;
-                                        });
-                                    }),
-                                ))
-                                .child(make_icon_seg_btn(
-                                    ("snip-sa", 2),
-                                    Icon::AlignOutside,
-                                    sa == StrokeAlign::Outside,
-                                    tb.align_outside.clone(),
-                                    cx,
-                                    Box::new(|this, cx| {
-                                        this.update_style_and_persist(cx, |st| {
-                                            st.stroke_align = StrokeAlign::Outside;
-                                        });
-                                    }),
-                                )),
-                        )
-                        .child(
-                            seg_box()
-                                .child(make_icon_seg_btn(
-                                    ("snip-sd", 0),
-                                    Icon::StrokeSolid,
-                                    sd == StrokeDash::Solid,
-                                    tb.line_solid.clone(),
-                                    cx,
-                                    Box::new(|this, cx| {
-                                        this.update_style_and_persist(cx, |st| {
-                                            st.stroke_dash = StrokeDash::Solid;
-                                        });
-                                    }),
-                                ))
-                                .child(make_icon_seg_btn(
-                                    ("snip-sd", 1),
-                                    Icon::StrokeDashed,
-                                    sd == StrokeDash::Dashed,
-                                    tb.line_dashed.clone(),
-                                    cx,
-                                    Box::new(|this, cx| {
-                                        this.update_style_and_persist(cx, |st| {
-                                            st.stroke_dash = StrokeDash::Dashed;
-                                        });
-                                    }),
-                                )),
-                        );
+                    style_row = style_row.child(
+                        seg_box()
+                            .child(make_icon_seg_btn(
+                                ("snip-sd", 0),
+                                Icon::StrokeSolid,
+                                sd == StrokeDash::Solid,
+                                tb.line_solid.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.stroke_dash = StrokeDash::Solid;
+                                    });
+                                }),
+                            ))
+                            .child(make_icon_seg_btn(
+                                ("snip-sd", 1),
+                                Icon::StrokeDashed,
+                                sd == StrokeDash::Dashed,
+                                tb.line_dashed.clone(),
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.update_style_and_persist(cx, |st| {
+                                        st.stroke_dash = StrokeDash::Dashed;
+                                    });
+                                }),
+                            )),
+                    );
                 }
 
                 // Corner radius scrubber for Rect

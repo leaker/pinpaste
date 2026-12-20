@@ -765,6 +765,186 @@ pub fn adjusted_ellipse_for_align(
     Some(Vec2::new(rx, ry))
 }
 
+/// One decorative secondary border contour for a `Rect`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecorativeRectContour {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub corner_radius: f32,
+    pub stroke_width: f32,
+    pub dash: StrokeDash,
+}
+
+/// One decorative secondary border contour for an `Ellipse`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecorativeEllipseContour {
+    pub radii: Vec2,
+    pub stroke_width: f32,
+    pub dash: StrokeDash,
+}
+
+/// Outer half-extent beyond the base shape contour (`min..max` / `radii`) matching painted pixels 1:1.
+pub fn shape_visual_outset(style: &AnnotationStyle) -> f32 {
+    let base = if style.has_stroke() {
+        style.stroke_width.max(1.0) * 0.5
+    } else {
+        0.0
+    };
+    let border = if style.outline_width > 0.5 && style.stroke_align != StrokeAlign::Inside {
+        style.outline_width
+    } else {
+        0.0
+    };
+    base + border
+}
+
+/// Compute up to 2 decorative secondary border contours for a `Rect` according to `StrokeAlign`:
+/// - `Inside` (Inner Border): crisp decorative border strictly inside the main stroke / inset inside a filled shape.
+/// - `Center` (Dual Border): wraps BOTH inside and outside the main stroke (or dual outer + inset inner border on a filled shape).
+/// - `Outside` (Outer Border): crisp decorative border strictly outside the main stroke / filled shape.
+#[allow(clippy::too_many_arguments)]
+pub fn decorative_rect_borders(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    corner_radius: f32,
+    has_stroke: bool,
+    stroke_width: f32,
+    outline_width: f32,
+    align: StrokeAlign,
+    primary_dash: StrokeDash,
+) -> [Option<DecorativeRectContour>; 2] {
+    let ow = outline_width.max(0.0);
+    if ow <= 0.5 {
+        return [None, None];
+    }
+    let sw = stroke_width.max(1.0);
+    let r = corner_radius.max(0.0);
+
+    let make = |delta: f32, bw: f32, dash: StrokeDash| -> Option<DecorativeRectContour> {
+        let bx0 = x0 + delta;
+        let by0 = y0 + delta;
+        let bx1 = x1 - delta;
+        let by1 = y1 - delta;
+        let w = bx1 - bx0;
+        let h = by1 - by0;
+        if w < 1.0 || h < 1.0 {
+            return None;
+        }
+        let max_r = (w * 0.5).min(h * 0.5);
+        let br = if r <= 0.5 {
+            0.0
+        } else {
+            (r - delta).clamp(0.0, max_r)
+        };
+        Some(DecorativeRectContour {
+            x0: bx0,
+            y0: by0,
+            x1: bx1,
+            y1: by1,
+            corner_radius: br,
+            stroke_width: bw,
+            dash,
+        })
+    };
+
+    if has_stroke {
+        // Tuck 0.5px under solid primary stroke (painted in Pass 3) to prevent AA hairline seams.
+        let seam = if primary_dash == StrokeDash::Solid {
+            0.5
+        } else {
+            0.0
+        };
+        match align {
+            StrokeAlign::Inside => [
+                make(sw * 0.5 + (ow - seam) * 0.5, ow + seam, StrokeDash::Solid),
+                None,
+            ],
+            StrokeAlign::Center => [make(0.0, sw + ow * 2.0, primary_dash), None],
+            StrokeAlign::Outside => [
+                make(
+                    -(sw * 0.5 + (ow - seam) * 0.5),
+                    ow + seam,
+                    StrokeDash::Solid,
+                ),
+                None,
+            ],
+        }
+    } else {
+        let outer = make(-(ow - 0.5) * 0.5, ow + 0.5, StrokeDash::Solid);
+        let inner = make(3.0 + ow * 0.5, ow, StrokeDash::Solid);
+        match align {
+            StrokeAlign::Inside => [inner, None],
+            StrokeAlign::Center => [outer, inner],
+            StrokeAlign::Outside => [outer, None],
+        }
+    }
+}
+
+/// Compute up to 2 decorative secondary border contours for an `Ellipse` according to `StrokeAlign`
+/// (`Inside` = inner border, `Center` = dual border on both sides, `Outside` = outer border).
+pub fn decorative_ellipse_borders(
+    radii: Vec2,
+    has_stroke: bool,
+    stroke_width: f32,
+    outline_width: f32,
+    align: StrokeAlign,
+    primary_dash: StrokeDash,
+) -> [Option<DecorativeEllipseContour>; 2] {
+    let ow = outline_width.max(0.0);
+    if ow <= 0.5 {
+        return [None, None];
+    }
+    let sw = stroke_width.max(1.0);
+
+    let make = |delta: f32, bw: f32, dash: StrokeDash| -> Option<DecorativeEllipseContour> {
+        let rx = radii.x.abs() + delta;
+        let ry = radii.y.abs() + delta;
+        if rx < 1.0 || ry < 1.0 {
+            return None;
+        }
+        Some(DecorativeEllipseContour {
+            radii: Vec2::new(rx, ry),
+            stroke_width: bw,
+            dash,
+        })
+    };
+
+    if has_stroke {
+        let seam = if primary_dash == StrokeDash::Solid {
+            0.5
+        } else {
+            0.0
+        };
+        match align {
+            StrokeAlign::Inside => [
+                make(
+                    -(sw * 0.5 + (ow - seam) * 0.5),
+                    ow + seam,
+                    StrokeDash::Solid,
+                ),
+                None,
+            ],
+            StrokeAlign::Center => [make(0.0, sw + ow * 2.0, primary_dash), None],
+            StrokeAlign::Outside => [
+                make(sw * 0.5 + (ow - seam) * 0.5, ow + seam, StrokeDash::Solid),
+                None,
+            ],
+        }
+    } else {
+        let outer = make((ow - 0.5) * 0.5, ow + 0.5, StrokeDash::Solid);
+        let inner = make(-(3.0 + ow * 0.5), ow, StrokeDash::Solid);
+        match align {
+            StrokeAlign::Inside => [inner, None],
+            StrokeAlign::Center => [outer, inner],
+            StrokeAlign::Outside => [outer, None],
+        }
+    }
+}
+
 /// Sample polygon vertices along a rounded rectangle (shared between GPUI live preview and dash math).
 pub fn rounded_rect_points(
     x0: f32,
@@ -1494,16 +1674,7 @@ impl AnnotationItem {
         let new_h = (ry1 - ry0).max(MIN_DIM);
 
         let mut after = before.clone();
-        let sw = before.style.stroke_width.max(1.0);
-        let shape_outset = if !before.style.has_stroke() {
-            0.0
-        } else {
-            match before.style.stroke_align {
-                StrokeAlign::Inside => 0.0,
-                StrokeAlign::Center => sw * 0.5,
-                StrokeAlign::Outside => sw,
-            }
-        } + before.style.outline_width.max(0.0);
+        let shape_outset = shape_visual_outset(&before.style);
 
         match &mut after.geometry {
             AnnotationGeometry::Rect { min, max, .. } => {
@@ -1978,15 +2149,7 @@ impl AnnotationItem {
     pub fn unrotated_bounds(&self) -> Option<(Vec2, Vec2)> {
         let sw = self.style.stroke_width.max(1.0);
         let ow = self.style.outline_width.max(0.0);
-        let shape_outset = if !self.style.has_stroke() {
-            ow
-        } else {
-            match self.style.stroke_align {
-                StrokeAlign::Inside => ow,
-                StrokeAlign::Center => sw * 0.5 + ow,
-                StrokeAlign::Outside => sw + ow,
-            }
-        };
+        let shape_outset = shape_visual_outset(&self.style);
         match &self.geometry {
             AnnotationGeometry::Rect { min, max, .. } => Some((
                 Vec2::new(
@@ -2265,10 +2428,12 @@ mod tests {
         // Rightmost character must hit-test cleanly
         assert!(item.hit_test(Vec2::new(190.0, 70.0), 4.0));
 
-        // Inside-aligned Rect bounding box stays strictly on [min, max]
+        // Inner-border Rect does not expand outer bounds beyond its primary half-stroke (`sw * 0.5`),
+        // whereas Dual (`Center`) and Outer borders expand by `sw * 0.5 + ow`.
         style.stroke_align = StrokeAlign::Inside;
         style.stroke_width = 8.0;
-        let rect = AnnotationItem {
+        style.outline_width = 3.0;
+        let rect_in = AnnotationItem {
             id: AnnotationId(2),
             style,
             geometry: AnnotationGeometry::Rect {
@@ -2280,9 +2445,116 @@ mod tests {
             rotation_rad: 0.0,
         };
         assert_eq!(
-            rect.bounding_box(),
+            rect_in.bounding_box(),
+            Some((Vec2::new(16.0, 26.0), Vec2::new(124.0, 94.0)))
+        );
+
+        let mut outer_style = style;
+        outer_style.stroke_align = StrokeAlign::Outside;
+        let rect_out = AnnotationItem {
+            style: outer_style,
+            ..rect_in.clone()
+        };
+        assert_eq!(
+            rect_out.bounding_box(),
+            Some((Vec2::new(13.0, 23.0), Vec2::new(127.0, 97.0)))
+        );
+
+        // Filled-only Rect with Inner border stays strictly inside `[min, max]`.
+        let mut filled_in = style;
+        filled_in.set_fill_mode(ShapeFillMode::Filled);
+        let rect_filled_in = AnnotationItem {
+            style: filled_in,
+            ..rect_in
+        };
+        assert_eq!(
+            rect_filled_in.bounding_box(),
             Some((Vec2::new(20.0, 30.0), Vec2::new(120.0, 90.0)))
         );
+    }
+
+    #[test]
+    fn decorative_borders_distinguish_inner_dual_and_outer_for_stroked_and_filled() {
+        // Stroked Rect: Inside sits inward, Center straddles with width sw+2*ow (preserving dash), Outside sits outward.
+        let inner = decorative_rect_borders(
+            20.0,
+            20.0,
+            120.0,
+            80.0,
+            8.0,
+            true,
+            4.0,
+            3.0,
+            StrokeAlign::Inside,
+            StrokeDash::Dashed,
+        );
+        let c_in = inner[0].expect("stroked inner border");
+        assert!(inner[1].is_none());
+        assert!(c_in.x0 > 20.0 && c_in.x1 < 120.0);
+        assert_eq!(c_in.dash, StrokeDash::Solid);
+
+        let dual = decorative_rect_borders(
+            20.0,
+            20.0,
+            120.0,
+            80.0,
+            8.0,
+            true,
+            4.0,
+            3.0,
+            StrokeAlign::Center,
+            StrokeDash::Dashed,
+        );
+        let c_dual = dual[0].expect("stroked dual border");
+        assert_eq!(c_dual.x0, 20.0);
+        assert_eq!(c_dual.stroke_width, 10.0);
+        assert_eq!(c_dual.dash, StrokeDash::Dashed);
+
+        let outer = decorative_rect_borders(
+            20.0,
+            20.0,
+            120.0,
+            80.0,
+            8.0,
+            true,
+            4.0,
+            3.0,
+            StrokeAlign::Outside,
+            StrokeDash::Solid,
+        );
+        let c_out = outer[0].expect("stroked outer border");
+        assert!(c_out.x0 < 20.0 && c_out.x1 > 120.0);
+        assert!(c_out.corner_radius > 8.0);
+
+        // Filled Rect: Center produces BOTH outer frame + inset inner frame!
+        let filled_dual = decorative_rect_borders(
+            20.0,
+            20.0,
+            120.0,
+            80.0,
+            6.0,
+            false,
+            4.0,
+            3.0,
+            StrokeAlign::Center,
+            StrokeDash::Solid,
+        );
+        assert!(filled_dual[0].is_some() && filled_dual[1].is_some());
+        assert!(filled_dual[0].unwrap().x0 < 20.0);
+        assert!(filled_dual[1].unwrap().x0 > 23.0);
+
+        // Filled Ellipse: Center also produces BOTH outer + inset inner ellipse!
+        let ell_dual = decorative_ellipse_borders(
+            Vec2::new(40.0, 30.0),
+            false,
+            4.0,
+            3.0,
+            StrokeAlign::Center,
+            StrokeDash::Solid,
+        );
+        assert!(ell_dual[0].is_some() && ell_dual[1].is_some());
+        assert!(ell_dual[0].unwrap().radii.x > 40.0);
+        assert!(ell_dual[1].unwrap().radii.x < 37.0);
     }
 
     #[test]
