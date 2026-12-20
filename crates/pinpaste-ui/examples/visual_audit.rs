@@ -1615,6 +1615,42 @@ async fn capture_all(
         &out_dir.join("10p_toolbar_fullscreen_bottom_centered.png"),
     )?;
 
+    // 2h-4: Real interactive Rect post-draw workflow: draw default Red Hollow Rect via begin_drag ->
+    // update_drag -> finish_drag, stay in Rect tool, and immediately apply StrokeAndFill + Dashed +
+    // 3px White Outline + 14px Radius + 10° Rotation -> verify live canvas updates immediately!
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolRect), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            s.select_rect(LogicalRect::new(620.0, 260.0, 560.0, 320.0));
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Rect);
+            s.begin_drag(LogicalPoint::new(760.0, 330.0));
+            s.update_drag(LogicalPoint::new(1040.0, 510.0));
+            s.finish_drag();
+            // Immediately tweak styles WITHOUT switching to Select tool!
+            s.update_active_style(|st| {
+                st.set_fill_mode(ShapeFillMode::StrokeAndFill);
+                st.stroke_width = 5.0;
+                st.stroke_align = StrokeAlign::Outside;
+                st.stroke_dash = StrokeDash::Dashed;
+                st.corner_radius = 14.0;
+                st.outline_width = 3.0;
+                st.outline_color = Rgba8::rgb(255, 255, 255);
+            });
+            s.set_selected_rotation_deg(8.0);
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(500.0, 240.0, 820.0, 480.0),
+        &out_dir.join("10q_rect_post_draw_live_restyle.png"),
+    )?;
+
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(CancelSnip), cx);
     });

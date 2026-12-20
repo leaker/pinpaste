@@ -2022,10 +2022,8 @@ pub fn render_snip_toolbar(
             );
         }
 
-        // 7. Selected-Item Transform Controls (Rotation Angle Scrubber + Delete) in Select mode
-        if active_tool == Some(AnnotationTool::Select)
-            && let Some(ref sel_item) = selected_item
-        {
+        // 7. Selected-Item Transform Controls (Rotation Angle Scrubber + Delete) whenever an item is selected
+        if let Some(ref sel_item) = selected_item {
             style_row = style_row.child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(palette.divider));
             if sel_item.supports_rotation() {
                 style_row = style_row.child(make_scrubber(

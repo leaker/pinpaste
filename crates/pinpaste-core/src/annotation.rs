@@ -108,6 +108,20 @@ impl AnnotationTool {
         matches!(self, Self::Rect | Self::Ellipse | Self::Text)
     }
 
+    /// Whether finishing a new item with this tool automatically selects it with live transform
+    /// handles (geometric/structured shapes) rather than staying uncluttered for rapid strokes.
+    pub const fn selects_after_draw(self) -> bool {
+        matches!(
+            self,
+            Self::Rect
+                | Self::Ellipse
+                | Self::Arrow
+                | Self::Polyline
+                | Self::Spotlight
+                | Self::Text
+        )
+    }
+
     /// Whether this tool supports an outer border / contour outline (`outline_width` + `outline_color`).
     pub const fn supports_outline(self) -> bool {
         matches!(
@@ -325,7 +339,7 @@ impl AnnotationStyle {
         match tool {
             AnnotationTool::Rect => Self {
                 color: Rgba8::rgb(239, 68, 68),
-                fill_color: Rgba8::rgb(24, 24, 27),
+                fill_color: Rgba8::rgb(59, 130, 246),
                 stroke_width: 3.0,
                 stroke_align: StrokeAlign::Outside,
                 corner_radius: 4.0,
@@ -333,7 +347,7 @@ impl AnnotationStyle {
             },
             AnnotationTool::Ellipse => Self {
                 color: Rgba8::rgb(239, 68, 68),
-                fill_color: Rgba8::rgb(24, 24, 27),
+                fill_color: Rgba8::rgb(59, 130, 246),
                 stroke_width: 3.0,
                 stroke_align: StrokeAlign::Center,
                 ..Self::default()
@@ -555,14 +569,16 @@ impl AnnotationLayer {
         AnnotationId(self.next_id)
     }
 
-    pub fn push_item(&mut self, mut item: AnnotationItem) {
+    pub fn push_item(&mut self, mut item: AnnotationItem) -> AnnotationId {
         if item.id.0 == 0 {
             item.id = self.allocate_id();
         }
+        let id = item.id;
         item.z_index = self.items.len() as u32;
         self.items.push(item.clone());
         self.undo_stack.push(AnnotationCommand::Add(item));
         self.redo_stack.clear();
+        id
     }
 
     pub fn remove_by_id(&mut self, id: AnnotationId) -> bool {
@@ -653,6 +669,11 @@ impl AnnotationLayer {
                 self.items = previous.clone();
             }
         }
+        if let Some(sel_id) = self.selected_id
+            && !self.items.iter().any(|i| i.id == sel_id)
+        {
+            self.selected_id = None;
+        }
         self.redo_stack.push(cmd);
         true
     }
@@ -678,6 +699,11 @@ impl AnnotationLayer {
             AnnotationCommand::ClearAll { .. } => {
                 self.items.clear();
             }
+        }
+        if let Some(sel_id) = self.selected_id
+            && !self.items.iter().any(|i| i.id == sel_id)
+        {
+            self.selected_id = None;
         }
         self.undo_stack.push(cmd);
         true

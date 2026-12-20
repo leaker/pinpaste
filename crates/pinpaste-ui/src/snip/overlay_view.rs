@@ -238,29 +238,38 @@ impl SnipOverlayView {
                             CursorStyle::Crosshair
                         }
                     }
-                    Some(AnnotationTool::Select) => {
-                        if s.is_editing_text() {
+                    Some(tool) => {
+                        if tool == AnnotationTool::Select && s.is_editing_text() {
                             return CursorStyle::IBeam;
                         }
-                        let local = Vec2::new(cursor.x - sel.x, cursor.y - sel.y);
-                        if let Some(sid) = s.annotations.selected_id
-                            && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
-                            && let Some(handle) = item.hit_test_handle(local, 10.0)
-                        {
-                            return annotation_handle_cursor(handle, item.rotation_rad, false);
+                        if !s.is_editing_text() && tool != AnnotationTool::Eraser {
+                            let local = Vec2::new(cursor.x - sel.x, cursor.y - sel.y);
+                            if let Some(sid) = s.annotations.selected_id
+                                && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
+                            {
+                                if let Some(handle) = item.hit_test_handle(local, 10.0) {
+                                    return annotation_handle_cursor(
+                                        handle,
+                                        item.rotation_rad,
+                                        false,
+                                    );
+                                }
+                                if item.hit_test(local, 10.0) {
+                                    return CursorStyle::OpenHand;
+                                }
+                            }
+                            if tool == AnnotationTool::Select
+                                && s.annotations
+                                    .items
+                                    .iter()
+                                    .rev()
+                                    .any(|i| i.hit_test(local, 10.0))
+                            {
+                                return CursorStyle::OpenHand;
+                            }
                         }
-                        if s.annotations
-                            .items
-                            .iter()
-                            .rev()
-                            .any(|i| i.hit_test(local, 10.0))
-                        {
-                            CursorStyle::OpenHand
-                        } else {
-                            CursorStyle::Arrow
-                        }
+                        tool_canvas_cursor(tool)
                     }
-                    Some(tool) => tool_canvas_cursor(tool),
                 }
             }
             SnipPhase::Committing => CursorStyle::Arrow,
@@ -535,9 +544,12 @@ impl SnipOverlayView {
                 }),
                 SnipScrubberId::StepNext => {
                     let num = val.round().clamp(1.0, 99.0) as u32;
-                    if s.active_tool == Some(AnnotationTool::Select)
-                        && s.annotations.selected_id.is_some()
-                    {
+                    let selected_is_step = s
+                        .annotations
+                        .selected_id
+                        .and_then(|sid| s.annotations.items.iter().find(|i| i.id == sid))
+                        .is_some_and(|i| i.tool_kind() == AnnotationTool::StepNumber);
+                    if selected_is_step {
                         s.set_selected_step_number(num);
                     } else {
                         s.step_counter = num;
@@ -697,13 +709,17 @@ impl SnipOverlayView {
         let global = self.to_global_point(event.position);
 
         // Double-click finishes a multi-vertex polyline, re-edits an existing Text annotation in
-        // Select mode, or (when no tool active) copies & exits.
+        // Select or Text mode, or (when no tool active) copies & exits.
         if event.click_count >= 2 && event.button == MouseButton::Left {
-            let (is_poly, is_select_mode, should_commit) = {
+            let (is_poly, can_reedit_text, should_commit) = {
                 let s = self.session.read(cx);
                 (
                     s.polyline_building,
-                    s.phase == SnipPhase::Editing && s.active_tool == Some(AnnotationTool::Select),
+                    s.phase == SnipPhase::Editing
+                        && matches!(
+                            s.active_tool,
+                            Some(AnnotationTool::Select | AnnotationTool::Text)
+                        ),
                     s.phase == SnipPhase::Editing
                         && s.active_tool.is_none()
                         && s.selection.is_some_and(|r| r.contains(global)),
@@ -716,7 +732,7 @@ impl SnipOverlayView {
                 });
                 return;
             }
-            if is_select_mode {
+            if can_reedit_text {
                 let opened = self.session.update(cx, |s, cx| {
                     let ok = s.begin_edit_text_at(global);
                     if ok {
@@ -1523,6 +1539,16 @@ impl Render for SnipOverlayView {
             .on_action(cx.listener(|this, _: &UndoAnnotation, _, cx| {
                 this.session.update(cx, |s, cx| {
                     if s.annotations.undo() {
+                        if let Some(lid) = s.last_authored_id
+                            && !s.annotations.items.iter().any(|i| i.id == lid)
+                        {
+                            s.last_authored_id = None;
+                        }
+                        if let Some(sid) = s.annotations.selected_id
+                            && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
+                        {
+                            s.current_style = item.style;
+                        }
                         cx.notify();
                     }
                 });
@@ -1530,6 +1556,11 @@ impl Render for SnipOverlayView {
             .on_action(cx.listener(|this, _: &RedoAnnotation, _, cx| {
                 this.session.update(cx, |s, cx| {
                     if s.annotations.redo() {
+                        if let Some(sid) = s.annotations.selected_id
+                            && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
+                        {
+                            s.current_style = item.style;
+                        }
                         cx.notify();
                     }
                 });

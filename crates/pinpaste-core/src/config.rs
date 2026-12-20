@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::annotation::{AnnotationStyle, AnnotationTool};
 use crate::color::Rgba8;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -530,6 +530,17 @@ impl AppConfig {
                 cfg.snip
                     .tool_styles
                     .remove(AnnotationTool::Mosaic.config_key());
+            }
+            if cfg.schema_version < 3 {
+                // Upgrade legacy near-black default fill on Rect/Ellipse to crisp Studio Blue
+                // so Filled and Stroke+Fill modes are immediately visible over dark screenshots.
+                for tool in [AnnotationTool::Rect, AnnotationTool::Ellipse] {
+                    if let Some(st) = cfg.snip.tool_styles.get_mut(tool.config_key())
+                        && st.fill_color == Rgba8::rgb(24, 24, 27)
+                    {
+                        st.fill_color = Rgba8::rgb(59, 130, 246);
+                    }
+                }
             }
             cfg.schema_version = CONFIG_SCHEMA_VERSION;
             let _ = cfg.save_atomic(path);

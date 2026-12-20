@@ -2991,4 +2991,399 @@ mod tests {
             "30 live draft frames after 30 committed strokes on 1080p took {elapsed_ms:.2}ms"
         );
     }
+
+    #[test]
+    fn all_twelve_tools_interactive_post_draw_controls_produce_visible_pixel_diffs() {
+        use pinpaste_core::annotation::{
+            AnnotationTool, ArrowStyle, MosaicEffect, MosaicShape, ShapeFillMode, StrokeAlign,
+            StrokeDash, TextBackground, TextEffect,
+        };
+        use pinpaste_core::geometry::{
+            DisplayId, LogicalPoint, LogicalRect, MonitorInfo, PhysicalRect,
+        };
+        use pinpaste_core::snip::{CapturedDisplay, SnipSession};
+
+        // Textured dark editor-like canvas so Fill, Mosaic, Blur, and Spotlight are all unmistakable.
+        let (w, h) = (480u32, 320u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let stripe = ((x / 3 + y / 3) % 2) as u8;
+                let block = if (160..240).contains(&x) { 140 } else { 0 };
+                rgba[i] = 16 + stripe * 44 + block;
+                rgba[i + 1] = 18 + stripe * 52 + block / 2;
+                rgba[i + 2] = 24 + stripe * 70;
+                rgba[i + 3] = 255;
+            }
+        }
+        let base = BgraFrame::from_rgba(w, h, &rgba);
+        let mon = MonitorInfo {
+            id: DisplayId(1),
+            name: "Test".into(),
+            is_primary: true,
+            logical_bounds: LogicalRect::new(0.0, 0.0, w as f32, h as f32),
+            physical_bounds: PhysicalRect::new(0, 0, w, h),
+            scale_factor: 1.0,
+        };
+        let make_session = || {
+            let mut s = SnipSession::new(
+                1,
+                vec![CapturedDisplay {
+                    monitor: mon.clone(),
+                    frame: base.clone(),
+                    mosaic_cache: None,
+                    blur_cache: None,
+                }],
+                vec![],
+            );
+            s.select_rect(LogicalRect::new(0.0, 0.0, w as f32, h as f32));
+            s
+        };
+        let render = |s: &SnipSession| {
+            OffscreenCompositor::composite(&base, &s.annotations.items).expect("composite")
+        };
+        let diff_px = |a: &BgraFrame, b: &BgraFrame| -> usize {
+            a.pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.pixels.as_chunks::<4>().0.iter())
+                .filter(|(p, q)| {
+                    p[0].abs_diff(q[0]) > 2 || p[1].abs_diff(q[1]) > 2 || p[2].abs_diff(q[2]) > 2
+                })
+                .count()
+        };
+        let assert_control_visible =
+            |s: &mut SnipSession, prev: &mut BgraFrame, label: &str, f: fn(&mut SnipSession)| {
+                f(s);
+                let next = render(s);
+                let changed = diff_px(prev, &next);
+                assert!(
+                    changed > 0,
+                    "interactive control `{label}` produced 0 changed pixels!"
+                );
+                *prev = next;
+            };
+
+        // 1. RECT: draw default Rect, then tweak EVERY SINGLE control WITHOUT leaving Rect tool!
+        {
+            let mut s = make_session();
+            s.set_active_tool(Some(AnnotationTool::Rect));
+            s.begin_drag(LogicalPoint::new(80.0, 60.0));
+            s.update_drag(LogicalPoint::new(260.0, 190.0));
+            s.finish_drag();
+            assert!(s.annotations.selected_id.is_some());
+            let mut prev = render(&s);
+            assert!(diff_px(&base, &prev) > 100, "initial Rect must be visible");
+
+            assert_control_visible(&mut s, &mut prev, "Rect FillMode::Filled", |s| {
+                s.update_active_style(|st| st.set_fill_mode(ShapeFillMode::Filled));
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect FillColor Emerald", |s| {
+                s.update_active_style(|st| st.fill_color = Rgba8::rgb(34, 197, 94));
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect FillMode::StrokeAndFill", |s| {
+                s.update_active_style(|st| st.set_fill_mode(ShapeFillMode::StrokeAndFill));
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect StrokeWidth 8px", |s| {
+                s.update_active_style(|st| st.stroke_width = 8.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect StrokeAlign::Inside", |s| {
+                s.update_active_style(|st| st.stroke_align = StrokeAlign::Inside);
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect StrokeAlign::Outside", |s| {
+                s.update_active_style(|st| st.stroke_align = StrokeAlign::Outside);
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect StrokeDash::Dashed", |s| {
+                s.update_active_style(|st| st.stroke_dash = StrokeDash::Dashed);
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect CornerRadius 22px", |s| {
+                s.update_active_style(|st| st.corner_radius = 22.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect OutlineWidth 3px White", |s| {
+                s.update_active_style(|st| {
+                    st.outline_width = 3.0;
+                    st.outline_color = Rgba8::rgb(255, 255, 255);
+                });
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect StrokeColor Yellow", |s| {
+                s.update_active_style(|st| st.color = Rgba8::rgb(234, 179, 8));
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect Opacity 50%", |s| {
+                s.update_active_style(|st| st.opacity = 0.5);
+            });
+            assert_control_visible(&mut s, &mut prev, "Rect Rotation 20 deg", |s| {
+                s.set_selected_rotation_deg(20.0);
+            });
+            // Dragging empty canvas immediately authors a 2nd Rect cleanly
+            s.begin_drag(LogicalPoint::new(320.0, 60.0));
+            s.update_drag(LogicalPoint::new(430.0, 150.0));
+            s.finish_drag();
+            assert_eq!(s.annotations.items.len(), 2);
+        }
+
+        // 2. ELLIPSE: draw default Ellipse, then tweak EVERY control live!
+        {
+            let mut s = make_session();
+            s.set_active_tool(Some(AnnotationTool::Ellipse));
+            s.begin_drag(LogicalPoint::new(100.0, 70.0));
+            s.update_drag(LogicalPoint::new(280.0, 210.0));
+            s.finish_drag();
+            let mut prev = render(&s);
+            assert!(diff_px(&base, &prev) > 100);
+
+            assert_control_visible(&mut s, &mut prev, "Ellipse StrokeAndFill", |s| {
+                s.update_active_style(|st| st.set_fill_mode(ShapeFillMode::StrokeAndFill));
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse FillColor Purple", |s| {
+                s.update_active_style(|st| st.fill_color = Rgba8::rgb(168, 85, 247));
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse StrokeWidth 8px", |s| {
+                s.update_active_style(|st| st.stroke_width = 8.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse StrokeAlign::Inside", |s| {
+                s.update_active_style(|st| st.stroke_align = StrokeAlign::Inside);
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse Dashed", |s| {
+                s.update_active_style(|st| st.stroke_dash = StrokeDash::Dashed);
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse Outline 3px", |s| {
+                s.update_active_style(|st| st.outline_width = 3.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse Opacity 45%", |s| {
+                s.update_active_style(|st| st.opacity = 0.45);
+            });
+            assert_control_visible(&mut s, &mut prev, "Ellipse Rotation 28 deg", |s| {
+                s.set_selected_rotation_deg(28.0);
+            });
+        }
+
+        // 3. ARROW: draw Arrow, tweak Single/Double/Tapered, Dashed, Outline, Width, Color, endpoint drag!
+        {
+            let mut s = make_session();
+            s.set_active_tool(Some(AnnotationTool::Arrow));
+            s.begin_drag(LogicalPoint::new(70.0, 200.0));
+            s.update_drag(LogicalPoint::new(340.0, 90.0));
+            s.finish_drag();
+            let mut prev = render(&s);
+            assert!(diff_px(&base, &prev) > 100);
+
+            assert_control_visible(&mut s, &mut prev, "Arrow Single", |s| {
+                s.update_active_style(|st| st.arrow_style = ArrowStyle::Single);
+            });
+            assert_control_visible(&mut s, &mut prev, "Arrow Double", |s| {
+                s.update_active_style(|st| st.arrow_style = ArrowStyle::Double);
+            });
+            assert_control_visible(&mut s, &mut prev, "Arrow Dashed", |s| {
+                s.update_active_style(|st| st.stroke_dash = StrokeDash::Dashed);
+            });
+            assert_control_visible(&mut s, &mut prev, "Arrow Outline 3px", |s| {
+                s.update_active_style(|st| st.outline_width = 3.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Arrow Color Cyan", |s| {
+                s.update_active_style(|st| st.color = Rgba8::rgb(6, 182, 212));
+            });
+            assert_control_visible(&mut s, &mut prev, "Arrow Tapered", |s| {
+                s.update_active_style(|st| st.arrow_style = ArrowStyle::Tapered);
+            });
+            // Drag ArrowEnd endpoint handle directly while STILL in Arrow tool!
+            assert_control_visible(&mut s, &mut prev, "Arrow direct endpoint drag", |s| {
+                s.begin_drag(LogicalPoint::new(340.0, 90.0));
+                s.update_drag(LogicalPoint::new(390.0, 230.0));
+                s.finish_drag();
+            });
+            assert_eq!(s.annotations.items.len(), 1);
+        }
+
+        // 4. POLYLINE: draw line, tweak Dashed, Outline, Width, Color, Opacity!
+        {
+            let mut s = make_session();
+            s.set_active_tool(Some(AnnotationTool::Polyline));
+            s.begin_drag(LogicalPoint::new(60.0, 120.0));
+            s.update_drag(LogicalPoint::new(360.0, 180.0));
+            s.finish_drag();
+            let mut prev = render(&s);
+
+            assert_control_visible(&mut s, &mut prev, "Polyline Dashed", |s| {
+                s.update_active_style(|st| st.stroke_dash = StrokeDash::Dashed);
+            });
+            assert_control_visible(&mut s, &mut prev, "Polyline Outline 3px", |s| {
+                s.update_active_style(|st| st.outline_width = 3.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Polyline Width 9px", |s| {
+                s.update_active_style(|st| st.stroke_width = 9.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Polyline Color Orange", |s| {
+                s.update_active_style(|st| st.color = Rgba8::rgb(249, 115, 22));
+            });
+        }
+
+        // 5 & 6. BRUSH & HIGHLIGHTER: live post-stroke restyle + rapid overlapping 2nd stroke!
+        for tool in [AnnotationTool::Brush, AnnotationTool::Highlighter] {
+            let mut s = make_session();
+            s.set_active_tool(Some(tool));
+            s.begin_drag(LogicalPoint::new(60.0, 140.0));
+            s.update_drag(LogicalPoint::new(260.0, 140.0));
+            s.finish_drag();
+            // Rapid-fire freehand tools stay uncluttered (no selection chrome) yet live-restyle!
+            assert!(s.annotations.selected_id.is_none());
+            assert!(s.last_authored_id.is_some());
+            let mut prev = render(&s);
+
+            assert_control_visible(&mut s, &mut prev, "Freehand Color Pink", |s| {
+                s.update_active_style(|st| st.color = Rgba8::rgb(236, 72, 153));
+            });
+            assert_control_visible(&mut s, &mut prev, "Freehand Width 18px", |s| {
+                s.update_active_style(|st| st.stroke_width = 18.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Freehand Outline 2px", |s| {
+                s.update_active_style(|st| st.outline_width = 2.0);
+            });
+            // Overlapping stroke right on top works cleanly without grabbing a bounding box
+            s.begin_drag(LogicalPoint::new(100.0, 140.0));
+            s.update_drag(LogicalPoint::new(220.0, 190.0));
+            s.finish_drag();
+            assert_eq!(s.annotations.items.len(), 2);
+        }
+
+        // 7. SPOTLIGHT: draw spotlight, tweak CornerRadius & Opacity!
+        {
+            let mut s = make_session();
+            s.set_active_tool(Some(AnnotationTool::Spotlight));
+            s.begin_drag(LogicalPoint::new(90.0, 70.0));
+            s.update_drag(LogicalPoint::new(300.0, 210.0));
+            s.finish_drag();
+            let mut prev = render(&s);
+
+            assert_control_visible(&mut s, &mut prev, "Spotlight CornerRadius 28px", |s| {
+                s.update_active_style(|st| st.corner_radius = 28.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Spotlight Opacity 85%", |s| {
+                s.update_active_style(|st| st.opacity = 0.85);
+            });
+        }
+
+        // 8. STEP NUMBER: stamp badge #1, tweak Color, Size, Outline, then stamp #2!
+        {
+            let mut s = make_session();
+            s.set_active_tool(Some(AnnotationTool::StepNumber));
+            s.begin_drag(LogicalPoint::new(150.0, 140.0));
+            let mut prev = render(&s);
+
+            assert_control_visible(&mut s, &mut prev, "StepNumber Color Blue", |s| {
+                s.update_active_style(|st| st.color = Rgba8::rgb(59, 130, 246));
+            });
+            assert_control_visible(&mut s, &mut prev, "StepNumber FontSize 32px", |s| {
+                s.update_active_style(|st| st.font_size = 32.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "StepNumber Outline 4px", |s| {
+                s.update_active_style(|st| st.outline_width = 4.0);
+            });
+            s.begin_drag(LogicalPoint::new(260.0, 140.0));
+            assert_eq!(s.annotations.items.len(), 2);
+        }
+
+        // 9. MOSAIC (Brush & Rect): live Blur <-> Pixelate, BlockSize, BlurSigma, Width!
+        {
+            let mut s = make_session();
+            s.set_active_tool(Some(AnnotationTool::Mosaic));
+            s.begin_drag(LogicalPoint::new(70.0, 130.0));
+            s.update_drag(LogicalPoint::new(340.0, 130.0));
+            s.finish_drag();
+            let mut prev = render(&s);
+            assert!(diff_px(&base, &prev) > 200);
+
+            assert_control_visible(&mut s, &mut prev, "Mosaic Brush -> Blur", |s| {
+                s.update_active_style(|st| st.mosaic_effect = MosaicEffect::Blur);
+            });
+            assert_control_visible(&mut s, &mut prev, "Mosaic BlurSigma 14", |s| {
+                s.update_active_style(|st| st.blur_sigma = 14.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Mosaic Blur -> Pixelate", |s| {
+                s.update_active_style(|st| st.mosaic_effect = MosaicEffect::Pixelate);
+            });
+            assert_control_visible(&mut s, &mut prev, "Mosaic BlockSize 14", |s| {
+                s.update_active_style(|st| st.mosaic_block_size = 14);
+            });
+            assert_control_visible(&mut s, &mut prev, "Mosaic Brush Width 44px", |s| {
+                s.update_active_style(|st| st.stroke_width = 44.0);
+            });
+
+            // Switch to Mosaic Rect mode and verify live Blur <-> Pixelate!
+            s.update_active_style(|st| st.mosaic_shape = MosaicShape::Rect);
+            s.begin_drag(LogicalPoint::new(80.0, 200.0));
+            s.update_drag(LogicalPoint::new(300.0, 280.0));
+            s.finish_drag();
+            let mut rect_prev = render(&s);
+            assert_control_visible(&mut s, &mut rect_prev, "Mosaic Rect -> Blur", |s| {
+                s.update_active_style(|st| st.mosaic_effect = MosaicEffect::Blur);
+            });
+        }
+
+        // 10. TEXT: commit text, then restyle AFTER commit WITHOUT leaving Text tool!
+        {
+            let mut s = make_session();
+            s.set_active_tool(Some(AnnotationTool::Text));
+            s.begin_drag(LogicalPoint::new(80.0, 120.0));
+            if let Some(ref mut td) = s.text_draft {
+                td.set_content("PinPaste QA".into());
+            }
+            s.commit_text_draft();
+            assert!(s.annotations.selected_id.is_some());
+            let mut prev = render(&s);
+            assert!(diff_px(&base, &prev) > 100);
+
+            assert_control_visible(&mut s, &mut prev, "Text Bg Filled", |s| {
+                s.update_active_style(|st| {
+                    st.fill_color = Rgba8::rgb(59, 130, 246);
+                    st.text_bg = TextBackground::Filled;
+                });
+            });
+            assert_control_visible(&mut s, &mut prev, "Text Bg Bordered", |s| {
+                s.update_active_style(|st| st.text_bg = TextBackground::Bordered);
+            });
+            assert_control_visible(&mut s, &mut prev, "Text Effect Glow", |s| {
+                s.update_active_style(|st| {
+                    st.text_bg = TextBackground::None;
+                    st.text_effect = TextEffect::Glow;
+                    st.outline_color = Rgba8::rgb(6, 182, 212);
+                });
+            });
+            assert_control_visible(&mut s, &mut prev, "Text Effect Emboss3d", |s| {
+                s.update_active_style(|st| st.text_effect = TextEffect::Emboss3d);
+            });
+            assert_control_visible(&mut s, &mut prev, "Text FontSize 32px", |s| {
+                s.update_active_style(|st| st.font_size = 32.0);
+            });
+            assert_control_visible(&mut s, &mut prev, "Text Rotation 15 deg", |s| {
+                s.set_selected_rotation_deg(15.0);
+            });
+        }
+
+        // 11 & 12. SELECT + ERASER: select, restyle, delete, erase, undo!
+        {
+            let mut s = make_session();
+            s.set_active_tool(Some(AnnotationTool::Rect));
+            s.begin_drag(LogicalPoint::new(80.0, 80.0));
+            s.update_drag(LogicalPoint::new(220.0, 180.0));
+            s.finish_drag();
+            s.set_active_tool(Some(AnnotationTool::Select));
+            s.begin_drag(LogicalPoint::new(80.0, 120.0));
+            s.finish_drag();
+            assert!(s.annotations.selected_id.is_some());
+            let mut prev = render(&s);
+            assert_control_visible(&mut s, &mut prev, "Select restyle color", |s| {
+                s.update_active_style(|st| st.color = Rgba8::rgb(34, 197, 94));
+            });
+
+            s.set_active_tool(Some(AnnotationTool::Eraser));
+            s.begin_drag(LogicalPoint::new(80.0, 120.0));
+            s.finish_drag();
+            assert!(s.annotations.items.is_empty());
+            assert_eq!(diff_px(&base, &render(&s)), 0);
+            assert!(s.annotations.undo());
+            assert_eq!(s.annotations.items.len(), 1);
+        }
+    }
 }

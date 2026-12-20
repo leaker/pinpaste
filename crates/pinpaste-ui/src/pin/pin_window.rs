@@ -230,30 +230,38 @@ impl PinWindowView {
         let style = self.annotate_style;
         let tool = self.active_tool;
 
+        // Allow grabbing handles or body of the currently selected shape right after drawing,
+        // without forcing a switch to the Select tool.
+        if tool != AnnotationTool::Eraser {
+            let selected_hit = self.pin.read(cx).annotations.selected_id.and_then(|sid| {
+                let item = self
+                    .pin
+                    .read(cx)
+                    .annotations
+                    .items
+                    .iter()
+                    .find(|i| i.id == sid)?
+                    .clone();
+                if let Some(h) = item.hit_test_handle(local, tol) {
+                    return Some((item, Some(h)));
+                }
+                if tool != AnnotationTool::Select && item.hit_test(local, tol) {
+                    return Some((item, None));
+                }
+                None
+            });
+            if let Some((item, handle)) = selected_hit {
+                self.annotate_style = item.style;
+                self.moving_before = Some(item);
+                self.transform_handle = handle;
+                self.annotate_drag_start = Some(local);
+                return;
+            }
+        }
+        self.transform_handle = None;
+
         match tool {
             AnnotationTool::Select => {
-                // Check transform handles on the currently selected pin annotation first.
-                let selected_handle = self.pin.read(cx).annotations.selected_id.and_then(|sid| {
-                    let item = self
-                        .pin
-                        .read(cx)
-                        .annotations
-                        .items
-                        .iter()
-                        .find(|i| i.id == sid)?
-                        .clone();
-                    let h = item.hit_test_handle(local, tol)?;
-                    Some((item, h))
-                });
-                if let Some((item, handle)) = selected_handle {
-                    self.annotate_style = item.style;
-                    self.moving_before = Some(item);
-                    self.transform_handle = Some(handle);
-                    self.annotate_drag_start = Some(local);
-                    return;
-                }
-                self.transform_handle = None;
-
                 let hit = self.pin.update(cx, |p, cx| {
                     let found = p
                         .annotations
@@ -373,6 +381,7 @@ impl PinWindowView {
                 };
                 self.annotate_drag_start = Some(local);
                 self.pin.update(cx, |p, cx| {
+                    p.annotations.selected_id = None;
                     p.annotations.draft = Some(AnnotationItem {
                         id: AnnotationId(0),
                         style,
@@ -397,39 +406,37 @@ impl PinWindowView {
         let Some(anchor) = self.annotate_drag_start else {
             return;
         };
-        match self.active_tool {
-            AnnotationTool::Select => {
-                if let Some(ref before) = self.moving_before {
-                    let next_item = if let Some(handle) = self.transform_handle {
-                        match handle {
-                            AnnotationHandle::Box(rh) => {
-                                AnnotationItem::resize_with_handle(before, rh, local, shift, alt)
-                            }
-                            AnnotationHandle::Rotate => {
-                                AnnotationItem::rotate_toward(before, local, shift)
-                            }
-                            AnnotationHandle::ArrowStart
-                            | AnnotationHandle::ArrowEnd
-                            | AnnotationHandle::PolylineVertex(_) => {
-                                AnnotationItem::move_endpoint_handle(before, handle, local, shift)
-                            }
-                        }
-                    } else {
-                        let dx = local.x - anchor.x;
-                        let dy = local.y - anchor.y;
-                        let mut moved = before.clone();
-                        moved.translate(dx, dy);
-                        moved
-                    };
-                    let id = before.id;
-                    self.pin.update(cx, |p, cx| {
-                        if let Some(item) = p.annotations.items.iter_mut().find(|i| i.id == id) {
-                            *item = next_item;
-                            cx.notify();
-                        }
-                    });
+        if let Some(ref before) = self.moving_before {
+            let next_item = if let Some(handle) = self.transform_handle {
+                match handle {
+                    AnnotationHandle::Box(rh) => {
+                        AnnotationItem::resize_with_handle(before, rh, local, shift, alt)
+                    }
+                    AnnotationHandle::Rotate => AnnotationItem::rotate_toward(before, local, shift),
+                    AnnotationHandle::ArrowStart
+                    | AnnotationHandle::ArrowEnd
+                    | AnnotationHandle::PolylineVertex(_) => {
+                        AnnotationItem::move_endpoint_handle(before, handle, local, shift)
+                    }
                 }
-            }
+            } else {
+                let dx = local.x - anchor.x;
+                let dy = local.y - anchor.y;
+                let mut moved = before.clone();
+                moved.translate(dx, dy);
+                moved
+            };
+            let id = before.id;
+            self.pin.update(cx, |p, cx| {
+                if let Some(item) = p.annotations.items.iter_mut().find(|i| i.id == id) {
+                    *item = next_item;
+                    cx.notify();
+                }
+            });
+            return;
+        }
+        match self.active_tool {
+            AnnotationTool::Select => {}
             AnnotationTool::Eraser => {
                 self.erase_pin_annotation_at(local, tol, cx);
             }
@@ -524,7 +531,11 @@ impl PinWindowView {
                 if let Some(draft) = p.annotations.draft.take()
                     && is_non_trivial_pin_annotation(&draft)
                 {
-                    p.annotations.push_item(draft);
+                    let kind = draft.tool_kind();
+                    let id = p.annotations.push_item(draft);
+                    if kind.selects_after_draw() {
+                        p.annotations.selected_id = Some(id);
+                    }
                     mutated = true;
                     cx.notify();
                 }
@@ -609,45 +620,47 @@ impl PinWindowView {
         }
         if self.annotating && !pin.thumbnail_mode {
             if self.annotate_drag_start.is_some() {
-                if self.active_tool == AnnotationTool::Select {
-                    if let Some(handle) = self.transform_handle {
-                        let rot = self
-                            .moving_before
-                            .as_ref()
-                            .map(|it| it.rotation_rad)
-                            .unwrap_or(0.0);
-                        return annotation_handle_cursor(handle, rot, true);
-                    }
-                    if self.moving_before.is_some() {
-                        return CursorStyle::ClosedHand;
-                    }
+                if let Some(handle) = self.transform_handle {
+                    let rot = self
+                        .moving_before
+                        .as_ref()
+                        .map(|it| it.rotation_rad)
+                        .unwrap_or(0.0);
+                    return annotation_handle_cursor(handle, rot, true);
+                }
+                if self.moving_before.is_some() {
+                    return CursorStyle::ClosedHand;
                 }
                 return tool_canvas_cursor(self.active_tool);
             }
-            if self.active_tool == AnnotationTool::Select {
-                if let Some((hx, hy)) = self.hover_local {
-                    let vp_w = f32::from(window.viewport_size().width).max(1.0);
-                    let (base_w, _) = Self::effective_base_size(pin);
-                    let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
-                    let local = Vec2::new(hx / display_scale, hy / display_scale);
-                    let tol = (10.0 / display_scale).clamp(4.0, 24.0);
-                    if let Some(sid) = pin.annotations.selected_id
-                        && let Some(item) = pin.annotations.items.iter().find(|i| i.id == sid)
-                        && let Some(handle) = item.hit_test_handle(local, tol)
-                    {
+            if self.active_tool != AnnotationTool::Eraser
+                && let Some((hx, hy)) = self.hover_local
+            {
+                let vp_w = f32::from(window.viewport_size().width).max(1.0);
+                let (base_w, _) = Self::effective_base_size(pin);
+                let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
+                let local = Vec2::new(hx / display_scale, hy / display_scale);
+                let tol = (10.0 / display_scale).clamp(4.0, 24.0);
+                if let Some(sid) = pin.annotations.selected_id
+                    && let Some(item) = pin.annotations.items.iter().find(|i| i.id == sid)
+                {
+                    if let Some(handle) = item.hit_test_handle(local, tol) {
                         return annotation_handle_cursor(handle, item.rotation_rad, false);
                     }
-                    if pin
+                    if item.hit_test(local, tol) {
+                        return CursorStyle::OpenHand;
+                    }
+                }
+                if self.active_tool == AnnotationTool::Select
+                    && pin
                         .annotations
                         .items
                         .iter()
                         .rev()
                         .any(|i| i.hit_test(local, tol))
-                    {
-                        return CursorStyle::OpenHand;
-                    }
+                {
+                    return CursorStyle::OpenHand;
                 }
-                return CursorStyle::Arrow;
             }
             return tool_canvas_cursor(self.active_tool);
         }
@@ -1478,7 +1491,7 @@ impl PinWindowView {
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.annotate_style.color = color;
-                            if this.active_tool == AnnotationTool::Select {
+                            if this.pin.read(cx).annotations.selected_id.is_some() {
                                 let changed = this.pin.update(cx, |p, cx| {
                                     if let Some(id) = p.annotations.selected_id
                                         && let Some(before) =

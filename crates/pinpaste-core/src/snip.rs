@@ -728,6 +728,9 @@ pub struct SnipSession {
     pub text_draft: Option<TextDraft>,
     pub polyline_building: bool,
     pub moving_annotation_before: Option<AnnotationItem>,
+    /// Most recently authored item in the active tool so immediate toolbar tweaks live-restyle
+    /// even rapid freehand/mosaic/step strokes without cluttering the canvas with selection handles.
+    pub last_authored_id: Option<AnnotationId>,
     pub annotations: AnnotationLayer,
 }
 
@@ -776,6 +779,7 @@ impl SnipSession {
             text_draft: None,
             polyline_building: false,
             moving_annotation_before: None,
+            last_authored_id: None,
             annotations: AnnotationLayer::default(),
         }
     }
@@ -825,6 +829,7 @@ impl SnipSession {
         self.commit_text_draft();
         self.commit_polyline_draft();
         self.annotations.selected_id = None;
+        self.last_authored_id = None;
 
         if let Some(prev) = self.active_tool
             && prev.has_persistent_style()
@@ -848,8 +853,17 @@ impl SnipSession {
         }
     }
 
+    fn register_authored_item(&mut self, id: AnnotationId, tool: AnnotationTool) {
+        self.last_authored_id = Some(id);
+        if tool.selects_after_draw() {
+            self.annotations.selected_id = Some(id);
+        } else {
+            self.annotations.selected_id = None;
+        }
+    }
+
     /// Mutate the active tool's style, persist it into `tool_styles`, sync any active text draft
-    /// across the whole paragraph, and restyle the selected item when `AnnotationTool::Select` is active.
+    /// across the whole paragraph, and live-restyle the currently selected or just-authored item!
     pub fn update_active_style(&mut self, f: impl FnOnce(&mut AnnotationStyle)) {
         f(&mut self.current_style);
         if let Some(ref mut td) = self.text_draft {
@@ -865,9 +879,19 @@ impl SnipSession {
             if tool == AnnotationTool::Text {
                 self.text_bold = self.current_style.text_bold;
             }
-            if tool == AnnotationTool::Select && self.text_draft.is_none() {
-                let updated = self.current_style;
-                self.restyle_selected_annotation(|st| *st = updated);
+            if self.text_draft.is_none()
+                && let Some(target_id) = self.annotations.selected_id.or(self.last_authored_id)
+            {
+                let matches_context = self
+                    .annotations
+                    .items
+                    .iter()
+                    .find(|i| i.id == target_id)
+                    .is_some_and(|item| tool == AnnotationTool::Select || item.tool_kind() == tool);
+                if matches_context {
+                    let updated = self.current_style;
+                    self.restyle_annotation_by_id(target_id, |st| *st = updated);
+                }
             }
         }
     }
@@ -896,17 +920,37 @@ impl SnipSession {
                 points.pop();
             }
             if is_non_trivial_annotation(&draft) {
-                self.annotations.push_item(draft);
+                let id = self.annotations.push_item(draft);
+                self.register_authored_item(id, AnnotationTool::Polyline);
             }
         }
     }
 
-    /// Delete the currently selected annotation (in Select mode), undoable via `Cmd/Ctrl+Z`.
+    /// Delete the currently selected annotation, undoable via `Cmd/Ctrl+Z`.
     pub fn delete_selected_annotation(&mut self) -> bool {
         if let Some(id) = self.annotations.selected_id {
+            if self.last_authored_id == Some(id) {
+                self.last_authored_id = None;
+            }
             self.annotations.remove_by_id(id)
         } else {
             false
+        }
+    }
+
+    /// Restyle an annotation by id (syncing geometry-backed properties like corner radius,
+    /// arrow head size, step radius, and live Blur <-> Pixelate conversion).
+    pub fn restyle_annotation_by_id(
+        &mut self,
+        id: AnnotationId,
+        f: impl FnOnce(&mut AnnotationStyle),
+    ) {
+        if let Some(before) = self.annotations.items.iter().find(|i| i.id == id).cloned() {
+            let mut after = before.clone();
+            let mut next_style = after.style;
+            f(&mut next_style);
+            after.apply_style_sync(next_style);
+            self.annotations.commit_modify(id, before, after);
         }
     }
 
@@ -916,13 +960,7 @@ impl SnipSession {
         let Some(id) = self.annotations.selected_id else {
             return;
         };
-        if let Some(before) = self.annotations.items.iter().find(|i| i.id == id).cloned() {
-            let mut after = before.clone();
-            let mut next_style = after.style;
-            f(&mut next_style);
-            after.apply_style_sync(next_style);
-            self.annotations.commit_modify(id, before, after);
-        }
+        self.restyle_annotation_by_id(id, f);
     }
 
     /// Set the selected annotation's rotation angle in degrees (undoable via Cmd/Ctrl+Z).
@@ -1035,7 +1073,8 @@ impl SnipSession {
                     z_index: 0,
                     rotation_rad: 0.0,
                 };
-                self.annotations.push_item(item);
+                let id = self.annotations.push_item(item);
+                self.register_authored_item(id, AnnotationTool::Text);
             }
         }
     }
@@ -1093,26 +1132,38 @@ impl SnipSession {
                 }
                 if sel.contains(start) {
                     let local = Vec2::new(start.x - sel.x, start.y - sel.y);
+
+                    // For any non-Eraser tool (except mid-construction Polyline), clicking a handle
+                    // or body of the currently selected shape lets you immediately resize, rotate,
+                    // or reposition the shape you just drew without switching to Select!
+                    let check_active_selection = tool != AnnotationTool::Eraser
+                        && !(tool == AnnotationTool::Polyline && self.polyline_building);
+                    if check_active_selection
+                        && let Some(sel_id) = self.annotations.selected_id
+                        && let Some(selected_item) = self
+                            .annotations
+                            .items
+                            .iter()
+                            .find(|i| i.id == sel_id)
+                            .cloned()
+                    {
+                        if let Some(handle) = selected_item.hit_test_handle(local, 10.0) {
+                            self.moving_annotation_before = Some(selected_item);
+                            self.drag_anchor = Some(start);
+                            self.drag_mode = Some(SnipDragMode::TransformAnnotation(handle));
+                            return;
+                        }
+                        if tool != AnnotationTool::Select && selected_item.hit_test(local, 10.0) {
+                            self.moving_annotation_before = Some(selected_item);
+                            self.drag_anchor = Some(start);
+                            self.drag_mode = Some(SnipDragMode::MoveAnnotation);
+                            return;
+                        }
+                    }
+
                     match tool {
                         AnnotationTool::Select => {
-                            // Priority 1: Check transform handles (Arrow endpoints, Polyline vertices,
-                            // Rotate lollipop, or 8 oriented Box resize handles) on the selected item!
-                            if let Some(sel_id) = self.annotations.selected_id
-                                && let Some(selected_item) = self
-                                    .annotations
-                                    .items
-                                    .iter()
-                                    .find(|i| i.id == sel_id)
-                                    .cloned()
-                                && let Some(handle) = selected_item.hit_test_handle(local, 10.0)
-                            {
-                                self.moving_annotation_before = Some(selected_item);
-                                self.drag_anchor = Some(start);
-                                self.drag_mode = Some(SnipDragMode::TransformAnnotation(handle));
-                                return;
-                            }
-
-                            // Priority 2: Hit-test any annotation body in reverse z-order to select & move.
+                            // Hit-test any annotation body in reverse z-order to select & move.
                             let hit = self
                                 .annotations
                                 .items
@@ -1122,12 +1173,14 @@ impl SnipSession {
                                 .cloned();
                             if let Some(item) = hit {
                                 self.annotations.selected_id = Some(item.id);
+                                self.last_authored_id = Some(item.id);
                                 self.current_style = item.style;
                                 self.moving_annotation_before = Some(item);
                                 self.drag_anchor = Some(start);
                                 self.drag_mode = Some(SnipDragMode::MoveAnnotation);
                             } else {
                                 self.annotations.selected_id = None;
+                                self.last_authored_id = None;
                             }
                             return;
                         }
@@ -1146,7 +1199,8 @@ impl SnipSession {
                                 z_index: 0,
                                 rotation_rad: 0.0,
                             };
-                            self.annotations.push_item(item);
+                            let id = self.annotations.push_item(item);
+                            self.register_authored_item(id, AnnotationTool::StepNumber);
                             return;
                         }
                         AnnotationTool::Polyline if self.polyline_building => {
@@ -1162,6 +1216,8 @@ impl SnipSession {
                             return;
                         }
                         AnnotationTool::Text => {
+                            self.annotations.selected_id = None;
+                            self.last_authored_id = None;
                             self.text_draft = Some(TextDraft::new(
                                 local,
                                 String::new(),
@@ -1172,12 +1228,16 @@ impl SnipSession {
                             return;
                         }
                         AnnotationTool::Eraser => {
+                            self.annotations.selected_id = None;
+                            self.last_authored_id = None;
                             self.drag_anchor = Some(start);
                             self.drag_mode = Some(SnipDragMode::EraseAnnotation);
                             self.erase_at(local);
                             return;
                         }
                         _ => {
+                            self.annotations.selected_id = None;
+                            self.last_authored_id = None;
                             self.drag_anchor = Some(start);
                             self.drag_mode = Some(SnipDragMode::DrawAnnotation);
                             self.start_annotation_draft(tool, local);
@@ -1187,7 +1247,7 @@ impl SnipSession {
                 }
                 // Even if clicking slightly outside selection bounds (e.g., Rotate handle sticking
                 // above a top-edge annotation!), check active selected item's transform handles first!
-                if tool == AnnotationTool::Select
+                if tool != AnnotationTool::Eraser
                     && let Some(sel_id) = self.annotations.selected_id
                     && let Some(selected_item) = self
                         .annotations
@@ -1382,7 +1442,9 @@ impl SnipSession {
                         }
                         _ => {}
                     }
-                    self.annotations.push_item(draft);
+                    let kind = draft.tool_kind();
+                    let id = self.annotations.push_item(draft);
+                    self.register_authored_item(id, kind);
                 }
                 self.phase = SnipPhase::Editing;
             }
@@ -1426,6 +1488,7 @@ impl SnipSession {
         self.drag_anchor = None;
         self.drag_mode = None;
         self.move_initial_selection = None;
+        self.last_authored_id = None;
         self.step_counter = 1;
         self.annotations = AnnotationLayer::default();
         self.phase = SnipPhase::HoverDetect;
@@ -1631,6 +1694,9 @@ impl SnipSession {
             .find(|item| item.hit_test(local, 10.0))
             .map(|item| item.id);
         if let Some(id) = hit_id {
+            if self.last_authored_id == Some(id) {
+                self.last_authored_id = None;
+            }
             self.annotations.remove_by_id(id);
         }
     }
