@@ -446,13 +446,17 @@ impl AnnotationStyle {
             AnnotationTool::Ellipse => Self {
                 color: Rgba8::rgb(239, 68, 68),
                 fill_color: Rgba8::rgb(59, 130, 246),
-                stroke_width: 3.0,
+                outline_color: Rgba8::rgb(255, 255, 255),
+                stroke_width: 4.0,
                 stroke_align: StrokeAlign::Center,
+                outline_width: 1.0,
                 ..Self::default()
             },
             AnnotationTool::Arrow => Self {
                 color: Rgba8::rgb(239, 68, 68),
-                stroke_width: 4.0,
+                outline_color: Rgba8::rgb(255, 255, 255),
+                stroke_width: 5.0,
+                outline_width: 1.0,
                 arrow_style: ArrowStyle::Tapered,
                 ..Self::default()
             },

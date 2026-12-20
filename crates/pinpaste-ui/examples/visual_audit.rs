@@ -2165,6 +2165,36 @@ async fn capture_all(
         println!("CAPTURED: {}", path.display());
     }
 
+    // 19j: New default Arrow (5px red tapered + 1px white outline) + default Ellipse (4px red + 1px dual white)
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolArrow), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            let arrow_st = AnnotationStyle::default_for_tool(AnnotationTool::Arrow);
+            let ellipse_st = AnnotationStyle::default_for_tool(AnnotationTool::Ellipse);
+            s.set_active_tool(Some(AnnotationTool::Ellipse));
+            s.current_style = ellipse_st;
+            s.begin_drag(LogicalPoint::new(920.0, 290.0));
+            s.update_drag(LogicalPoint::new(1120.0, 410.0));
+            s.finish_drag();
+            s.set_active_tool(Some(AnnotationTool::Arrow));
+            s.current_style = arrow_st;
+            s.begin_drag(LogicalPoint::new(660.0, 390.0));
+            s.update_drag(LogicalPoint::new(870.0, 340.0));
+            s.finish_drag();
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19j_default_arrow_and_ellipse.png"),
+    )?;
+
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(CancelSnip), cx);
     });

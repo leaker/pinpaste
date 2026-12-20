@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::annotation::{AnnotationStyle, AnnotationTool};
 use crate::color::Rgba8;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 4;
+pub const CONFIG_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -553,6 +553,28 @@ impl AppConfig {
                 cfg.snip
                     .tool_styles
                     .remove(AnnotationTool::Rect.config_key());
+            }
+            if cfg.schema_version < 5 {
+                if let Some(st) = cfg
+                    .snip
+                    .tool_styles
+                    .get(AnnotationTool::Ellipse.config_key())
+                    && (st.stroke_width - 3.0).abs() < 0.01
+                    && st.outline_width <= 0.5
+                {
+                    cfg.snip
+                        .tool_styles
+                        .remove(AnnotationTool::Ellipse.config_key());
+                }
+                if let Some(st) = cfg.snip.tool_styles.get(AnnotationTool::Arrow.config_key())
+                    && (st.stroke_width - 4.0).abs() < 0.01
+                    && st.outline_width <= 0.5
+                    && st.arrow_style == crate::annotation::ArrowStyle::Tapered
+                {
+                    cfg.snip
+                        .tool_styles
+                        .remove(AnnotationTool::Arrow.config_key());
+                }
             }
             cfg.schema_version = CONFIG_SCHEMA_VERSION;
             let _ = cfg.save_atomic(path);
