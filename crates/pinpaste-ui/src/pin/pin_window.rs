@@ -30,7 +30,9 @@ use crate::actions::{
     ResetPinScale, RotatePinCcw, RotatePinCw, SavePin, SavePinAs, TogglePinAnnotate,
     TogglePinColorFormat, TogglePinColorPicker, TogglePinThumbnail, UndoPinAnnotation,
 };
-use crate::cursor::{annotation_handle_cursor, render_live_tool_reticle, tool_canvas_cursor};
+use crate::cursor::{
+    annotation_handle_cursor, render_live_tool_reticle, tool_canvas_cursor, tool_reticle_spec,
+};
 use crate::gpui_compat;
 use crate::icons::{Icon, build_tooltip};
 use crate::snip::canvas_layer::{
@@ -39,6 +41,7 @@ use crate::snip::canvas_layer::{
 use crate::state::{AppServices, AppStore, PinManager, format_from_path};
 use crate::theme::ThemePalette;
 use crate::toast::{ToastManager, truncate_preview};
+use pinpaste_platform::window_ext::CursorReticleSpec;
 
 const PIN_MINI_COLORS: [Rgba8; 6] = [
     Rgba8::rgb(239, 68, 68),   // Red
@@ -68,6 +71,9 @@ pub struct PinWindowView {
     annotate_drag_start: Option<Vec2>,
     moving_before: Option<AnnotationItem>,
     transform_handle: Option<AnnotationHandle>,
+    native_reticle_supported: bool,
+    last_native_reticle: Option<CursorReticleSpec>,
+    last_rendered_cursor: CursorStyle,
     focus_handle: FocusHandle,
 }
 
@@ -89,6 +95,11 @@ impl PinWindowView {
             .config
             .snip
             .style_for_tool(AnnotationTool::Arrow);
+        let native_reticle_supported = cx
+            .global::<AppServices>()
+            .platform
+            .window_ext
+            .supports_native_reticle_cursor();
         cx.observe(&cfg, |_, _, cx| cx.notify()).detach();
         cx.observe(&pin, |_, _, cx| cx.notify()).detach();
         Self {
@@ -108,6 +119,9 @@ impl PinWindowView {
             annotate_drag_start: None,
             moving_before: None,
             transform_handle: None,
+            native_reticle_supported,
+            last_native_reticle: None,
+            last_rendered_cursor: CursorStyle::OpenHand,
             focus_handle,
         }
     }
@@ -594,6 +608,47 @@ impl PinWindowView {
         Some((color, px_x, px_y))
     }
 
+    fn desired_pin_reticle(
+        &self,
+        pin_cursor: CursorStyle,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<CursorReticleSpec> {
+        if !self.annotating || self.bar_hovered || pin_cursor != CursorStyle::Crosshair {
+            return None;
+        }
+        let pin = self.pin.read(cx);
+        if pin.thumbnail_mode || pin.click_through {
+            return None;
+        }
+        let vp_w = f32::from(window.viewport_size().width).max(1.0);
+        let (eff_base_w, _) = Self::effective_base_size(pin);
+        let display_scale = (vp_w / eff_base_w.max(1.0)).max(0.05);
+        tool_reticle_spec(self.active_tool, self.annotate_style, display_scale)
+    }
+
+    fn sync_native_reticle(
+        &mut self,
+        desired: Option<CursorReticleSpec>,
+        force_reapply: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.native_reticle_supported {
+            self.last_native_reticle = desired;
+            return;
+        }
+        if desired == self.last_native_reticle && !(force_reapply && desired.is_some()) {
+            return;
+        }
+        self.last_native_reticle = desired;
+        let handle = window.window_handle();
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
+            let _ = ext.set_custom_reticle_cursor(raw, desired);
+        });
+    }
+
     fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -607,8 +662,20 @@ impl PinWindowView {
             self.update_pin_annotation(local, tol, event.modifiers.shift, event.modifiers.alt, cx);
             return;
         }
-        if self.annotating || self.pin.read(cx).color_picker_active {
+        if self.pin.read(cx).color_picker_active {
             cx.notify();
+            return;
+        }
+        if self.annotating {
+            let next_cursor = self.resolve_pin_cursor(window, cx);
+            let next_reticle = self.desired_pin_reticle(next_cursor, window, cx);
+            let needs_software_reticle = !self.native_reticle_supported
+                && (next_reticle.is_some() || self.last_native_reticle.is_some());
+            if next_cursor != self.last_rendered_cursor || needs_software_reticle {
+                cx.notify();
+            } else if self.native_reticle_supported && next_reticle != self.last_native_reticle {
+                self.sync_native_reticle(next_reticle, false, window, cx);
+            }
         }
     }
 
@@ -1893,6 +1960,10 @@ impl Render for PinWindowView {
         };
 
         let pin_cursor = self.resolve_pin_cursor(window, cx);
+        let desired_reticle = self.desired_pin_reticle(pin_cursor, window, cx);
+        let cursor_changed = pin_cursor != self.last_rendered_cursor;
+        self.last_rendered_cursor = pin_cursor;
+        self.sync_native_reticle(desired_reticle, cursor_changed, window, cx);
         let mut container = div()
             .key_context(CTX_PIN_WINDOW)
             .track_focus(&self.focus_handle)
@@ -2131,10 +2202,9 @@ impl Render for PinWindowView {
             }
         }
 
-        // Live scaled brush / mosaic / eraser / step-badge cursor reticle while annotating a pin.
-        if self.annotating
-            && !thumbnail_mode
-            && !self.bar_hovered
+        // Software fallback cursor reticle (only on platforms without native hardware `NSCursor`).
+        if !self.native_reticle_supported
+            && desired_reticle.is_some()
             && let Some((hx, hy)) = self.hover_local
         {
             let vp_w = f32::from(window.viewport_size().width).max(1.0);

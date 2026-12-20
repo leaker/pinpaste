@@ -2024,6 +2024,147 @@ async fn capture_all(
         &out_dir.join("19g_tool_plain_text_corner_rotate.png"),
     )?;
 
+    // 19h: New default Rect (2px red + 1px dual white border + 2px radius) + 2-digit StepNumbers (10,11,12,20,88,99)
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolRect), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.annotations.clear();
+            let rect_st = AnnotationStyle::default_for_tool(AnnotationTool::Rect);
+            s.current_style = rect_st;
+            // Draw default Rect on left
+            s.begin_drag(LogicalPoint::new(660.0, 300.0));
+            s.update_drag(LogicalPoint::new(820.0, 410.0));
+            s.finish_drag();
+            let rect_id = s.annotations.selected_id;
+            // Add 1-digit and 2-digit StepNumber badges on right (Blue & Red) to prove 0.00px GPU centering
+            for (idx, (num, col, ow)) in [
+                (1u32, Rgba8::rgb(239, 68, 68), 2.0_f32),
+                (10, Rgba8::rgb(59, 130, 246), 0.0),
+                (11, Rgba8::rgb(59, 130, 246), 0.0),
+                (12, Rgba8::rgb(59, 130, 246), 2.0),
+                (20, Rgba8::rgb(239, 68, 68), 0.0),
+                (47, Rgba8::rgb(34, 197, 94), 2.0),
+                (88, Rgba8::rgb(168, 85, 247), 0.0),
+                (99, Rgba8::rgb(255, 255, 255), 0.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut st = AnnotationStyle::default_for_tool(AnnotationTool::StepNumber);
+                st.color = col;
+                st.outline_width = ow;
+                st.font_size = 24.0;
+                let col_i = (idx % 4) as f32;
+                let row_i = (idx / 4) as f32;
+                let center = Vec2::new(260.0 + col_i * 68.0, 92.0 + row_i * 68.0);
+                s.annotations.push_item(AnnotationItem::new(
+                    st,
+                    AnnotationGeometry::StepNumber {
+                        center,
+                        number: num,
+                        radius: pinpaste_core::annotation::step_badge_radius(st.font_size),
+                    },
+                ));
+            }
+            s.annotations.selected_id = rect_id;
+            s.current_style = rect_st;
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(520.0, 225.0, 760.0, 420.0),
+        &out_dir.join("19h_default_rect_and_2digit_badges.png"),
+    )?;
+
+    // 19i: Render exact Retina 2x native hardware NSCursor reticle bitmaps onto a dark/light verification strip
+    {
+        use pinpaste_platform::window_ext::{CursorReticleSpec, render_reticle_rgba};
+        let specs = [
+            CursorReticleSpec {
+                diameter_px: 26,
+                ring_rgb: 0xF4F4F5,
+                fill_rgba: 0xFFFFFF18,
+                show_center_cross: true,
+            },
+            CursorReticleSpec {
+                diameter_px: 30,
+                ring_rgb: 0xEF4444,
+                fill_rgba: 0xEF444424,
+                show_center_cross: true,
+            },
+            CursorReticleSpec {
+                diameter_px: 20,
+                ring_rgb: 0xF87171,
+                fill_rgba: 0xEF44441A,
+                show_center_cross: true,
+            },
+            CursorReticleSpec {
+                diameter_px: 38,
+                ring_rgb: 0x3B82F6,
+                fill_rgba: 0x3B82F624,
+                show_center_cross: true,
+            },
+        ];
+        let w = 440u32;
+        let h = 160u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            let bg = if y < h / 2 { 24u8 } else { 242u8 };
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                rgba[off] = bg;
+                rgba[off + 1] = bg;
+                rgba[off + 2] = bg;
+                rgba[off + 3] = 255;
+            }
+        }
+        for (i, spec) in specs.into_iter().enumerate() {
+            let (_, phys_side, sprite) = render_reticle_rgba(spec, 2);
+            let cx_p = (55 + i as u32 * 110) as i32;
+            for &cy_p in &[40i32, 120i32] {
+                let ox = cx_p - (phys_side as i32 / 2);
+                let oy = cy_p - (phys_side as i32 / 2);
+                for sy in 0..phys_side {
+                    for sx in 0..phys_side {
+                        let dx = ox + sx as i32;
+                        let dy = oy + sy as i32;
+                        if dx < 0 || dy < 0 || dx >= w as i32 || dy >= h as i32 {
+                            continue;
+                        }
+                        let s = ((sy * phys_side + sx) * 4) as usize;
+                        let sa = sprite[s + 3] as f32 / 255.0;
+                        if sa <= 0.001 {
+                            continue;
+                        }
+                        let d = ((dy as u32 * w + dx as u32) * 4) as usize;
+                        let inv = 1.0 - sa;
+                        // `sprite` is premultiplied RGBA
+                        rgba[d] = (sprite[s] as f32 + rgba[d] as f32 * inv).min(255.0) as u8;
+                        rgba[d + 1] =
+                            (sprite[s + 1] as f32 + rgba[d + 1] as f32 * inv).min(255.0) as u8;
+                        rgba[d + 2] =
+                            (sprite[s + 2] as f32 + rgba[d + 2] as f32 * inv).min(255.0) as u8;
+                    }
+                }
+            }
+        }
+        let frame = BgraFrame::from_rgba(w, h, &rgba);
+        let png = pinpaste_render::codec::encode_frame(
+            &frame,
+            pinpaste_core::config::OutputImageFormat::Png,
+            90,
+        )
+        .map_err(|e| e.to_string())?;
+        let path = out_dir.join("19i_native_reticle_cursors_2x.png");
+        std::fs::write(&path, png).map_err(|e| e.to_string())?;
+        println!("CAPTURED: {}", path.display());
+    }
+
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(CancelSnip), cx);
     });

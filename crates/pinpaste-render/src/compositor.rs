@@ -1622,8 +1622,8 @@ fn render_text_bitmap_internal(
     {
         let r = radius.max(8.0);
         let ow = item.style.outline_width.max(0.0);
-        let ring_w = if ow > 0.5 { ow } else { (r * 0.14).max(1.8) };
-        let pad = (r + ring_w + 4.0).ceil();
+        let ring_w = if ow > 0.5 { ow } else { 0.0 };
+        let pad = (r + ring_w * 0.5 + 4.0).ceil();
         let min_x = (center.x - pad).floor();
         let min_y = (center.y - pad).floor();
         let log_w = (pad * 2.0).max(4.0);
@@ -2304,9 +2304,41 @@ fn render_step_number_svg(
     } else {
         r#"stroke="none""#.to_string()
     };
+    let options = usvg::Options {
+        fontdb: Arc::clone(system_fontdb()),
+        ..usvg::Options::default()
+    };
+
+    // Measure the exact vector ink bounding box of the shaped digits (`1..=99`) so every
+    // single- and double-digit label (e.g. `10`, `11`, `14`, `77`, `99`) centers optically
+    // on `(center.x, center.y)` with sub-pixel accuracy on both live GPU and exported PNG.
+    let probe_svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><text id="pp_step_num" x="0" y="0" font-family="{fam}" font-size="{fs:.2}" font-weight="700">{num}</text></svg>"#,
+        fam = STEP_BADGE_FONT_FAMILY,
+        fs = font_size,
+        num = number,
+    );
+    let (tx, ty, anchor_attr) = usvg::Tree::from_str(&probe_svg, &options)
+        .ok()
+        .and_then(|tree| {
+            let bb = tree.node_by_id("pp_step_num")?.bounding_box();
+            if bb.width() > 0.1 && bb.height() > 0.1 {
+                let ink_cx = (bb.left() + bb.right()) * 0.5;
+                let ink_cy = (bb.top() + bb.bottom()) * 0.5;
+                Some((center.x - ink_cx, center.y - ink_cy, ""))
+            } else {
+                None
+            }
+        })
+        .unwrap_or((
+            center.x,
+            center.y + font_size * 0.365,
+            r#" text-anchor="middle""#,
+        ));
+
     let inner = format!(
-        r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="{rad:.1}" fill="rgb({r},{g},{b})" fill-opacity="{op:.3}" {ring_attrs} />
-           <text x="{cx:.1}" y="{ty:.2}" text-anchor="middle" font-family="{fam}" font-size="{fs:.2}" font-weight="700" fill="rgb({dr},{dg},{db})" fill-opacity="{op:.3}">{num}</text>"#,
+        r#"<circle cx="{cx:.2}" cy="{cy:.2}" r="{rad:.2}" fill="rgb({r},{g},{b})" fill-opacity="{op:.3}" {ring_attrs} />
+           <text x="{tx:.3}" y="{ty:.3}"{anchor} font-family="{fam}" font-size="{fs:.2}" font-weight="700" fill="rgb({dr},{dg},{db})" fill-opacity="{op:.3}">{num}</text>"#,
         cx = center.x,
         cy = center.y,
         rad = radius,
@@ -2318,7 +2350,9 @@ fn render_step_number_svg(
         db = digit.b,
         op = opacity,
         ring_attrs = ring_attrs,
-        ty = center.y + font_size * 0.365,
+        tx = tx,
+        ty = ty,
+        anchor = anchor_attr,
         fam = STEP_BADGE_FONT_FAMILY,
         fs = font_size,
         num = number,
@@ -2338,10 +2372,6 @@ fn render_step_number_svg(
         w = pixmap.width(),
         h = pixmap.height(),
     );
-    let options = usvg::Options {
-        fontdb: Arc::clone(system_fontdb()),
-        ..usvg::Options::default()
-    };
     if let Ok(tree) = usvg::Tree::from_str(&svg, &options) {
         let mut pixmap_mut = pixmap.as_mut();
         resvg::render(&tree, Transform::identity(), &mut pixmap_mut);
@@ -3520,6 +3550,63 @@ mod tests {
             assert_eq!(diff_px(&base, &render(&s)), 0);
             assert!(s.annotations.undo());
             assert_eq!(s.annotations.items.len(), 1);
+        }
+    }
+
+    #[test]
+    fn step_number_badges_center_single_and_double_digits_precisely() {
+        use pinpaste_core::annotation::AnnotationTool;
+        let base = BgraFrame::from_rgba(120, 120, &[24, 24, 27, 255].repeat(120 * 120));
+        let cx = 60.0_f32;
+        let cy = 60.0_f32;
+        for &radius in &[14.0_f32, 22.0_f32] {
+            for &num in &[1u32, 4, 7, 9, 10, 11, 12, 14, 17, 20, 35, 44, 77, 88, 99] {
+                let mut style = AnnotationStyle::default_for_tool(AnnotationTool::StepNumber);
+                style.color = Rgba8::rgb(59, 130, 246);
+                style.outline_width = 0.0;
+                let item = AnnotationItem {
+                    id: AnnotationId(num as u64),
+                    style,
+                    geometry: AnnotationGeometry::StepNumber {
+                        center: Vec2::new(cx, cy),
+                        number: num,
+                        radius,
+                    },
+                    z_index: 0,
+                    rotation_rad: 0.0,
+                };
+                assert!(
+                    item.needs_rich_text_bitmap(),
+                    "all StepNumber badges must use the Retina SVG cache for 1:1 centering"
+                );
+                let out = OffscreenCompositor::composite(&base, &[item]).unwrap();
+                let (mut min_x, mut max_x) = (u32::MAX, 0u32);
+                let (mut min_y, mut max_y) = (u32::MAX, 0u32);
+                for y in 0..out.height {
+                    for x in 0..out.width {
+                        let px = out.pixel_at(x, y).unwrap();
+                        // White digit ink pixels inside the blue circle
+                        if px.r > 200 && px.g > 200 && px.b > 200 {
+                            min_x = min_x.min(x);
+                            max_x = max_x.max(x);
+                            min_y = min_y.min(y);
+                            max_y = max_y.max(y);
+                        }
+                    }
+                }
+                assert!(
+                    min_x < max_x && min_y < max_y,
+                    "badge #{num} rendered empty"
+                );
+                let ink_cx = (min_x as f32 + max_x as f32 + 1.0) * 0.5;
+                let ink_cy = (min_y as f32 + max_y as f32 + 1.0) * 0.5;
+                let dx = (ink_cx - cx).abs();
+                let dy = (ink_cy - cy).abs();
+                assert!(
+                    dx <= 0.6 && dy <= 0.6,
+                    "StepNumber #{num} (r={radius}) off-center: ink=({ink_cx:.2},{ink_cy:.2}) vs circle=({cx},{cy}) (dx={dx:.2}, dy={dy:.2})"
+                );
+            }
         }
     }
 

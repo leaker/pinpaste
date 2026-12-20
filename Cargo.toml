@@ -40,7 +40,9 @@ single-instance = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
     "NSApplication",
+    "NSCursor",
     "NSEvent",
+    "NSImage",
     "NSRunningApplication",
     "NSResponder",
     "NSScreen",
@@ -51,12 +53,14 @@ objc2-app-kit = { version = "0.3", features = [
 ] }
 objc2-core-foundation = { version = "0.3", features = [
     "CFArray",
+    "CFData",
     "CFDictionary",
     "CFNumber",
     "CFString",
     "CFCGTypes",
 ] }
 objc2-core-graphics = { version = "0.3", features = [
+    "CGColorSpace",
     "CGDataProvider",
     "CGDirectDisplay",
     "CGGeometry",
@@ -119,6 +123,18 @@ opt-level = 3
 
 [profile.dev.package.image]
 opt-level = 3
+
+[profile.dev.package.gpui]
+opt-level = 2
+
+[profile.dev.package.gpui_platform_macos]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.usvg]
+opt-level = 2
 
 [profile.release]
 lto = "thin"

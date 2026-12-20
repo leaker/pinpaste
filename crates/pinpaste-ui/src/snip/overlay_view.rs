@@ -32,6 +32,7 @@ use crate::actions::{
 use crate::color_picker::{ColorPickerState, HexKeyOutcome};
 use crate::cursor::{
     annotation_handle_cursor, render_live_tool_reticle, resize_handle_cursor, tool_canvas_cursor,
+    tool_reticle_spec,
 };
 use crate::gpui_compat;
 use crate::scrubber::{
@@ -47,6 +48,7 @@ use crate::snip::toolbar::{
 use crate::state::{AppServices, AppStore, SnipCommitMode, SnipCoordinator};
 use crate::theme::ThemePalette;
 use crate::toast::ToastManager;
+use pinpaste_platform::window_ext::CursorReticleSpec;
 
 /// Per-display frozen fullscreen overlay sharing a single `Entity<SnipSession>`.
 pub struct SnipOverlayView {
@@ -68,6 +70,11 @@ pub struct SnipOverlayView {
     caret_blink_gen: u64,
     ui_hit_test_gen: u64,
     last_ui_hit_test: Instant,
+    native_reticle_supported: bool,
+    last_native_reticle: Option<CursorReticleSpec>,
+    last_rendered_cursor: CursorStyle,
+    last_hovered_corner_rotate: Option<ResizeHandle>,
+    last_focus_request: Instant,
 }
 
 impl SnipOverlayView {
@@ -84,6 +91,11 @@ impl SnipOverlayView {
         // dispatch immediately whenever this monitor's overlay receives key events.
         window.focus(&focus_handle, cx);
         let cfg = cx.global::<AppStore>().config.clone();
+        let native_reticle_supported = cx
+            .global::<AppServices>()
+            .platform
+            .window_ext
+            .supports_native_reticle_cursor();
         cx.observe(&cfg, |_, _, cx| cx.notify()).detach();
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         Self {
@@ -105,6 +117,11 @@ impl SnipOverlayView {
             caret_blink_gen: 0,
             ui_hit_test_gen: 0,
             last_ui_hit_test: Instant::now() - Duration::from_secs(1),
+            native_reticle_supported,
+            last_native_reticle: None,
+            last_rendered_cursor: CursorStyle::Arrow,
+            last_hovered_corner_rotate: None,
+            last_focus_request: Instant::now() - Duration::from_secs(1),
         }
     }
 
@@ -117,6 +134,74 @@ impl SnipOverlayView {
         let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
         gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
             let _ = ext.set_ime_enabled(raw, desired);
+        });
+    }
+
+    fn desired_reticle_spec(
+        &self,
+        canvas_cursor: CursorStyle,
+        cx: &Context<Self>,
+    ) -> Option<CursorReticleSpec> {
+        if canvas_cursor != CursorStyle::Crosshair
+            || self.toolbar_hover_mask != 0
+            || self.color_picker.open
+            || self.scrubber.is_dragging()
+            || self.space_pressed
+        {
+            return None;
+        }
+        let s = self.session.read(cx);
+        if s.phase != SnipPhase::Editing || s.is_editing_text() {
+            return None;
+        }
+        if !self.monitor.logical_bounds.contains(s.cursor_pos) {
+            return None;
+        }
+        let sel = s.selection?;
+        if !sel.contains(s.cursor_pos) {
+            return None;
+        }
+        let tool = s.active_tool?;
+        tool_reticle_spec(tool, s.current_style, 1.0)
+    }
+
+    fn hovered_corner_rotate_now(&self, cx: &Context<Self>) -> Option<ResizeHandle> {
+        if self.space_pressed || self.toolbar_hover_mask != 0 {
+            return None;
+        }
+        let s = self.session.read(cx);
+        if s.phase != SnipPhase::Editing || s.drag_mode.is_some() || s.is_editing_text() {
+            return None;
+        }
+        let sel = s.selection?;
+        let sid = s.annotations.selected_id?;
+        let sel_it = s.annotations.items.iter().find(|i| i.id == sid)?;
+        let local = Vec2::new(s.cursor_pos.x - sel.x, s.cursor_pos.y - sel.y);
+        match sel_it.hit_test_handle(local, 10.0) {
+            Some(AnnotationHandle::CornerRotate(c)) => Some(c),
+            _ => None,
+        }
+    }
+
+    fn sync_native_reticle(
+        &mut self,
+        desired: Option<CursorReticleSpec>,
+        force_reapply: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.native_reticle_supported {
+            self.last_native_reticle = desired;
+            return;
+        }
+        if desired == self.last_native_reticle && !(force_reapply && desired.is_some()) {
+            return;
+        }
+        self.last_native_reticle = desired;
+        let handle = window.window_handle();
+        let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+        gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
+            let _ = ext.set_custom_reticle_cursor(raw, desired);
         });
     }
 
@@ -789,12 +874,16 @@ impl SnipOverlayView {
 
     /// Hand off keyboard focus smoothly when the cursor enters this monitor's overlay,
     /// scheduling the AppKit `makeKeyAndOrderFront` outside any GPUI `App` borrow.
-    fn ensure_focused(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ensure_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let coord = cx.global::<AppStore>().snip.clone();
         let already_focused_here = coord.read(cx).focused_display() == Some(self.monitor.id);
-        if already_focused_here && window.is_window_active() {
+        if already_focused_here
+            && (window.is_window_active()
+                || self.last_focus_request.elapsed() < Duration::from_millis(120))
+        {
             return;
         }
+        self.last_focus_request = Instant::now();
         coord.update(cx, |c, _| c.set_focused_display(self.monitor.id));
         window.focus(&self.focus_handle, cx);
 
@@ -958,15 +1047,55 @@ impl SnipOverlayView {
         let shift = event.modifiers.shift;
         let alt = event.modifiers.alt;
         let mut should_probe_ui_element = false;
-        self.session.update(cx, |session, cx| {
-            if session.drag_anchor.is_some() {
-                session.update_drag_with_modifiers(global, shift, alt);
-            } else {
-                session.update_hover_with_modifiers(global, shift);
-                should_probe_ui_element = session.phase == SnipPhase::HoverDetect;
-            }
+        let (editing_idle_hover, hover_detect_local_only) =
+            self.session.update(cx, |session, cx| {
+                if session.drag_anchor.is_some() {
+                    session.update_drag_with_modifiers(global, shift, alt);
+                    cx.notify();
+                    (false, false)
+                } else if session.phase == SnipPhase::Editing && !session.polyline_building {
+                    // Idle pointer glide in Editing mode: update `cursor_pos` silently without notifying
+                    // every monitor's overlay — hardware `NSCursor` tracks the reticle at 120Hz/0ms lag.
+                    session.update_hover_with_modifiers(global, shift);
+                    (true, false)
+                } else {
+                    let prev_hover_rect = session.active_hover_rect;
+                    let prev_cursor = session.cursor_pos;
+                    session.update_hover_with_modifiers(global, shift);
+                    should_probe_ui_element = session.phase == SnipPhase::HoverDetect;
+                    let stayed_on_this_monitor = self.monitor.logical_bounds.contains(prev_cursor)
+                        && self.monitor.logical_bounds.contains(global);
+                    if session.phase == SnipPhase::HoverDetect
+                        && session.active_hover_rect == prev_hover_rect
+                        && stayed_on_this_monitor
+                    {
+                        // Magnifier moved within THIS display only; avoid stalling sibling displays.
+                        (false, true)
+                    } else {
+                        cx.notify();
+                        (false, false)
+                    }
+                }
+            });
+
+        if hover_detect_local_only {
             cx.notify();
-        });
+        } else if editing_idle_hover {
+            let next_cursor = self.resolve_canvas_cursor(cx);
+            let next_corner = self.hovered_corner_rotate_now(cx);
+            let next_reticle = self.desired_reticle_spec(next_cursor, cx);
+            let needs_software_reticle_frame = !self.native_reticle_supported
+                && (next_reticle.is_some() || self.last_native_reticle.is_some());
+            if next_cursor != self.last_rendered_cursor
+                || next_corner != self.last_hovered_corner_rotate
+                || needs_software_reticle_frame
+            {
+                // Repaint ONLY this monitor (never sibling displays) when cursor/affordance changes.
+                cx.notify();
+            } else if self.native_reticle_supported && next_reticle != self.last_native_reticle {
+                self.sync_native_reticle(next_reticle, false, window, cx);
+            }
+        }
 
         // Throttled background child UI element snapping (macOS AXUIElement when granted).
         if should_probe_ui_element
@@ -1680,6 +1809,10 @@ impl Render for SnipOverlayView {
             };
 
         let canvas_cursor = self.resolve_canvas_cursor(cx);
+        let desired_reticle = self.desired_reticle_spec(canvas_cursor, cx);
+        let cursor_changed = canvas_cursor != self.last_rendered_cursor;
+        self.last_rendered_cursor = canvas_cursor;
+        self.sync_native_reticle(desired_reticle, cursor_changed, window, cx);
         let mut root = div()
             .key_context(key_ctx)
             .track_focus(&self.focus_handle)
@@ -1858,24 +1991,12 @@ impl Render for SnipOverlayView {
             )) => Some(h),
             _ => None,
         };
-        let hovered_corner_rotate = if active_rotate_handle.is_none()
-            && drag_mode.is_none()
-            && !is_editing_text
-            && !self.space_pressed
-            && self.toolbar_hover_mask == 0
-        {
-            selection.and_then(|sel| {
-                let sid = selected_id?;
-                let sel_it = items.iter().find(|i| i.id == sid)?;
-                let local = Vec2::new(cursor_pos.x - sel.x, cursor_pos.y - sel.y);
-                match sel_it.hit_test_handle(local, 10.0) {
-                    Some(AnnotationHandle::CornerRotate(c)) => Some(c),
-                    _ => None,
-                }
-            })
+        let hovered_corner_rotate = if active_rotate_handle.is_none() {
+            self.hovered_corner_rotate_now(cx)
         } else {
             None
         };
+        self.last_hovered_corner_rotate = hovered_corner_rotate;
         if let Some(sel) = selection {
             for layer in render_annotation_layers(
                 &self.monitor,
@@ -2071,14 +2192,10 @@ impl Render for SnipOverlayView {
             root = root.child(mag);
         }
 
-        // Live exact-diameter brush / highlighter / mosaic / eraser / step-badge cursor reticle.
-        if phase == SnipPhase::Editing
-            && self.toolbar_hover_mask == 0
-            && !self.color_picker.open
-            && !self.scrubber.is_dragging()
-            && mon_bounds.contains(cursor_pos)
-            && let (Some(sel), Some(tool)) = (selection, active_tool)
-            && sel.contains(cursor_pos)
+        // Software fallback cursor reticle (only on platforms without native hardware `NSCursor`).
+        if !self.native_reticle_supported
+            && desired_reticle.is_some()
+            && let Some(tool) = active_tool
             && let Some(reticle) = render_live_tool_reticle(
                 cursor_pos.x - mon_bounds.x,
                 cursor_pos.y - mon_bounds.y,

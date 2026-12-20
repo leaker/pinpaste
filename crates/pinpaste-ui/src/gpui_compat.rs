@@ -40,6 +40,9 @@ pub fn snip_overlay_window_options(monitor: &MonitorInfo, focus: bool) -> Window
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
+        inactive_frame_interval: None,
+        low_power_frame_interval: None,
+        thermal_frame_interval: None,
         window_background: WindowBackgroundAppearance::Transparent,
         app_id: Some("dev.pinpaste.snip".into()),
         ..Default::default()

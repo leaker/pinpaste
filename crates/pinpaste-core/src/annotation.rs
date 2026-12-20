@@ -436,9 +436,11 @@ impl AnnotationStyle {
             AnnotationTool::Rect => Self {
                 color: Rgba8::rgb(239, 68, 68),
                 fill_color: Rgba8::rgb(59, 130, 246),
-                stroke_width: 3.0,
-                stroke_align: StrokeAlign::Outside,
-                corner_radius: 4.0,
+                outline_color: Rgba8::rgb(255, 255, 255),
+                stroke_width: 2.0,
+                stroke_align: StrokeAlign::Center,
+                corner_radius: 2.0,
+                outline_width: 1.0,
                 ..Self::default()
             },
             AnnotationTool::Ellipse => Self {
@@ -1491,8 +1493,9 @@ impl AnnotationItem {
         )
     }
 
-    /// Whether this annotation needs the bitmap SVG renderer in live preview (text effects,
-    /// text outline, rotated text, or rotated step-number badges).
+    /// Whether this annotation uses the cached Retina SVG bitmap renderer in live preview
+    /// (artistic/outlined/rotated Text and all StepNumber badges for 0.00px ink-box centering
+    /// and 1:1 parity with offscreen export).
     pub fn needs_rich_text_bitmap(&self) -> bool {
         match self.geometry {
             AnnotationGeometry::Text { .. } => {
@@ -1500,7 +1503,7 @@ impl AnnotationItem {
                     || self.style.outline_width > 0.5
                     || self.rotation_rad.abs() > 1e-4
             }
-            AnnotationGeometry::StepNumber { .. } => self.rotation_rad.abs() > 1e-4,
+            AnnotationGeometry::StepNumber { .. } => true,
             _ => false,
         }
     }

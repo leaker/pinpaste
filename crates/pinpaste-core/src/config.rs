@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::annotation::{AnnotationStyle, AnnotationTool};
 use crate::color::Rgba8;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 3;
+pub const CONFIG_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -541,6 +541,18 @@ impl AppConfig {
                         st.fill_color = Rgba8::rgb(59, 130, 246);
                     }
                 }
+            }
+            if cfg.schema_version < 4
+                && let Some(st) = cfg.snip.tool_styles.get(AnnotationTool::Rect.config_key())
+                && (st.stroke_width - 3.0).abs() < 0.01
+                && (st.corner_radius - 4.0).abs() < 0.01
+                && st.outline_width <= 0.5
+            {
+                // Upgrade untouched legacy Rect preset to the crisp 2px stroke + 1px dual white
+                // border + 2px corner radius default while preserving customized user styles.
+                cfg.snip
+                    .tool_styles
+                    .remove(AnnotationTool::Rect.config_key());
             }
             cfg.schema_version = CONFIG_SCHEMA_VERSION;
             let _ = cfg.save_atomic(path);

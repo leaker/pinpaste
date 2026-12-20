@@ -5,6 +5,7 @@ use pinpaste_core::annotation::{
     AnnotationHandle, AnnotationStyle, AnnotationTool, MosaicShape, step_badge_radius,
 };
 use pinpaste_core::snip::ResizeHandle;
+use pinpaste_platform::window_ext::CursorReticleSpec;
 
 /// Map any of the 8 resize handles (optionally rotated by `rotation_rad`) to the matching
 /// OS resize cursor axis (`EW`, `NWSE`, `NS`, `NESW`).
@@ -69,17 +70,15 @@ pub fn tool_canvas_cursor(tool: AnnotationTool) -> CursorStyle {
     }
 }
 
-/// Optional live exact-diameter preview reticle rendered around the pointer for radius-driven
+/// Compute the exact-diameter hardware/software cursor reticle specification for radius-driven
 /// tools (`Brush`, `Highlighter`, `Mosaic` brush, `GaussianBlur`, `Eraser`, `StepNumber`).
-pub fn render_live_tool_reticle(
-    local_x: f32,
-    local_y: f32,
+pub fn tool_reticle_spec(
     tool: AnnotationTool,
     style: AnnotationStyle,
     display_scale: f32,
-) -> Option<AnyElement> {
+) -> Option<CursorReticleSpec> {
     let sc = display_scale.max(0.05);
-    let (diameter, inner_rgb, fill_rgba) = match tool {
+    let (diameter, ring_rgb, fill_rgba) = match tool {
         AnnotationTool::Brush => {
             let d = (style.stroke_width * sc).clamp(6.0, 140.0);
             let luma = 0.299 * style.color.r as f32
@@ -92,29 +91,29 @@ pub fn render_live_tool_reticle(
                     | ((style.color.g as u32) << 8)
                     | (style.color.b as u32)
             };
-            (d, ring, None)
+            (d, ring, 0)
         }
         AnnotationTool::Highlighter => {
             let d = (style.stroke_width.max(4.0) * sc).clamp(8.0, 160.0);
             let hex = ((style.color.r as u32) << 16)
                 | ((style.color.g as u32) << 8)
                 | (style.color.b as u32);
-            (d, hex, Some((hex << 8) | 0x2E))
+            (d, hex, (hex << 8) | 0x2E)
         }
         AnnotationTool::Mosaic => {
             if style.mosaic_shape != MosaicShape::Brush {
                 return None;
             }
             let d = (style.stroke_width * sc).clamp(8.0, 160.0);
-            (d, 0xF4F4F5, Some(0xFFFFFF18))
+            (d, 0xF4F4F5, 0xFFFFFF18)
         }
         AnnotationTool::GaussianBlur => {
             let d = (style.stroke_width * sc).clamp(8.0, 160.0);
-            (d, 0xF4F4F5, Some(0xFFFFFF18))
+            (d, 0xF4F4F5, 0xFFFFFF18)
         }
         AnnotationTool::Eraser => {
             let d = (20.0 * sc).clamp(14.0, 48.0);
-            (d, 0xF87171, Some(0xEF44441A))
+            (d, 0xF87171, 0xEF44441A)
         }
         AnnotationTool::StepNumber => {
             let r = step_badge_radius(style.font_size);
@@ -122,10 +121,31 @@ pub fn render_live_tool_reticle(
             let hex = ((style.color.r as u32) << 16)
                 | ((style.color.g as u32) << 8)
                 | (style.color.b as u32);
-            (d, hex, Some((hex << 8) | 0x24))
+            (d, hex, (hex << 8) | 0x24)
         }
         _ => return None,
     };
+
+    Some(CursorReticleSpec {
+        diameter_px: diameter.round().clamp(6.0, 164.0) as u16,
+        ring_rgb,
+        fill_rgba,
+        show_center_cross: true,
+    })
+}
+
+/// Software GPUI fallback reticle used on platforms without hardware-composited `NSCursor` reticles.
+pub fn render_live_tool_reticle(
+    local_x: f32,
+    local_y: f32,
+    tool: AnnotationTool,
+    style: AnnotationStyle,
+    display_scale: f32,
+) -> Option<AnyElement> {
+    let spec = tool_reticle_spec(tool, style, display_scale)?;
+    let diameter = spec.diameter_px as f32;
+    let inner_rgb = spec.ring_rgb;
+    let fill_rgba = (spec.fill_rgba != 0).then_some(spec.fill_rgba);
 
     let outer = diameter + 2.0;
     let half = outer * 0.5;

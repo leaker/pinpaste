@@ -1,21 +1,24 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::process::Command;
 
-use objc2::msg_send;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{
-    NSAllRomanInputSourcesLocaleIdentifier, NSApplication, NSApplicationActivationPolicy, NSEvent,
-    NSScreen, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
-    NSWindowSharingType, NSWindowStyleMask,
+    NSAllRomanInputSourcesLocaleIdentifier, NSApplication, NSApplicationActivationPolicy, NSCursor,
+    NSEvent, NSImage, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
 };
 use objc2_core_foundation::{
-    CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect, CGSize,
+    CFData, CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect, CGSize,
 };
 #[allow(deprecated)]
 use objc2_core_graphics::CGWindowListCreateImage;
 use objc2_core_graphics::{
-    CGDataProvider, CGDirectDisplayID, CGDisplayBounds, CGImage, CGMainDisplayID,
+    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGDirectDisplayID,
+    CGDisplayBounds, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGMainDisplayID,
     CGRectMakeWithDictionaryRepresentation, CGWindowImageOption, CGWindowListCopyWindowInfo,
     CGWindowListOption,
 };
@@ -27,6 +30,7 @@ use pinpaste_core::snip::{BgraFrame, DetectedElement, DetectedKind};
 use raw_window_handle::RawWindowHandle;
 
 use crate::permission::{PermissionKind, PermissionState};
+use crate::window_ext::{CursorReticleSpec, render_reticle_rgba};
 use crate::{PlatformError, PlatformResult};
 
 // Use level 26 (just above NSStatusWindowLevel = 25) for always-on-top pins so AppKit's
@@ -327,10 +331,89 @@ pub fn hide_toast_window(handle: RawWindowHandle) -> PlatformResult<()> {
 /// Intentionally avoids `orderOut:` here so AppKit does not enqueue an async `windowDidResignKey:`
 /// notification that arrives after GPUI drops the window handle.
 pub fn prepare_close(handle: RawWindowHandle) -> PlatformResult<()> {
-    let (_, window) = ns_view_and_window(handle)?;
+    let (view, window) = ns_view_and_window(handle)?;
+    window.invalidateCursorRectsForView(view);
+    NSCursor::arrowCursor().set();
     window.setAcceptsMouseMovedEvents(false);
     window.setIgnoresMouseEvents(true);
     Ok(())
+}
+
+thread_local! {
+    static RETICLE_CURSOR_CACHE: RefCell<HashMap<CursorReticleSpec, Retained<NSCursor>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn build_retina_reticle_cursor(spec: CursorReticleSpec) -> Option<Retained<NSCursor>> {
+    let (logical_side, phys_side, rgba) = render_reticle_rgba(spec, 2);
+    let cf_data = CFData::from_bytes(&rgba);
+    let provider = CGDataProvider::with_cf_data(Some(&cf_data))?;
+    let color_space = CGColorSpace::new_device_rgb()?;
+    let bitmap_info =
+        CGBitmapInfo(CGImageByteOrderInfo::OrderDefault.0 | CGImageAlphaInfo::PremultipliedLast.0);
+    // SAFETY: `rgba` is a valid tightly packed premultiplied RGBA8 buffer of `phys_side x phys_side`.
+    let cg_image = unsafe {
+        CGImage::new(
+            phys_side as usize,
+            phys_side as usize,
+            8,
+            32,
+            (phys_side * 4) as usize,
+            Some(&color_space),
+            bitmap_info,
+            Some(&provider),
+            std::ptr::null(),
+            true,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }?;
+    let side_f = logical_side as f64;
+    let ns_image =
+        NSImage::initWithCGImage_size(NSImage::alloc(), &cg_image, NSSize::new(side_f, side_f));
+    let hotspot = NSPoint::new(side_f * 0.5, side_f * 0.5);
+    Some(NSCursor::initWithImage_hotSpot(
+        NSCursor::alloc(),
+        &ns_image,
+        hotspot,
+    ))
+}
+
+/// Install or clear a hardware-composited Retina 2x `NSCursor` reticle on `handle`'s `NSView`.
+/// Flushes any pending GPUI cursor-rect invalidation before attaching the custom cursor rect
+/// so WindowServer tracks the reticle at native display refresh rate (60/120/240Hz) with 0ms lag.
+pub fn set_custom_reticle_cursor(
+    handle: RawWindowHandle,
+    spec: Option<CursorReticleSpec>,
+) -> PlatformResult<bool> {
+    let (view, window) = ns_view_and_window(handle)?;
+    let Some(spec) = spec else {
+        window.invalidateCursorRectsForView(view);
+        window.resetCursorRects();
+        return Ok(true);
+    };
+
+    let cursor = RETICLE_CURSOR_CACHE.with(|cache_cell| {
+        let mut cache = cache_cell.borrow_mut();
+        if let Some(existing) = cache.get(&spec) {
+            return Some(existing.clone());
+        }
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        let built = build_retina_reticle_cursor(spec)?;
+        cache.insert(spec, built.clone());
+        Some(built)
+    });
+
+    if let Some(cursor) = cursor {
+        // Flush any queued GPUI `invalidateCursorRectsForView:` first so AppKit does not
+        // overwrite our custom cursor rect on the subsequent runloop tick.
+        window.resetCursorRects();
+        view.discardCursorRects();
+        view.addCursorRect_cursor(view.bounds(), &cursor);
+        cursor.set();
+    }
+    Ok(true)
 }
 
 pub fn focus_window(handle: RawWindowHandle) -> PlatformResult<()> {
