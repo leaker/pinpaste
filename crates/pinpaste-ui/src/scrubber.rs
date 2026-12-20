@@ -149,6 +149,12 @@ impl<K: Copy + Eq> ScrubberState<K> {
         self.typing.is_some()
     }
 
+    pub fn typing_allows_ime(&self) -> bool {
+        self.typing
+            .as_ref()
+            .is_some_and(|edit| edit.input.allows_ime())
+    }
+
     pub fn active_drag_id(&self) -> Option<K> {
         self.dragging.as_ref().map(|d| d.id)
     }
@@ -243,7 +249,7 @@ impl<K: Copy + Eq> ScrubberState<K> {
         } else {
             self.typing = Some(ScrubEdit {
                 id: drag.id,
-                input: LineInputState::new(drag.spec.format_edit(drag.start_value), true),
+                input: LineInputState::new_ascii(drag.spec.format_edit(drag.start_value), true),
                 original_value: drag.start_value,
                 spec: drag.spec,
             });

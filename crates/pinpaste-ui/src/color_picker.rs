@@ -86,6 +86,10 @@ impl ColorPickerState {
         self.open && self.hex_editing
     }
 
+    pub fn hex_allows_ime(&self) -> bool {
+        self.hex_input.allows_ime()
+    }
+
     pub fn current_color(&self) -> Rgba8 {
         Rgba8::from_hsv(self.hue, self.sat, self.val)
     }
@@ -175,7 +179,7 @@ impl ColorPickerState {
         let cur = self.current_color();
         self.hex_original = cur;
         self.hex_input =
-            LineInputState::new(format!("{:02X}{:02X}{:02X}", cur.r, cur.g, cur.b), true);
+            LineInputState::new_ascii(format!("{:02X}{:02X}{:02X}", cur.r, cur.g, cur.b), true);
         self.hex_editing = true;
         self.dragging = None;
     }

@@ -28,24 +28,52 @@ pub enum LineKeyAction {
     Unhandled,
 }
 
-/// Reusable single-line text buffer with UTF-8-safe cursor and selection range.
+/// Whether a single-line input field accepts multilingual OS IME composition (e.g. Chinese,
+/// Japanese, Korean) or is strictly ASCII-only (e.g. HEX color codes, numeric scrubbers).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImePolicy {
+    /// Suppress OS IME (`NSAllRomanInputSourcesLocaleIdentifier` on macOS, `ImmAssociateContextEx(0)`
+    /// on Windows) so CJK input methods never pop up while typing HEX codes or numbers.
+    #[default]
+    AsciiOnly,
+    /// Allow full OS IME composition for multilingual text fields.
+    AllowIme,
+}
+
+/// Reusable single-line text buffer with UTF-8-safe cursor, selection range, and explicit IME policy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LineInputState {
     pub text: String,
     pub cursor: usize,
     pub selection_anchor: Option<usize>,
+    pub ime_policy: ImePolicy,
 }
 
 impl LineInputState {
-    /// Create a buffer initialized with `initial` and optionally select the entire string
-    /// (standard Photoshop/Figma/browser click-to-edit UX).
-    pub fn new(initial: String, select_all: bool) -> Self {
+    /// Create a strictly ASCII-only single-line input (IME disabled) initialized with `initial`.
+    pub fn new_ascii(initial: String, select_all: bool) -> Self {
+        Self::with_policy(initial, select_all, ImePolicy::AsciiOnly)
+    }
+
+    /// Create a multilingual single-line input (IME enabled) initialized with `initial`.
+    pub fn new_multilingual(initial: String, select_all: bool) -> Self {
+        Self::with_policy(initial, select_all, ImePolicy::AllowIme)
+    }
+
+    /// Create a buffer initialized with `initial`, optional select-all, and explicit [`ImePolicy`].
+    pub fn with_policy(initial: String, select_all: bool, ime_policy: ImePolicy) -> Self {
         let len = initial.len();
         Self {
             text: initial,
             cursor: len,
             selection_anchor: if select_all && len > 0 { Some(0) } else { None },
+            ime_policy,
         }
+    }
+
+    /// Whether the OS Input Method Editor (IME) should be active while this input is focused.
+    pub fn allows_ime(&self) -> bool {
+        self.ime_policy == ImePolicy::AllowIme
     }
 
     pub fn set_text(&mut self, text: String, select_all: bool) {
@@ -605,7 +633,9 @@ mod tests {
 
     #[test]
     fn line_input_handles_select_all_copy_cut_paste_and_cursor_navigation() {
-        let mut ed = LineInputState::new("EF4444".into(), true);
+        let mut ed = LineInputState::new_ascii("EF4444".into(), true);
+        assert!(!ed.allows_ime());
+        assert!(LineInputState::new_multilingual("hello".into(), false).allows_ime());
         assert!(ed.is_all_selected());
         assert_eq!(ed.selected_text(), Some("EF4444"));
 

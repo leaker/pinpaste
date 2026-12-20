@@ -611,6 +611,11 @@ impl SnipOverlayView {
 
     pub(crate) fn begin_color_picker_hex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_focused(window, cx);
+        self.session.update(cx, |s, _| {
+            if let Some(ref mut td) = s.text_draft {
+                td.marked_text = None;
+            }
+        });
         self.color_picker.begin_hex_typing();
         cx.notify();
     }
@@ -822,6 +827,11 @@ impl SnipOverlayView {
         cx: &mut Context<Self>,
     ) {
         self.ensure_focused(window, cx);
+        self.session.update(cx, |s, _| {
+            if let Some(ref mut td) = s.text_draft {
+                td.marked_text = None;
+            }
+        });
         if let Some((prev_id, prev_val)) =
             self.scrubber
                 .begin_pointer(id, f32::from(pos.x), f32::from(pos.y), current_value, spec)
@@ -1822,8 +1832,16 @@ impl Render for SnipOverlayView {
 
         let mon_bounds = self.monitor.logical_bounds;
         let local_rect = active_rect.and_then(|r| r.intersect(mon_bounds));
-        let desired_ime =
-            is_editing_text && !self.scrubber.is_typing() && !self.color_picker.is_hex_typing();
+        // Drive OS IME strictly from the currently active input's IME policy:
+        // ASCII-only inputs (HEX color picker, numeric scrubbers) ALWAYS suppress CJK IME,
+        // while inline canvas `TextDraft` enables full multilingual IME composition.
+        let desired_ime = if self.color_picker.is_hex_typing() {
+            self.color_picker.hex_allows_ime()
+        } else if self.scrubber.is_typing() {
+            self.scrubber.typing_allows_ime()
+        } else {
+            is_editing_text
+        };
         self.sync_ime_state(desired_ime, window, cx);
         if is_editing_text && !self.was_editing_text {
             self.was_editing_text = true;
