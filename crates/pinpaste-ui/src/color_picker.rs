@@ -3,9 +3,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ObjectFit, ParentElement, Pixels, Point, RenderImage, Styled, StyledImage, Window, canvas, div,
-    img, px, rgb, rgba,
+    AnyElement, Bounds, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, Styled, StyledImage,
+    Window, canvas, div, img, px, rgb, rgba,
 };
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::snip::BgraFrame;
@@ -316,6 +316,7 @@ impl ColorPickerState {
             .border_color(palette.toolbar_border)
             .bg(palette.toolbar_bg)
             .shadow_lg()
+            .cursor(CursorStyle::Arrow)
             .flex()
             .flex_col()
             .gap_2()
@@ -373,7 +374,7 @@ impl ColorPickerState {
             .overflow_hidden()
             .border_1()
             .border_color(palette.panel_border)
-            .cursor_pointer()
+            .cursor_crosshair()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -443,7 +444,7 @@ impl ColorPickerState {
             .rounded_full()
             .border_1()
             .border_color(palette.panel_border)
-            .cursor_pointer()
+            .cursor_ew_resize()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -533,7 +534,7 @@ impl ColorPickerState {
                         })
                         .flex()
                         .items_center()
-                        .cursor_pointer()
+                        .cursor_text()
                         .text_size(px(11.0))
                         .text_color(palette.text_primary)
                         .on_mouse_down(

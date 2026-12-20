@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement,
-    Styled, StyledImage, WeakEntity, Window, div, img, px, rgb, rgba,
+    AnyElement, Context, CursorStyle, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent,
+    StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, div, img, px, rgb, rgba,
 };
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationStyle,
@@ -30,6 +30,7 @@ use crate::actions::{
     ResetPinScale, RotatePinCcw, RotatePinCw, SavePin, SavePinAs, TogglePinAnnotate,
     TogglePinColorFormat, TogglePinColorPicker, TogglePinThumbnail, UndoPinAnnotation,
 };
+use crate::cursor::{annotation_handle_cursor, render_live_tool_reticle, tool_canvas_cursor};
 use crate::gpui_compat;
 use crate::icons::{Icon, build_tooltip};
 use crate::snip::canvas_layer::{
@@ -58,6 +59,7 @@ pub struct PinWindowView {
     redaction_preview: LiveRedactionPreview,
     text_fx_cache: LiveTextEffectsCache,
     hover_local: Option<(f32, f32)>,
+    bar_hovered: bool,
     hud_message: Option<String>,
     hud_generation: u64,
     annotating: bool,
@@ -97,6 +99,7 @@ impl PinWindowView {
             redaction_preview: LiveRedactionPreview::default(),
             text_fx_cache: LiveTextEffectsCache::default(),
             hover_local: None,
+            bar_hovered: false,
             hud_message: None,
             hud_generation: 0,
             annotating: false,
@@ -591,9 +594,64 @@ impl PinWindowView {
             self.update_pin_annotation(local, tol, event.modifiers.shift, event.modifiers.alt, cx);
             return;
         }
-        if self.pin.read(cx).color_picker_active {
+        if self.annotating || self.pin.read(cx).color_picker_active {
             cx.notify();
         }
+    }
+
+    fn resolve_pin_cursor(&self, window: &Window, cx: &Context<Self>) -> CursorStyle {
+        let pin = self.pin.read(cx);
+        if pin.click_through {
+            return CursorStyle::Arrow;
+        }
+        if pin.color_picker_active && !pin.thumbnail_mode && !self.annotating {
+            return CursorStyle::Crosshair;
+        }
+        if self.annotating && !pin.thumbnail_mode {
+            if self.annotate_drag_start.is_some() {
+                if self.active_tool == AnnotationTool::Select {
+                    if let Some(handle) = self.transform_handle {
+                        let rot = self
+                            .moving_before
+                            .as_ref()
+                            .map(|it| it.rotation_rad)
+                            .unwrap_or(0.0);
+                        return annotation_handle_cursor(handle, rot, true);
+                    }
+                    if self.moving_before.is_some() {
+                        return CursorStyle::ClosedHand;
+                    }
+                }
+                return tool_canvas_cursor(self.active_tool);
+            }
+            if self.active_tool == AnnotationTool::Select {
+                if let Some((hx, hy)) = self.hover_local {
+                    let vp_w = f32::from(window.viewport_size().width).max(1.0);
+                    let (base_w, _) = Self::effective_base_size(pin);
+                    let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
+                    let local = Vec2::new(hx / display_scale, hy / display_scale);
+                    let tol = (10.0 / display_scale).clamp(4.0, 24.0);
+                    if let Some(sid) = pin.annotations.selected_id
+                        && let Some(item) = pin.annotations.items.iter().find(|i| i.id == sid)
+                        && let Some(handle) = item.hit_test_handle(local, tol)
+                    {
+                        return annotation_handle_cursor(handle, item.rotation_rad, false);
+                    }
+                    if pin
+                        .annotations
+                        .items
+                        .iter()
+                        .rev()
+                        .any(|i| i.hit_test(local, tol))
+                    {
+                        return CursorStyle::OpenHand;
+                    }
+                }
+                return CursorStyle::Arrow;
+            }
+            return tool_canvas_cursor(self.active_tool);
+        }
+        CursorStyle::OpenHand
     }
 
     fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1303,6 +1361,7 @@ impl PinWindowView {
         ];
 
         let mut bar = div()
+            .id("pin-mini-annotate-bar")
             .absolute()
             .left(px(6.0))
             .right(px(6.0))
@@ -1314,10 +1373,17 @@ impl PinWindowView {
             .border_color(palette.toolbar_border)
             .bg(palette.toolbar_bg)
             .shadow_md()
+            .cursor(CursorStyle::Arrow)
             .flex()
             .flex_wrap()
             .items_center()
             .gap_0p5()
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                if this.bar_hovered != *hovered {
+                    this.bar_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -1773,9 +1839,11 @@ impl Render for PinWindowView {
             palette.pin_border
         };
 
+        let pin_cursor = self.resolve_pin_cursor(window, cx);
         let mut container = div()
             .key_context(CTX_PIN_WINDOW)
             .track_focus(&self.focus_handle)
+            .cursor(pin_cursor)
             .relative()
             .size_full()
             .overflow_hidden()
@@ -2004,6 +2072,25 @@ impl Render for PinWindowView {
                 window,
             ) {
                 container = container.child(layer);
+            }
+        }
+
+        // Live scaled brush / mosaic / eraser / step-badge cursor reticle while annotating a pin.
+        if self.annotating
+            && !thumbnail_mode
+            && !self.bar_hovered
+            && let Some((hx, hy)) = self.hover_local
+        {
+            let vp_w = f32::from(window.viewport_size().width).max(1.0);
+            let display_scale = (vp_w / eff_base_w.max(1.0)).max(0.05);
+            if let Some(reticle) = render_live_tool_reticle(
+                hx,
+                hy,
+                self.active_tool,
+                self.annotate_style,
+                display_scale,
+            ) {
+                container = container.child(reticle);
             }
         }
 

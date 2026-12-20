@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ObjectFit, ParentElement, Rgba, StatefulInteractiveElement, Styled, StyledImage, Window, div,
-    img, px, rgb, rgba,
+    AnyElement, Context, CursorStyle, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ObjectFit, ParentElement, Rgba, StatefulInteractiveElement,
+    Styled, StyledImage, Window, div, img, px, rgb, rgba,
 };
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationTool, ArrowStyle, MosaicEffect, MosaicShape, ShapeFillMode,
@@ -493,13 +493,18 @@ pub fn render_snip_toolbar(
         );
 
     let mut wrapper = div()
+        .id("snip-toolbar-wrapper")
         .absolute()
         .left(px(left))
         .top(px(top))
+        .cursor(CursorStyle::Arrow)
         .flex()
         .flex_col()
         .items_start()
         .gap_1()
+        .on_hover(cx.listener(|this, hovered, _, cx| {
+            this.set_pointer_over_toolbar(*hovered, cx);
+        }))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -530,10 +535,15 @@ pub fn render_snip_toolbar(
             .shadow_md();
 
         let uses_color = !matches!(tool, AnnotationTool::Mosaic | AnnotationTool::GaussianBlur);
-        let dual_color = tool.supports_dual_color();
+        let is_text_tool = tool == AnnotationTool::Text;
+        let show_fill_target = if is_text_tool {
+            current_style.text_bg != TextBackground::None
+        } else {
+            tool.supports_dual_color()
+        };
         let has_outline = tool.supports_outline();
         let active_target = match color_target {
-            ColorTarget::Fill if !dual_color => ColorTarget::Stroke,
+            ColorTarget::Fill if !show_fill_target => ColorTarget::Stroke,
             ColorTarget::Outline if !has_outline => ColorTarget::Stroke,
             other => other,
         };
@@ -637,14 +647,70 @@ pub fn render_snip_toolbar(
             }))
         };
 
-        // 1. Color Target Switcher (Stroke / Fill / Outer Border)
-        if dual_color || has_outline {
+        // 1. Color Target Switcher (Stroke / Fill / Outer Border; Text hides Background when TextBg::None)
+        if show_fill_target || has_outline {
             let stroke_hex = color_to_u32(current_style.color);
             let fill_hex = color_to_u32(current_style.fill_color);
             let outline_hex = color_to_u32(current_style.outline_color);
             let is_stroke = active_target == ColorTarget::Stroke;
             let is_fill = active_target == ColorTarget::Fill;
             let is_outline = active_target == ColorTarget::Outline;
+            let stroke_tip = if is_text_tool {
+                tb.color_text.clone()
+            } else {
+                tb.color_stroke.clone()
+            };
+
+            let stroke_glyph = if is_text_tool {
+                // Classic editor "A" with live color bar underneath — unmistakably Text Color!
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .line_height(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if is_stroke {
+                                palette.control_active_text
+                            } else {
+                                palette.text_primary
+                            })
+                            .child("A"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(1.0))
+                            .w(px(12.0))
+                            .h(px(3.0))
+                            .rounded_full()
+                            .bg(rgb(stroke_hex))
+                            .border_1()
+                            .border_color(rgba(0x00000038)),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(palette.panel_border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(px(11.0))
+                            .h(px(11.0))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgb(stroke_hex)),
+                    )
+                    .into_any_element()
+            };
 
             let mut target_box = seg_box().child(
                 div()
@@ -668,7 +734,7 @@ pub fn render_snip_toolbar(
                     .justify_center()
                     .cursor_pointer()
                     .tooltip_show_delay(TOOLTIP_DELAY)
-                    .tooltip(build_tooltip(tb.color_stroke.clone(), None, palette))
+                    .tooltip(build_tooltip(stroke_tip, None, palette))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -676,28 +742,56 @@ pub fn render_snip_toolbar(
                             this.set_color_target(ColorTarget::Stroke, cx);
                         }),
                     )
-                    .child(
-                        div()
-                            .w(px(14.0))
-                            .h(px(14.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(palette.panel_border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(11.0))
-                                    .h(px(11.0))
-                                    .rounded_full()
-                                    .border_2()
-                                    .border_color(rgb(stroke_hex)),
-                            ),
-                    ),
+                    .child(stroke_glyph),
             );
 
-            if dual_color {
+            if show_fill_target {
+                let fill_tip = if is_text_tool {
+                    tb.color_text_bg.clone()
+                } else {
+                    tb.color_fill.clone()
+                };
+                let fill_glyph = if is_text_tool {
+                    // Rounded background card swatch — clearly represents Text Background pill color.
+                    div()
+                        .w(px(14.0))
+                        .h(px(11.0))
+                        .rounded(px(3.0))
+                        .bg(rgb(fill_hex))
+                        .border_1()
+                        .border_color(palette.panel_border)
+                        .into_any_element()
+                } else if current_style.has_fill() {
+                    div()
+                        .w(px(12.0))
+                        .h(px(12.0))
+                        .rounded_full()
+                        .bg(rgb(fill_hex))
+                        .border_1()
+                        .border_color(palette.panel_border)
+                        .into_any_element()
+                } else {
+                    // Hollow shape: show subtle dimmed ring with dot so user knows fill is currently off
+                    // (clicking any color swatch while Fill is selected auto-enables StrokeAndFill).
+                    div()
+                        .w(px(12.0))
+                        .h(px(12.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(palette.text_muted)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(px(5.0))
+                                .h(px(5.0))
+                                .rounded_full()
+                                .bg(rgb(fill_hex))
+                                .opacity(0.45),
+                        )
+                        .into_any_element()
+                };
                 target_box = target_box.child(
                     div()
                         .id("snip-target-fill")
@@ -720,7 +814,7 @@ pub fn render_snip_toolbar(
                         .justify_center()
                         .cursor_pointer()
                         .tooltip_show_delay(TOOLTIP_DELAY)
-                        .tooltip(build_tooltip(tb.color_fill.clone(), None, palette))
+                        .tooltip(build_tooltip(fill_tip, None, palette))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -728,15 +822,7 @@ pub fn render_snip_toolbar(
                                 this.set_color_target(ColorTarget::Fill, cx);
                             }),
                         )
-                        .child(
-                            div()
-                                .w(px(12.0))
-                                .h(px(12.0))
-                                .rounded_full()
-                                .bg(rgb(fill_hex))
-                                .border_1()
-                                .border_color(palette.panel_border),
-                        ),
+                        .child(fill_glyph),
                 );
             }
 
@@ -817,6 +903,20 @@ pub fn render_snip_toolbar(
                 let hex = color_to_u32(color);
                 let hex_label = format!("#{hex:06X}");
                 let target = active_target;
+                let luma = 0.299 * color.r as f32 + 0.587 * color.g as f32 + 0.114 * color.b as f32;
+                let dot_border = if is_active {
+                    if palette.is_dark && luma < 45.0 {
+                        rgba(0xFFFFFF44)
+                    } else {
+                        rgba(0x00000038)
+                    }
+                } else if !palette.is_dark && luma > 215.0 {
+                    rgba(0x00000044)
+                } else if palette.is_dark && luma < 45.0 {
+                    rgba(0xFFFFFF44)
+                } else {
+                    palette.panel_border
+                };
                 // Double-ring active indicator (outer accent ring + dark/light toolbar gap + inner dot)
                 // so Pure White on dark theme and Pure Black on light theme are 100% unmistakable!
                 swatch_group = swatch_group.child(
@@ -856,11 +956,7 @@ pub fn render_snip_toolbar(
                                 .rounded_full()
                                 .bg(rgb(hex))
                                 .border_1()
-                                .border_color(if is_active {
-                                    rgba(0x00000038)
-                                } else {
-                                    palette.panel_border
-                                }),
+                                .border_color(dot_border),
                         ),
                 );
             }
@@ -1421,6 +1517,7 @@ pub fn render_snip_toolbar(
                                     this.update_style_and_persist(cx, |st| {
                                         st.text_bg = TextBackground::None;
                                     });
+                                    this.reset_fill_target_if_hidden(cx);
                                 }),
                             ))
                             .child(make_icon_seg_btn(

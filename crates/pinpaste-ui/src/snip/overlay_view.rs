@@ -3,19 +3,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, ScrollEvent,
-    Styled, StyledImage, UTF16Selection, Window, canvas, div, img, point, px, rgb, rgba, size,
+    Bounds, Context, CursorStyle, ElementInputHandler, Entity, EntityInputHandler, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage,
+    ScrollEvent, Styled, StyledImage, UTF16Selection, Window, canvas, div, img, point, px, rgb,
+    rgba, size,
 };
 use pinpaste_core::annotation::{
     AnnotationStyle, AnnotationTool, MosaicEffect, ShapeFillMode, TextBackground, TextEffect,
     color_distance, contrasting_text_effect_color, estimate_text_line_width,
 };
 use pinpaste_core::color::Rgba8;
-use pinpaste_core::geometry::{LogicalPoint, MonitorInfo};
+use pinpaste_core::geometry::{LogicalPoint, MonitorInfo, Vec2};
 use pinpaste_core::snip::{
     BgraFrame, ResizeHandle, SnipDragMode, SnipPhase, SnipSession, TextDraft,
+    hit_test_resize_handle,
 };
 
 use crate::actions::{
@@ -28,6 +30,9 @@ use crate::actions::{
     SelectToolText, ToggleColorFormat, UndoAnnotation,
 };
 use crate::color_picker::{ColorPickerState, HexKeyOutcome};
+use crate::cursor::{
+    annotation_handle_cursor, render_live_tool_reticle, resize_handle_cursor, tool_canvas_cursor,
+};
 use crate::gpui_compat;
 use crate::scrubber::{
     ScrubKeyOutcome, ScrubPointerEnd, ScrubberSpec, ScrubberState, scroll_delta_y,
@@ -53,6 +58,7 @@ pub struct SnipOverlayView {
     scrubber: ScrubberState<SnipScrubberId>,
     color_picker: ColorPickerState,
     color_target: ColorTarget,
+    pointer_over_toolbar: bool,
     last_ime_enabled: bool,
     was_editing_text: bool,
     caret_visible: bool,
@@ -88,6 +94,7 @@ impl SnipOverlayView {
             scrubber: ScrubberState::default(),
             color_picker: ColorPickerState::default(),
             color_target: ColorTarget::Stroke,
+            pointer_over_toolbar: false,
             last_ime_enabled: false,
             was_editing_text: false,
             caret_visible: true,
@@ -156,6 +163,98 @@ impl SnipOverlayView {
                 .map(|it| it.tool_kind()),
             Some(AnnotationTool::Eraser) => None,
             other => other,
+        }
+    }
+
+    pub(crate) fn set_pointer_over_toolbar(&mut self, over: bool, cx: &mut Context<Self>) {
+        if self.pointer_over_toolbar != over {
+            self.pointer_over_toolbar = over;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_fill_target_if_hidden(&mut self, cx: &mut Context<Self>) {
+        if self.color_target == ColorTarget::Fill {
+            self.set_color_target(ColorTarget::Stroke, cx);
+        }
+    }
+
+    fn resolve_canvas_cursor(&self, cx: &Context<Self>) -> CursorStyle {
+        if self.scrubber.is_dragging() {
+            return CursorStyle::ResizeUpDown;
+        }
+        if self.color_picker.is_dragging() {
+            return CursorStyle::Crosshair;
+        }
+        let s = self.session.read(cx);
+        match s.phase {
+            SnipPhase::HoverDetect | SnipPhase::DragSelecting => CursorStyle::Crosshair,
+            SnipPhase::Editing => {
+                let Some(sel) = s.selection else {
+                    return CursorStyle::Crosshair;
+                };
+                if let Some(dm) = s.drag_mode {
+                    return match dm {
+                        SnipDragMode::MoveSelection | SnipDragMode::MoveAnnotation => {
+                            CursorStyle::ClosedHand
+                        }
+                        SnipDragMode::ResizeSelection(h) => resize_handle_cursor(h, 0.0),
+                        SnipDragMode::TransformAnnotation(handle) => {
+                            let rot = s
+                                .annotations
+                                .selected_id
+                                .and_then(|sid| s.annotations.items.iter().find(|i| i.id == sid))
+                                .map(|it| it.rotation_rad)
+                                .unwrap_or(0.0);
+                            annotation_handle_cursor(handle, rot, true)
+                        }
+                        SnipDragMode::DrawAnnotation => s
+                            .active_tool
+                            .map(tool_canvas_cursor)
+                            .unwrap_or(CursorStyle::Crosshair),
+                        SnipDragMode::NewSelection | SnipDragMode::EraseAnnotation => {
+                            CursorStyle::Crosshair
+                        }
+                    };
+                }
+
+                let cursor = s.cursor_pos;
+                match s.active_tool {
+                    None => {
+                        if let Some(h) = hit_test_resize_handle(sel, cursor, 8.0) {
+                            resize_handle_cursor(h, 0.0)
+                        } else if sel.contains(cursor) {
+                            CursorStyle::OpenHand
+                        } else {
+                            CursorStyle::Crosshair
+                        }
+                    }
+                    Some(AnnotationTool::Select) => {
+                        if s.is_editing_text() {
+                            return CursorStyle::IBeam;
+                        }
+                        let local = Vec2::new(cursor.x - sel.x, cursor.y - sel.y);
+                        if let Some(sid) = s.annotations.selected_id
+                            && let Some(item) = s.annotations.items.iter().find(|i| i.id == sid)
+                            && let Some(handle) = item.hit_test_handle(local, 10.0)
+                        {
+                            return annotation_handle_cursor(handle, item.rotation_rad, false);
+                        }
+                        if s.annotations
+                            .items
+                            .iter()
+                            .rev()
+                            .any(|i| i.hit_test(local, 10.0))
+                        {
+                            CursorStyle::OpenHand
+                        } else {
+                            CursorStyle::Arrow
+                        }
+                    }
+                    Some(tool) => tool_canvas_cursor(tool),
+                }
+            }
+            SnipPhase::Committing => CursorStyle::Arrow,
         }
     }
 
@@ -1356,9 +1455,11 @@ impl Render for SnipOverlayView {
                 CTX_SNIP_OVERLAY
             };
 
+        let canvas_cursor = self.resolve_canvas_cursor(cx);
         let mut root = div()
             .key_context(key_ctx)
             .track_focus(&self.focus_handle)
+            .cursor(canvas_cursor)
             .relative()
             .size_full()
             .overflow_hidden()
@@ -1751,6 +1852,25 @@ impl Render for SnipOverlayView {
             )
         {
             root = root.child(mag);
+        }
+
+        // Live exact-diameter brush / highlighter / mosaic / eraser / step-badge cursor reticle.
+        if phase == SnipPhase::Editing
+            && !self.pointer_over_toolbar
+            && !self.color_picker.open
+            && !self.scrubber.is_dragging()
+            && mon_bounds.contains(cursor_pos)
+            && let (Some(sel), Some(tool)) = (selection, active_tool)
+            && sel.contains(cursor_pos)
+            && let Some(reticle) = render_live_tool_reticle(
+                cursor_pos.x - mon_bounds.x,
+                cursor_pos.y - mon_bounds.y,
+                tool,
+                current_style,
+                1.0,
+            )
+        {
+            root = root.child(reticle);
         }
 
         // Floating annotation toolbar once a selection is established in Editing phase.

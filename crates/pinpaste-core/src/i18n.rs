@@ -154,6 +154,8 @@ pub struct ToolbarStrings {
     pub text_fx_3d: String,
     pub color_stroke: String,
     pub color_fill: String,
+    pub color_text: String,
+    pub color_text_bg: String,
     pub color_outline: String,
     pub color_picker: String,
     pub recent_colors: String,

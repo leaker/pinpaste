@@ -47,9 +47,11 @@ fn capture_region_png(
         .capturer
         .list_monitors()
         .map_err(|e| format!("list_monitors: {e}"))?;
+    let center = LogicalPoint::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
     let mon = monitors
         .iter()
-        .find(|m| m.is_primary)
+        .find(|m| m.logical_bounds.contains(center))
+        .or_else(|| monitors.iter().find(|m| m.is_primary))
         .or_else(|| monitors.first())
         .ok_or("no primary monitor")?;
     #[cfg(target_os = "macos")]
@@ -545,7 +547,7 @@ async fn capture_all(
     sleep_ms(cx, 180).await;
     capture_region_png(
         platform,
-        LogicalRect::new(310.0, 440.0, 790.0, 460.0),
+        LogicalRect::new(310.0, 440.0, 790.0, 620.0),
         &out_dir.join("10l_snip_color_picker_popover.png"),
     )?;
     let _ = cx.update_window(ov0.into(), |view, _, cx| {
@@ -560,7 +562,24 @@ async fn capture_all(
             ov.open_color_picker_for_target(ColorTarget::Stroke, cx);
         });
     });
-    // Close popover cleanly before continuing
+    // 2d-1d. Live exact-diameter Mosaic brush cursor reticle on canvas
+    let _ = cx.update_window(ov0.into(), |_, w, cx| {
+        w.dispatch_action(Box::new(SelectToolMosaic), cx);
+    });
+    cx.update(|cx| {
+        let sess = snip.read(cx).active_session().expect("session");
+        sess.update(cx, |s, cx| {
+            s.cursor_pos = LogicalPoint::new(560.0, 440.0);
+            cx.notify();
+        });
+    });
+    sleep_ms(cx, 180).await;
+    capture_region_png(
+        platform,
+        LogicalRect::new(460.0, 360.0, 220.0, 160.0),
+        &out_dir.join("10m_snip_brush_cursor_reticle.png"),
+    )?;
+    // Restore Text tool & clean popover before continuing
     let _ = cx.update_window(ov0.into(), |_, w, cx| {
         w.dispatch_action(Box::new(SelectToolText), cx);
     });

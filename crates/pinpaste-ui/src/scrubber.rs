@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui::{
-    ElementId, InteractiveElement, ParentElement, ScrollDelta, Stateful,
+    CursorStyle, ElementId, InteractiveElement, ParentElement, ScrollDelta, Stateful,
     StatefulInteractiveElement, Styled, div, px,
 };
 
@@ -373,7 +373,11 @@ pub fn scrubber_pill(
                 s.bg(palette.surface_hover)
             }
         })
-        .cursor_ns_resize()
+        .cursor(if is_typing {
+            CursorStyle::IBeam
+        } else {
+            CursorStyle::ResizeUpDown
+        })
         .flex()
         .items_center()
         .justify_between()

@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod color_picker;
+pub mod cursor;
 pub mod gpui_compat;
 pub mod icons;
 pub mod permission_dialog;
