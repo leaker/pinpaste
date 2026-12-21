@@ -20,6 +20,13 @@
 		<string>zh-Hans</string>
 		<string>zh-Hant</string>
 		<string>ja</string>
+		<string>ko</string>
+		<string>de</string>
+		<string>es</string>
+		<string>fr</string>
+		<string>it</string>
+		<string>pt-BR</string>
+		<string>ru</string>
 	</array>
 	<key>CFBundleName</key>
 	<string>PinPaste</string>

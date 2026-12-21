@@ -6,11 +6,14 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
+import plistlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -48,6 +51,26 @@ def make_synthetic_manifest(
     manifest_path = directory / "build-manifest.json"
     manifest_path.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
     return manifest_path
+
+
+class LocaleParityTests(unittest.TestCase):
+    def test_app_and_packages_match_site_languages(self):
+        root = SCRIPT_DIR.parents[1]
+        languages = json.loads((SCRIPT_DIR / "languages.json").read_text(encoding="utf-8"))
+        tags = {tag for tag, _ in languages.values()}
+        info = plistlib.loads((root / "assets/platform/macos/Info.plist").read_bytes())
+        self.assertCountEqual(info["CFBundleLocalizations"], tags)
+
+        manifest = ET.parse(root / "packaging/store/AppxManifest.xml")
+        codes = {file.stem for file in (root / "assets/locales").glob("*.toml")}
+        self.assertCountEqual(
+            [item.attrib["Language"] for item in manifest.findall("./{*}Resources/{*}Resource")],
+            codes,
+        )
+        aliases = {"zh-CN": "zh-Hans", "zh-TW": "zh-Hant", "pt-BR": "pt-BR"}
+        self.assertCountEqual([aliases.get(c, c.split("-")[0]) for c in codes], tags)
+        registry = (root / "crates/pinpaste-core/src/i18n.rs").read_text(encoding="utf-8")
+        self.assertCountEqual(re.findall(r'^\s*code: "([^"]+)",', registry, re.M), codes)
 
 
 class SiteBuildAndVerifyTests(unittest.TestCase):

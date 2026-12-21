@@ -17,3 +17,5 @@ else
     rm -f "$resources/Assets.car"
 fi
 cp assets/icons/PinPaste.icns LICENSE assets/fonts/LICENSE-OFL.txt "$resources/"
+
+python3 packaging/macos/localize.py "$app/Contents"
