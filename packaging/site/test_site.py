@@ -60,6 +60,29 @@ class SiteBuildAndVerifyTests(unittest.TestCase):
         errors = verify_site.verify_site(self.site_dir, root=self.repo, mode="staged")
         self.assertEqual(errors, [])
 
+    def test_store_rollouts_do_not_require_direct_downloads(self) -> None:
+        from unittest.mock import patch
+
+        template = (self.site_dir / "index.html").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            index = pathlib.Path(tmp) / "index.html"
+            for mac, win in [("1234567890", ""), ("", "9ABCDEFGHIJK"), ("1234567890", "9ABCDEFGHIJK")]:
+                with self.subTest(mac=mac, win=win), patch.multiple(
+                    build_site, MAC_STORE_ID=mac, MICROSOFT_STORE_ID=win
+                ):
+                    block = build_site.render_downloads_block(mode="staged", version=self.version)
+                    self.assertEqual("apps.apple.com" in block, bool(mac))
+                    self.assertEqual("apps.microsoft.com" in block, bool(win))
+                    self.assertNotIn("Coming soon", block)
+                    index.write_text(build_site.inject_downloads_into_html(
+                        template, mode="staged", rendered_block=block
+                    ))
+                    self.assertEqual(verify_site.verify_site(self.site_dir, index_path=index), [])
+                    index.write_text(build_site.inject_downloads_into_html(
+                        template, mode="staged", rendered_block=""
+                    ))
+                    self.assertTrue(verify_site.verify_site(self.site_dir, index_path=index))
+
     def test_privacy_and_support_sibling_pages_exist(self) -> None:
         self.assertTrue((self.site_dir / "privacy" / "index.html").is_file())
         self.assertTrue((self.site_dir / "support" / "index.html").is_file())

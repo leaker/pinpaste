@@ -495,8 +495,12 @@ def verify_site(
 
     release_dl_anchors: list[dict[str, str]] = []
 
+    pending_stores = set(build_site.published_stores().values())
     for anchor in inspector.anchors:
         href = anchor.get("href", "").strip()
+        if href in pending_stores:
+            pending_stores.remove(href)
+            continue
         classes = set(anchor.get("class", "").split())
         if not href or href == "#":
             errors.append(f"Empty or placeholder <a href={href!r}> is forbidden")
@@ -568,6 +572,9 @@ def verify_site(
                     errors.append(f"Broken local fragment {href!r}")
         else:
             errors.append(f"Unrecognized relative or protocol-relative link: {href!r}")
+
+    if pending_stores:
+        errors.append(f"Missing published storefront links: {sorted(pending_stores)}")
 
     if mode == "staged":
         if inspector.pkg_sha256_attrs or inspector.pkg_size_attrs:

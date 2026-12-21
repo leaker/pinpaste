@@ -491,6 +491,24 @@ def load_and_validate_manifest(
     return version, ordered
 
 
+# Add only product IDs verified on the public storefront. Either can ship first.
+MAC_STORE_ID = ""
+MICROSOFT_STORE_ID = ""
+
+
+def published_stores() -> dict[str, str]:
+    stores = {}
+    if MAC_STORE_ID:
+        if not re.fullmatch(r"[1-9][0-9]+", MAC_STORE_ID):
+            raise ValueError("Invalid Mac App Store product ID")
+        stores["Mac App Store"] = f"https://apps.apple.com/app/id{MAC_STORE_ID}"
+    if MICROSOFT_STORE_ID:
+        if not re.fullmatch(r"[A-Z0-9]{12}", MICROSOFT_STORE_ID):
+            raise ValueError("Invalid Microsoft Store product ID")
+        stores["Microsoft Store"] = f"https://apps.microsoft.com/detail/{MICROSOFT_STORE_ID}"
+    return stores
+
+
 def render_downloads_block(
     *,
     mode: str,
@@ -500,6 +518,15 @@ def render_downloads_block(
 ) -> str:
     esc_ver = html.escape(version, quote=True)
     lines: list[str] = []
+
+    stores = published_stores()
+    if stores:
+        lines.append('      <div class="cta-row">')
+        for label, url in stores.items():
+            lines.append(f'        <a class="btn btn-primary" href="{url}">{label}</a>')
+        lines.append("      </div>")
+        if mode == "staged":
+            return "\n".join(lines)
 
     if mode == "staged":
         lines.extend(

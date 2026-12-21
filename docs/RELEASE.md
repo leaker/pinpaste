@@ -176,3 +176,18 @@ python3 -B packaging/site/verify_site.py "$stage" --mode release --manifest "$ma
 These commands do not deploy anything. Before enabling the site, verify
 the public release URLs serve the approved files. Keep the store installer,
 provisioning profile, signing keys and rehearsal packages out of the site.
+
+### Publishing an individual store listing
+
+Once a product page is publicly accessible and belongs to PinPaste, enter
+its product ID in `MAC_STORE_ID` or `MICROSOFT_STORE_ID` in
+`packaging/site/build_site.py`. Leave unpublished channels empty. Run
+`python3 -B packaging/site/build_site.py` while direct downloads are pending.
+After direct downloads launch, use the signed release procedure above instead.
+Both modes retain published store links.
+
+Run the website tests and verifier above. Preview the deployment plan with
+`cf deploy site --dry-run` and check the exact static files before publishing
+with `cf deploy site`. For a separate release stage use its directory instead
+of `site`. Verify the public homepage, both store links as applicable,
+`/privacy/` and `/support/` after deployment.
