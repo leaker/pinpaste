@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Support &amp; FAQ / 支持与常见问题 — PinPaste</title>
+  <meta name="description" content="PinPaste 1.0.0 Support, Shortcuts, Permissions Setup, and FAQ for macOS and Windows (English & 简体中文)." />
+  <meta name="theme-color" content="#1C1C1E" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
+  <link rel="canonical" href="https://pinpaste.top/support/" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --surface: #f5f5f7;
+      --surface-alt: #ececf0;
+      --border: #d8d8dd;
+      --divider: #e5e5ea;
+      --text: #18181b;
+      --text-secondary: #3f3f46;
+      --text-muted: #71717a;
+      --accent: #18181b;
+      --accent-text: #ffffff;
+      --emerald: #229a5b;
+      --emerald-bg: #dcfce7;
+      --emerald-ink: #166534;
+      --code-bg: #f4f4f6;
+      --radius: 12px;
+      --max-w: 880px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1c1c1e;
+        --surface: #242426;
+        --surface-alt: #2a2a2e;
+        --border: #3a3a3e;
+        --divider: #2e2e32;
+        --text: #f4f4f5;
+        --text-secondary: #ccccd2;
+        --text-muted: #8e8e93;
+        --accent: #f4f4f5;
+        --accent-text: #141416;
+        --emerald: #28a766;
+        --emerald-bg: #14532d;
+        --emerald-ink: #bbf7d0;
+        --code-bg: #141416;
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.66;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--divider);
+    }
+
+    .nav {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 14px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .nav-links {
+      display: inline-flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 0.92rem;
+    }
+
+    .nav-links a {
+      color: var(--text-secondary);
+      text-decoration: none;
+    }
+
+    .nav-links a[aria-current="page"] {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .nav-links a:hover {
+      color: var(--text);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .lang-switch {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+
+    .lang-switch button {
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      font: inherit;
+      font-size: 0.82rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .lang-switch button[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    main {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 36px 20px 64px;
+    }
+
+    .hero {
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--divider);
+      margin-bottom: 28px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--emerald-bg);
+      color: var(--emerald-ink);
+      margin-bottom: 12px;
+    }
+
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.9rem;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+
+    .meta {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+    }
+
+    .contact-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+      margin: 22px 0 32px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .card h3 {
+      margin: 0 0 6px;
+      font-size: 0.96rem;
+    }
+
+    .card p {
+      margin: 0;
+      font-size: 0.88rem;
+      color: var(--text-secondary);
+    }
+
+    section {
+      margin-bottom: 32px;
+    }
+
+    h2 {
+      font-size: 1.22rem;
+      margin: 0 0 12px;
+      letter-spacing: -0.01em;
+    }
+
+    p {
+      margin: 0 0 12px;
+      color: var(--text-secondary);
+    }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      color: var(--text-secondary);
+    }
+
+    li {
+      margin-bottom: 6px;
+    }
+
+    code, kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84em;
+      background: var(--code-bg);
+      border: 1px solid var(--divider);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--text);
+    }
+
+    kbd {
+      border-bottom-width: 2px;
+      font-weight: 600;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0 16px;
+      font-size: 0.89rem;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    td {
+      color: var(--text-secondary);
+    }
+
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      margin-bottom: 10px;
+    }
+
+    summary {
+      font-weight: 600;
+      cursor: pointer;
+      color: var(--text);
+    }
+
+    details p, details ul {
+      margin-top: 10px;
+      margin-bottom: 4px;
+      font-size: 0.92rem;
+    }
+
+    a {
+      color: var(--text);
+      text-underline-offset: 3px;
+    }
+
+    footer {
+      border-top: 1px solid var(--divider);
+      padding: 24px 20px;
+      color: var(--text-muted);
+      font-size: 0.86rem;
+    }
+
+    .footer-inner {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .lang-block[hidden] {
+      display: none;
+    }
+
+    .bilingual-divider {
+      border: 0;
+      border-top: 1px dashed var(--border);
+      margin: 44px 0;
+    }
+
+    body:not([data-lang="both"]) .bilingual-divider {
+      display: none;
+    }
+  </style>
+</head>
+<body data-lang="both">
+  <header>
+    <nav class="nav" aria-label="Primary">
+      <a class="brand" href="https://pinpaste.top/">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="/icon.svg" alt="" width="26" height="26" />
+        </span>
+        <span>PinPaste</span>
+      </a>
+      <div class="nav-links">
+        <a href="/privacy/">Privacy / 隐私政策</a>
+        <a href="/support/" aria-current="page">Support / 支持与帮助</a>
+      </div>
+      <div class="lang-switch" role="group" aria-label="Language switcher">
+        <button type="button" data-set-lang="zh" aria-pressed="false">简体中文</button>
+        <button type="button" data-set-lang="en" aria-pressed="false">English</button>
+        <button type="button" data-set-lang="both" aria-pressed="true">双语</button>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <!-- ==================== SIMPLIFIED CHINESE ==================== -->
+    <article class="lang-block" data-lang-block="zh" lang="zh-Hans">
+      <div class="hero">
+        <span class="badge"><span class="badge-dot" aria-hidden="true"></span>PinPaste 1.0.0 · 免费支持</span>
+        <h1>支持与常见问题</h1>
+        <p class="meta">适用于 macOS 与 Windows · 开源免费、纯本地运行的截图、标注与置顶贴图工具</p>
+      </div>
+
+      <div class="contact-grid">
+        <div class="card">
+          <h3>反馈前请注意</h3>
+          <p>公开反馈前，请去除截图中的个人信息、密钥和私人消息。</p>
+        </div>
+        <div class="card">
+          <h3>Bug 反馈与功能建议</h3>
+          <p>欢迎在 <a href="https://github.com/leaker/pinpaste/issues" rel="noopener noreferrer">GitHub Issues</a> 提交复现步骤与系统信息。</p>
+        </div>
+        <div class="card">
+          <h3>隐私说明</h3>
+          <p>PinPaste 100% 离线运行、零遥测，详见 <a href="/privacy/">隐私政策</a>。</p>
+        </div>
+      </div>
+
+      <section>
+        <h2>快速上手</h2>
+        <ol>
+          <li>启动后，PinPaste 常驻顶部菜单栏（macOS）或系统托盘（Windows），不会占用 Dock / 任务栏。</li>
+          <li>按 <kbd>F1</kbd> 开始截图：悬停自动吸附可见窗口或拖拽框选区域，使用悬浮工具栏标注后，按 <kbd>Enter</kbd> 复制、<kbd>⌘/Ctrl+S</kbd> 快速保存，或按 <kbd>⌘/Ctrl+T</kbd> / 鼠标中键贴图到屏幕。</li>
+          <li>按 <kbd>F3</kbd> 将剪贴板中的图片、本地图片文件、纯文本、HTML 或色值（<code>#RRGGBB</code> / <code>rgb(...)</code>）转为始终置顶的悬浮贴图。</li>
+          <li>点击菜单栏 / 托盘图标 → <strong>偏好设置...</strong> 可自由修改界面语言、深浅主题、快速保存目录与全部全局快捷键。</li>
+        </ol>
+      </section>
+
+      <section>
+        <h2>常用默认快捷键</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>场景</th>
+              <th>快捷键</th>
+              <th>功能</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>全局</td>
+              <td><kbd>F1</kbd> / <kbd>F3</kbd></td>
+              <td>开始截图 / 将剪贴板内容贴图到屏幕</td>
+            </tr>
+            <tr>
+              <td>全局</td>
+              <td><kbd>Shift+F3</kbd> / <kbd>Shift+F4</kbd></td>
+              <td>显隐当前分组全部贴图 / 解除全部贴图鼠标穿透</td>
+            </tr>
+            <tr>
+              <td>截图中</td>
+              <td><kbd>Enter</kbd> / <kbd>⌘/Ctrl+C</kbd> / 双击</td>
+              <td>复制到剪贴板</td>
+            </tr>
+            <tr>
+              <td>截图中</td>
+              <td><kbd>⌘/Ctrl+S</kbd> / <kbd>⇧⌘/Ctrl+S</kbd></td>
+              <td>快速保存 / 另存为（PNG / JPEG / WebP）</td>
+            </tr>
+            <tr>
+              <td>截图中</td>
+              <td><kbd>⌘/Ctrl+T</kbd> / 鼠标中键</td>
+              <td>直接贴图到屏幕</td>
+            </tr>
+            <tr>
+              <td>截图中</td>
+              <td><kbd>O</kbd>（仅 macOS）</td>
+              <td>Apple Vision 本地离线 OCR 识字并复制</td>
+            </tr>
+            <tr>
+              <td>截图中</td>
+              <td><kbd>C</kbd> / <kbd>Shift</kbd> / <kbd>,</kbd> <kbd>.</kbd></td>
+              <td>复制色值 / 切换 HEX·RGB·HSL / 上下条截图历史</td>
+            </tr>
+            <tr>
+              <td>贴图上</td>
+              <td>滚轮 / <kbd>⌘/Ctrl</kbd>+滚轮 / <kbd>Space</kbd></td>
+              <td>以光标为中心缩放 / 调透明度 / 开关二次标注模式</td>
+            </tr>
+            <tr>
+              <td>贴图上</td>
+              <td><kbd>R</kbd> <kbd>⇧R</kbd> / <kbd>1</kbd> <kbd>2</kbd> / <kbd>T</kbd> / <kbd>0</kbd></td>
+              <td>旋转 90° / 水平与垂直翻转 / 缩略图模式 / 重置 100%</td>
+            </tr>
+            <tr>
+              <td>贴图上</td>
+              <td>右键 / <kbd>Esc</kbd> / <kbd>Del</kbd></td>
+              <td>贴图菜单（分组、鼠标穿透、保存等）/ 隐藏 / 销毁</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>常见问题（FAQ）</h2>
+
+        <details open>
+          <summary>macOS 截图时提示缺少权限或画面仅显示壁纸怎么办？</summary>
+          <p>请前往 <strong>系统设置 → 隐私与安全性 → 屏幕录制</strong>，开启 <strong>PinPaste</strong> 开关，然后完全退出并重新启动 PinPaste 即可生效。如您使用的是非商店直装版本且希望悬停吸附窗口内的单个 UI 控件，可按需同时开启<strong>辅助功能</strong>权限。</p>
+        </details>
+
+        <details>
+          <summary>按下 F1 或 F3 没有反应怎么办？</summary>
+          <p>这通常是由于系统功能键或其他软件已占用该全局快捷键（例如笔记本默认将 F1/F3 映射为亮度调节）。请点击菜单栏 / 托盘图标 → <strong>偏好设置... → 热键</strong>，点击 <strong>录制</strong> 绑定任意自定义组合键（如 <code>⌘+Shift+A</code> 或 <code>Alt+A</code>），即时生效。</p>
+        </details>
+
+        <details>
+          <summary>贴图开启「鼠标穿透」后点不到窗口，如何恢复？</summary>
+          <p>随时按下全局逃生快捷键 <kbd>Shift+F4</kbd>，或点击菜单栏 / 系统托盘图标并选择 <strong>解除所有贴图鼠标穿透</strong>。</p>
+        </details>
+
+        <details>
+          <summary>配置文件、贴图备份与快速保存目录在哪里？</summary>
+          <ul>
+            <li><strong>配置文件（<code>config.toml</code>）</strong>：Windows 位于 <code>%APPDATA%\pinpaste\PinPaste\config\config.toml</code>；macOS 直装版位于 <code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code>（Mac App Store 沙盒版位于 <code>~/Library/Containers/&lt;BundleID&gt;/Data/Library/Application Support/</code>）。</li>
+            <li><strong>快速保存目录</strong>：默认位于系统「图片」文件夹下的 <code>PinPaste</code> 目录，可在 <strong>偏好设置 → 输出</strong> 中修改或一键打开。</li>
+          </ul>
+        </details>
+
+        <details>
+          <summary>离线 OCR 识字支持哪些平台和语言？</summary>
+          <p>PinPaste 1.0.0 在 <strong>macOS</strong> 上通过系统原生 Apple Vision 引擎提供 100% 离线 OCR，支持简体中文、繁体中文、日文与英文。Windows 版本的离线 OCR 将在后续版本中提供。</p>
+        </details>
+
+        <details>
+          <summary>如何切换界面语言？</summary>
+          <p>打开 <strong>偏好设置 → 常规 → 界面语言</strong>，可选择跟随系统、简体中文、繁體中文、English 或 日本語，切换后界面与托盘菜单会即时更新。</p>
+        </details>
+      </section>
+
+      <section>
+        <h2>反馈问题时建议附带的信息</h2>
+        <p>为帮助我们更快定位问题，在邮件或 GitHub Issue 中请尽量附上：操作系统版本（如 macOS 15.x / Windows 11 24H2）、PinPaste 版本号（1.0.0）、安装来源（Mac App Store / Microsoft Store / GitHub）、显示器数量与缩放比例，以及复现步骤。</p>
+      </section>
+    </article>
+
+    <hr class="bilingual-divider" />
+
+    <!-- ==================== ENGLISH ==================== -->
+    <article class="lang-block" data-lang-block="en" lang="en">
+      <div class="hero">
+        <span class="badge"><span class="badge-dot" aria-hidden="true"></span>PinPaste 1.0.0 · Free Support</span>
+        <h1>Support &amp; Frequently Asked Questions</h1>
+        <p class="meta">For macOS &amp; Windows · Free, lightweight, 100% offline screenshot, annotation, and pin utility</p>
+      </div>
+
+      <div class="contact-grid">
+        <div class="card">
+          <h3>Before posting</h3>
+          <p>Remove personal information, keys and private messages before posting screenshots.</p>
+        </div>
+        <div class="card">
+          <h3>Bug Reports &amp; Ideas</h3>
+          <p>Open an issue on <a href="https://github.com/leaker/pinpaste/issues" rel="noopener noreferrer">GitHub Issues</a> with your OS version and repro steps.</p>
+        </div>
+        <div class="card">
+          <h3>Privacy Guarantee</h3>
+          <p>100% offline with zero telemetry. Read our <a href="/privacy/">Privacy Policy</a>.</p>
+        </div>
+      </div>
+
+      <section>
+        <h2>Quick Start</h2>
+        <ol>
+          <li>After launching, PinPaste stays quietly in your menu bar (macOS) or system tray (Windows) with no Dock or taskbar clutter.</li>
+          <li>Press <kbd>F1</kbd> to start a snip: hover to snap to a visible window or drag any region, mark it up using the floating toolbar, then press <kbd>Enter</kbd> to copy, <kbd>Cmd/Ctrl+S</kbd> to quick-save, or <kbd>Cmd/Ctrl+T</kbd> / middle-click to pin to screen.</li>
+          <li>Press <kbd>F3</kbd> to pin clipboard images, local image files, plain text, rich HTML, or color values (<code>#RRGGBB</code> / <code>rgb(...)</code>) as always-on-top floating windows.</li>
+          <li>Open the tray / menu bar icon → <strong>Preferences...</strong> to customize language, theme, save directory, and global hotkeys.</li>
+        </ol>
+      </section>
+
+      <section>
+        <h2>Default Shortcuts</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Context</th>
+              <th>Shortcut</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Global</td>
+              <td><kbd>F1</kbd> / <kbd>F3</kbd></td>
+              <td>Start snip / Pin clipboard content to screen</td>
+            </tr>
+            <tr>
+              <td>Global</td>
+              <td><kbd>Shift+F3</kbd> / <kbd>Shift+F4</kbd></td>
+              <td>Show or hide all pins in active group / Disable all click-through</td>
+            </tr>
+            <tr>
+              <td>Snipping</td>
+              <td><kbd>Enter</kbd> / <kbd>Cmd/Ctrl+C</kbd> / Double-click</td>
+              <td>Copy selection to clipboard</td>
+            </tr>
+            <tr>
+              <td>Snipping</td>
+              <td><kbd>Cmd/Ctrl+S</kbd> / <kbd>Shift+Cmd/Ctrl+S</kbd></td>
+              <td>Quick save / Save As (PNG, JPEG, WebP)</td>
+            </tr>
+            <tr>
+              <td>Snipping</td>
+              <td><kbd>Cmd/Ctrl+T</kbd> / Middle-click</td>
+              <td>Pin selection directly to screen</td>
+            </tr>
+            <tr>
+              <td>Snipping</td>
+              <td><kbd>O</kbd> (macOS)</td>
+              <td>Offline Apple Vision OCR text extraction to clipboard</td>
+            </tr>
+            <tr>
+              <td>Snipping</td>
+              <td><kbd>C</kbd> / <kbd>Shift</kbd> / <kbd>,</kbd> <kbd>.</kbd></td>
+              <td>Copy pixel color / Cycle HEX·RGB·HSL / Previous &amp; next history</td>
+            </tr>
+            <tr>
+              <td>Pin Window</td>
+              <td>Scroll / <kbd>Cmd/Ctrl</kbd>+Scroll / <kbd>Space</kbd></td>
+              <td>Zoom around cursor / Adjust opacity / Toggle in-place annotation</td>
+            </tr>
+            <tr>
+              <td>Pin Window</td>
+              <td><kbd>R</kbd> <kbd>Shift+R</kbd> / <kbd>1</kbd> <kbd>2</kbd> / <kbd>T</kbd> / <kbd>0</kbd></td>
+              <td>Rotate 90° / Flip H &amp; V / Thumbnail mode / Reset 100%</td>
+            </tr>
+            <tr>
+              <td>Pin Window</td>
+              <td>Right-click / <kbd>Esc</kbd> / <kbd>Del</kbd></td>
+              <td>Pin menu (groups, click-through, save) / Hide / Destroy</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Frequently Asked Questions</h2>
+
+        <details open>
+          <summary>Why does macOS ask for Screen Recording permission or only show my wallpaper?</summary>
+          <p>Open <strong>System Settings → Privacy &amp; Security → Screen Recording</strong>, toggle <strong>PinPaste</strong> on, and fully quit and reopen PinPaste. On direct (non-App Store) macOS builds, enabling <strong>Accessibility</strong> additionally unlocks hovering over individual UI controls inside windows.</p>
+        </details>
+
+        <details>
+          <summary>Nothing happens when I press F1 or F3.</summary>
+          <p>Another app or your OS function-key setting may already claim that shortcut. Click the tray / menu bar icon → <strong>Preferences... → Hotkeys</strong> and click <strong>Record</strong> to assign any custom key combination (for example <code>Cmd+Shift+A</code> or <code>Alt+A</code>). Changes apply immediately.</p>
+        </details>
+
+        <details>
+          <summary>I turned on Click-Through on a pin—how do I interact with it again?</summary>
+          <p>Press the global escape shortcut <kbd>Shift+F4</kbd>, or click the PinPaste tray / menu bar icon and choose <strong>Disable All Click-Through</strong>.</p>
+        </details>
+
+        <details>
+          <summary>Where are settings, pin backups, and quick-saved screenshots stored?</summary>
+          <ul>
+            <li><strong>Configuration (<code>config.toml</code>)</strong>: Windows at <code>%APPDATA%\pinpaste\PinPaste\config\config.toml</code>; macOS direct builds at <code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code> (Mac App Store sandboxed builds store files inside <code>~/Library/Containers/&lt;BundleID&gt;/Data/Library/Application Support/</code>).</li>
+            <li><strong>Quick Save Folder</strong>: Defaults to <code>Pictures/PinPaste</code> and can be changed or opened anytime from <strong>Preferences → Output</strong>.</li>
+          </ul>
+        </details>
+
+        <details>
+          <summary>Which platforms and languages support offline OCR?</summary>
+          <p>In PinPaste 1.0.0, 100% offline OCR is powered by Apple Vision on <strong>macOS</strong> and supports Simplified Chinese, Traditional Chinese, Japanese, and English. Native offline OCR for Windows is planned for a future release.</p>
+        </details>
+
+        <details>
+          <summary>How do I change the interface language?</summary>
+          <p>Go to <strong>Preferences → General → Language</strong> and choose System, 简体中文, 繁體中文, English, or 日本語. Both UI windows and tray menu labels update immediately.</p>
+        </details>
+      </section>
+
+      <section>
+        <h2>Reporting a Bug</h2>
+        <p>When reaching out via email or GitHub Issues, please include your OS version (e.g. macOS 15.x or Windows 11 24H2), PinPaste version (1.0.0), install source (Mac App Store, Microsoft Store, or GitHub), number of displays and DPI scaling, and steps to reproduce the issue.</p>
+      </section>
+    </article>
+  </main>
+
+  <footer>
+    <div class="footer-inner">
+      <span>© 2026 PinPaste · Apache-2.0 Open Source</span>
+      <span><a href="/privacy/">Privacy</a> · <a href="/support/">Support</a> · <a href="https://github.com/leaker/pinpaste" rel="noopener noreferrer">GitHub</a></span>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var buttons = document.querySelectorAll('[data-set-lang]');
+      var blocks = document.querySelectorAll('[data-lang-block]');
+
+      function applyLang(mode) {
+        if (mode !== 'zh' && mode !== 'en' && mode !== 'both') mode = 'both';
+        document.body.setAttribute('data-lang', mode);
+        document.documentElement.lang = mode === 'en' ? 'en' : 'zh-Hans';
+        blocks.forEach(function (el) {
+          var b = el.getAttribute('data-lang-block');
+          el.hidden = mode !== 'both' && b !== mode;
+        });
+        buttons.forEach(function (btn) {
+          btn.setAttribute('aria-pressed', String(btn.getAttribute('data-set-lang') === mode));
+        });
+      }
+
+      var params = new URLSearchParams(window.location.search);
+      var q = (params.get('lang') || '').toLowerCase();
+      if (q === 'en' || q === 'en-us') applyLang('en');
+      else if (q === 'zh' || q === 'zh-cn' || q === 'zh-hans') applyLang('zh');
+      else applyLang('both');
+
+      buttons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          applyLang(btn.getAttribute('data-set-lang'));
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
