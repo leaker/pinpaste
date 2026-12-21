@@ -2279,6 +2279,10 @@ impl Render for SnipOverlayView {
                         &self.source_frame,
                         &self.monitor,
                         sel,
+                        matches!(
+                            drag_mode,
+                            Some(SnipDragMode::MoveSelection | SnipDragMode::ResizeSelection(_))
+                        ),
                         &s_ref.annotations.items,
                         s_ref.annotations.draft.as_ref(),
                         selected_id,

@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -100,15 +100,15 @@ impl LiveRedactionPreview {
 
     /// Synchronize sparse `128x128` committed + active draft GPU redaction tiles for `SnipOverlayView`.
     ///
-    /// Anchors the `128x128` tile grid to the static full-monitor frame `(0, 0, W, H)` and clips
-    /// visible tiles to `local_sel` on the GPU (`overflow_hidden`), so panning (`Space`+drag) or
-    /// resizing `selection` preserves 100% of filtered tiles and Metal textures at 0.0ms cost!
+    /// Use the same pixel grid and edge samples as export for a single-screen selection.
+    /// While dragging the selection, keep the current texture grid and change only its clip.
     #[allow(clippy::too_many_arguments)]
     pub fn render_for_snip(
         &mut self,
         source_frame: &Arc<BgraFrame>,
         monitor: &MonitorInfo,
         selection: LogicalRect,
+        dragging_selection: bool,
         raw_items: &[AnnotationItem],
         draft: Option<&AnnotationItem>,
         selected_id: Option<AnnotationId>,
@@ -138,53 +138,81 @@ impl LiveRedactionPreview {
         }
 
         let src_ptr = Arc::as_ptr(source_frame) as usize;
-        let full_mon = PhysicalRect::new(0, 0, source_frame.width, source_frame.height);
-        let shift_x = selection.x - monitor.logical_bounds.x;
-        let shift_y = selection.y - monitor.logical_bounds.y;
         let scale = monitor.scale_factor.max(0.25);
         let inv_scale = 1.0 / scale;
+        let full = PhysicalRect::new(0, 0, source_frame.width, source_frame.height);
+        let selection_crop = monitor
+            .logical_rect_to_local_physical(selection)
+            .filter(|r| {
+                local_sel == selection
+                    && r.x as u32 + r.width <= source_frame.width
+                    && r.y as u32 + r.height <= source_frame.height
+            });
+        let crop = if dragging_selection && self.source_ptr == src_ptr {
+            self.crop_rect.unwrap_or(full)
+        } else {
+            selection_crop.unwrap_or(full)
+        };
+        let (shift_x, shift_y) = if selection_crop == Some(crop) {
+            (0., 0.)
+        } else {
+            (
+                selection.x - monitor.logical_bounds.x - crop.x as f32 * inv_scale,
+                selection.y - monitor.logical_bounds.y - crop.y as f32 * inv_scale,
+            )
+        };
 
-        if self.source_ptr != src_ptr || self.crop_rect != Some(full_mon) {
+        if self.source_ptr != src_ptr || self.crop_rect != Some(crop) {
             self.clear_all(window);
             self.source_ptr = src_ptr;
-            self.crop_rect = Some(full_mon);
+            self.crop_rect = Some(crop);
             self.filter_cache.clear();
         }
 
-        // 1. Committed redactions layer: O(1) invariant screen-space signature check!
-        let comm_sig = hash_committed_redactions(src_ptr, full_mon, shift_x, shift_y, scale, items);
+        // Keep unchanged redactions on the GPU.
+        let comm_sig = hash_committed_redactions(src_ptr, crop, shift_x, shift_y, scale, items);
         if self.committed_sig != comm_sig {
             self.committed_sig = comm_sig;
             let phys_committed = collect_scaled_redactions(items, None, shift_x, shift_y, scale);
             if self.incremental.sync_committed_in_crop(
                 source_frame,
-                full_mon,
+                crop,
                 &phys_committed,
                 &mut self.filter_cache,
             ) {
+                // Promoted CPU tiles retain their generation, so the GPU texture can move too.
+                for (coord, entry) in self.draft_gpu_tiles.drain() {
+                    if self
+                        .incremental
+                        .committed_tiles()
+                        .get(&coord)
+                        .is_some_and(|t| t.generation == entry.0)
+                    {
+                        if let Some((_, _, old)) = self.committed_gpu_tiles.insert(coord, entry) {
+                            let _ = window.drop_image(old);
+                        }
+                    } else {
+                        let _ = window.drop_image(entry.2);
+                    }
+                }
                 sync_gpu_tile_map_xy(
                     &mut self.committed_gpu_tiles,
                     self.incremental
                         .committed_tiles()
                         .iter()
                         .map(|(&coord, t)| (coord, t.rect, t.generation, t.pixels.as_slice())),
-                    full_mon,
+                    crop,
                     inv_scale,
                     inv_scale,
                     window,
                 );
-                // Committed layer changed -> invalidate cached draft GPU tiles so they re-seed cleanly.
-                for (_, (_, _, old)) in self.draft_gpu_tiles.drain() {
-                    let _ = window.drop_image(old);
-                }
                 self.draft_sig = 0;
             }
         }
 
-        // 2. Active draft stroke layer: only 1-2 dirty 128x128 (64 KB) tiles upload per pointer move!
+        // Upload only the draft tiles whose generation changed.
         if let Some(draft_item) = active_draft {
-            let d_sig =
-                hash_single_redaction(src_ptr, full_mon, shift_x, shift_y, scale, draft_item);
+            let d_sig = hash_single_redaction(src_ptr, crop, shift_x, shift_y, scale, draft_item);
             if self.draft_sig != d_sig {
                 let mut scaled_draft = draft_item.clone();
                 if shift_x.abs() > 1e-4 || shift_y.abs() > 1e-4 {
@@ -193,7 +221,7 @@ impl LiveRedactionPreview {
                 let scaled_draft = scaled_draft.scaled(scale);
                 self.incremental.update_draft_in_crop(
                     source_frame,
-                    full_mon,
+                    crop,
                     &scaled_draft,
                     &mut self.filter_cache,
                 );
@@ -203,7 +231,7 @@ impl LiveRedactionPreview {
                         .draft_tiles()
                         .iter()
                         .map(|(&coord, t)| (coord, t.rect, t.generation, t.pixels.as_slice())),
-                    full_mon,
+                    crop,
                     inv_scale,
                     inv_scale,
                     window,
@@ -279,10 +307,10 @@ impl LiveRedactionPreview {
             self.draft_sig = 0;
         }
         if committed_changed || vp_changed {
-            if let Some((reg_rect, reg_frame)) =
-                self.incremental.extract_committed_region(source_frame)
-            {
+            if let Some(reg_rect) = self.incremental.committed_bounds() {
                 if (committed_changed || self.committed_image.is_none())
+                    && let Some((_, reg_frame)) =
+                        self.incremental.extract_committed_region(source_frame)
                     && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&reg_frame)
                     && let Some(old) = self.committed_image.replace(new_img)
                 {
@@ -429,9 +457,9 @@ fn sync_gpu_tile_map_xy<'a>(
     scale_y: f32,
     window: &mut Window,
 ) {
-    let mut keep = Vec::new();
+    let mut keep = HashSet::with_capacity(live_tiles.size_hint().0);
     for (coord, rect, gen_id, pixels) in live_tiles {
-        keep.push(coord);
+        keep.insert(coord);
         let x0 = (phys_crop.x + rect.x) as f32 * scale_x;
         let y0 = (phys_crop.y + rect.y) as f32 * scale_y;
         let x1 = (phys_crop.x + rect.x + rect.width as i32) as f32 * scale_x;
@@ -691,15 +719,15 @@ impl LiveVectorPathCache {
         ox: f32,
         oy: f32,
         items: &[AnnotationItem],
-    ) -> Vec<Arc<[VectorPaintOp]>> {
+    ) -> Vec<(usize, Arc<[VectorPaintOp]>)> {
         if items.is_empty() {
             self.entries.clear();
             return Vec::new();
         }
         let mut out = Vec::with_capacity(items.len());
-        let mut keep_ids = Vec::with_capacity(items.len());
+        let mut keep_ids = HashSet::with_capacity(items.len());
 
-        for item in items {
+        for (index, item) in items.iter().enumerate() {
             if item.is_redaction()
                 || matches!(
                     item.geometry,
@@ -715,7 +743,7 @@ impl LiveVectorPathCache {
             {
                 continue;
             }
-            keep_ids.push(item.id);
+            keep_ids.insert(item.id);
             let sig = hash_vector_item(item, ox, oy);
             let ops = match self.entries.get(&item.id) {
                 Some((cached_sig, cached_ops)) if *cached_sig == sig => Arc::clone(cached_ops),
@@ -727,7 +755,7 @@ impl LiveVectorPathCache {
                 }
             };
             if !ops.is_empty() {
-                out.push(ops);
+                out.push((index, ops));
             }
         }
 
@@ -983,7 +1011,7 @@ impl LiveTextEffectsCache {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn render_items<'a>(
+    fn render_items<'a>(
         &mut self,
         offset_x: f32,
         offset_y: f32,
@@ -992,11 +1020,11 @@ impl LiveTextEffectsCache {
         items: impl IntoIterator<Item = &'a AnnotationItem>,
         editing_id: Option<AnnotationId>,
         window: &mut Window,
-    ) -> Vec<AnyElement> {
-        let mut active_ids = Vec::new();
+    ) -> Vec<(usize, AnyElement)> {
+        let mut active_ids = HashSet::new();
         let mut elements = Vec::new();
 
-        for item in items {
+        for (index, item) in items.into_iter().enumerate() {
             if Some(item.id) == editing_id || !item.needs_rich_text_bitmap() {
                 continue;
             }
@@ -1005,7 +1033,7 @@ impl LiveTextEffectsCache {
                 AnnotationGeometry::StepNumber { center, .. } => *center,
                 _ => continue,
             };
-            active_ids.push(item.id);
+            active_ids.insert(item.id);
             let sig = hash_rich_text_item(item, display_scale, backing_scale, false);
 
             let needs_rebuild = self
@@ -1083,7 +1111,8 @@ impl LiveTextEffectsCache {
             if let Some((_, rel_rect, image)) = self.entries.get(&item.id) {
                 let ax = anchor.x * display_scale;
                 let ay = anchor.y * display_scale;
-                elements.push(
+                elements.push((
+                    index,
                     img(Arc::clone(image))
                         .object_fit(ObjectFit::Fill)
                         .absolute()
@@ -1092,7 +1121,7 @@ impl LiveTextEffectsCache {
                         .w(px(rel_rect.width))
                         .h(px(rel_rect.height))
                         .into_any_element(),
-                );
+                ));
             }
         }
 
@@ -1625,8 +1654,18 @@ pub fn render_pin_annotation_layers(
         return Vec::new();
     }
     let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
-    let scaled_items: Vec<AnnotationItem> = items.iter().map(|i| i.scaled(display_scale)).collect();
-    let scaled_draft = draft.map(|d| d.scaled(display_scale));
+    let scaled_items;
+    let scaled_draft;
+    let (items, draft) = if (display_scale - 1.0).abs() < f32::EPSILON {
+        (items, draft)
+    } else {
+        scaled_items = items
+            .iter()
+            .map(|i| i.scaled(display_scale))
+            .collect::<Vec<_>>();
+        scaled_draft = draft.map(|d| d.scaled(display_scale));
+        (scaled_items.as_slice(), scaled_draft.as_ref())
+    };
 
     render_items_internal(
         0.0,
@@ -1635,8 +1674,8 @@ pub fn render_pin_annotation_layers(
         vp_h,
         1.0,
         window.scale_factor().max(1.0),
-        &scaled_items,
-        scaled_draft.as_ref(),
+        items,
+        draft,
         selected_id,
         None,
         if is_rotating {
@@ -1648,6 +1687,30 @@ pub fn render_pin_annotation_layers(
         text_fx_cache,
         window,
     )
+}
+
+fn vector_layer(
+    offset_x: f32,
+    offset_y: f32,
+    sel_w: f32,
+    sel_h: f32,
+    spotlights: Vec<SpotlightCutoutSpec>,
+    groups: Vec<Arc<[VectorPaintOp]>>,
+    draft: Vec<VectorPaintOp>,
+) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            paint_spotlights(window, offset_x, offset_y, sel_w, sel_h, &spotlights);
+            for op in groups.iter().flat_map(|group| group.iter()).chain(&draft) {
+                op.paint(window);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1702,32 +1765,54 @@ fn render_items_internal(
         .vector_paths
         .resolve_draft(offset_x, offset_y, draft);
 
-    let has_canvas_work = !spotlights.is_empty()
-        || !committed_ops.is_empty()
-        || !draft_ops.is_empty()
-        || draft_redact_rect.is_some()
-        || selected_item.is_some();
+    // Keep foreground creation order identical to hit testing and export. A text bitmap
+    // splits two runs of vector paths, but consecutive paths share a single canvas.
+    let text_layers = text_fx_cache.render_items(
+        offset_x,
+        offset_y,
+        rich_text_scale,
+        backing_scale,
+        items.iter().chain(draft),
+        editing_text_id,
+        window,
+    );
+    let mut vectors = committed_ops.into_iter().peekable();
+    let mut backdrop = spotlights;
+    for (index, image) in text_layers {
+        let mut run = Vec::new();
+        while let Some((_, ops)) = vectors.next_if(|(i, _)| *i < index) {
+            run.push(ops);
+        }
+        if !run.is_empty() || !backdrop.is_empty() {
+            elements.push(vector_layer(
+                offset_x,
+                offset_y,
+                sel_w,
+                sel_h,
+                std::mem::take(&mut backdrop),
+                run,
+                Vec::new(),
+            ));
+        }
+        elements.push(image);
+    }
+    if !backdrop.is_empty() || vectors.peek().is_some() || !draft_ops.is_empty() {
+        elements.push(vector_layer(
+            offset_x,
+            offset_y,
+            sel_w,
+            sel_h,
+            backdrop,
+            vectors.map(|(_, ops)| ops).collect(),
+            draft_ops,
+        ));
+    }
 
-    if has_canvas_work {
+    if draft_redact_rect.is_some() || selected_item.is_some() {
         let canvas_selected = selected_item.clone();
-
         let vec_canvas = canvas(
             |bounds, _, _| bounds,
             move |_bounds, _, window, _cx| {
-                // Pass 1: Unified spotlight dimming overlay inside selection bounds.
-                paint_spotlights(window, offset_x, offset_y, sel_w, sel_h, &spotlights);
-
-                // Pass 2: Cached committed vector paths (`O(1)` Arc replay, zero re-tessellation)
-                // followed by the single actively dragged draft annotation.
-                for group in &committed_ops {
-                    for op in group.iter() {
-                        op.paint(window);
-                    }
-                }
-                for op in &draft_ops {
-                    op.paint(window);
-                }
-
                 // Subtle dashed hairline guide ONLY while actively dragging a RedactRect draft.
                 if let Some((min, max)) = draft_redact_rect {
                     let x0 = min.x.min(max.x);
@@ -1760,17 +1845,6 @@ fn render_items_internal(
         .size_full();
         elements.push(vec_canvas.into_any_element());
     }
-
-    // Text & StepNumber annotations rendered at Retina quality via resvg cache (100% 1:1 with export).
-    elements.extend(text_fx_cache.render_items(
-        offset_x,
-        offset_y,
-        rich_text_scale,
-        backing_scale,
-        items.iter().chain(draft),
-        editing_text_id,
-        window,
-    ));
 
     // Interactive handle knobs (Arrow endpoints, Polyline vertices, 8 oriented resize handles,
     // circular Rotate lollipop knob, Photoshop outer-corner rotate indicator, and live degree readout).
@@ -3073,7 +3147,7 @@ mod tests {
             vec_cache.resolve_committed(200.0 + 17.5, 150.0 - 9.25, std::slice::from_ref(&item));
         assert_eq!(after_pan.len(), 1);
         assert!(
-            Arc::ptr_eq(&first[0], &after_pan[0]),
+            Arc::ptr_eq(&first[0].1, &after_pan[0].1),
             "panning selection must reuse cached gpui::Path Arc with zero re-tessellation"
         );
 
