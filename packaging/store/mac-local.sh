@@ -37,6 +37,9 @@ mas_app="$dst/universal/PinPaste.app"
 mas_bin="$mas_app/Contents/MacOS/pinpaste"
 mkdir -p "$mas_app/Contents/"{MacOS,Resources}
 cp assets/platform/macos/Info.plist "$mas_app/Contents/"
+build_number=$(cat packaging/store/mac-build-number)
+[[ "$build_number" =~ ^[1-9][0-9]*$ ]]
+plutil -replace CFBundleVersion -string "$build_number" "$mas_app/Contents/Info.plist"
 plutil -remove NSAccessibilityUsageDescription "$mas_app/Contents/Info.plist"
 # Export compliance must be decided on the final binary in App Store Connect.
 if [[ -n "${MAS_BUNDLE_ID:-}" ]]; then

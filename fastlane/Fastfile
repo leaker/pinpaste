@@ -1,6 +1,8 @@
 default_platform(:mac)
 
 platform :mac do
+  mac_build = File.read(File.expand_path("../packaging/store/mac-build-number", __dir__)).strip
+
   private_lane :connect do
     app_store_connect_api_key(
       key_id: ENV.fetch("ASC_KEY_ID"),
@@ -23,6 +25,35 @@ platform :mac do
       UI.message("Version: #{v.version_string} #{v.platform} #{v.app_store_state} #{v.release_type} build=#{v.build&.version}")
     end
     app.get_builds.each { |b| UI.message("Build: #{b.version} #{b.processing_state}") }
+  end
+
+  lane :check_icons do
+    require "uri"
+    app = record
+    verified = []
+    app.get_builds(includes: "preReleaseVersion").each do |build|
+      next unless build.pre_release_version.version == "1.0.0"
+      next unless build.version.match?(/\A[0-9]+\z/)
+      client = Spaceship::ConnectAPI.client.tunes_request_client
+      body = client.raw_request(:get, "v1/builds/#{build.id}/icons").body
+      body = JSON.parse(body) if body.is_a?(String)
+      icons = body.fetch("data").map { |item| item.fetch("attributes") }
+      icons.select { |icon| icon["iconType"] == "APP_STORE" }.each do |icon|
+        url = icon.fetch("iconAsset").fetch("templateUrl").gsub("{w}", "128").gsub("{h}", "128").gsub("{f}", "png")
+        uri = URI(url)
+        UI.user_error!("Unexpected icon URL") unless uri.is_a?(URI::HTTPS) && uri.host.end_with?(".mzstatic.com", ".apple.com")
+        variant = icon["masked"] ? "masked" : "raw"
+        path = File.expand_path("../target/mas-release/apple-icon-#{build.version}-#{variant}.png", __dir__)
+        FileUtils.mkdir_p(File.dirname(path))
+        sh("curl", "--fail", "--silent", "--show-error", "--max-time", "30", "-o", path, url, log: false)
+        UI.message("Downloaded #{variant} store icon for build #{build.version}")
+        if build.version == mac_build
+          sh("swift", "../packaging/macos/check-icon-corners.swift", path)
+          verified << variant
+        end
+      end
+    end
+    UI.user_error!("Missing App Store icon variant") unless verified.sort == %w[masked raw]
   end
 
   lane :upload_pkg do |options|
@@ -140,7 +171,7 @@ platform :mac do
   # Initial Mac App Store release only. Resume at submit after web-only forms.
   lane :release do
     app = record
-    if app.get_builds.empty?
+    unless app.get_builds.any? { |b| b.version == mac_build }
       sh("bash", "../packaging/store/mac-local.sh")
       sh("bash", "../packaging/store/sign-mas.sh")
       upload_pkg(pkg: File.expand_path("../target/store/PinPaste-1.0.0-Mac-App-Store.pkg", __dir__))
@@ -148,6 +179,7 @@ platform :mac do
     listing
     prepare_review
     wait_for_mac
+    check_icons
     submit
   end
 
@@ -155,7 +187,7 @@ platform :mac do
     require "fastlane_core/build_watcher"
     app = record
     build = FastlaneCore::BuildWatcher.wait_for_build_processing_to_be_complete(
-      app_id: app.id, platform: "osx", app_version: "1.0.0", build_version: "1",
+      app_id: app.id, platform: "osx", app_version: "1.0.0", build_version: mac_build,
       poll_interval: 30, timeout_duration: 1800, return_spaceship_testflight_build: false
     )
     UI.user_error!("Build failed processing") unless build.processing_state == "VALID"
@@ -176,7 +208,7 @@ platform :mac do
     version = app.get_edit_app_store_version(platform: "MAC_OS")
     UI.user_error!("Check version and automatic release") unless version&.version_string == "1.0.0" && version.release_type == "AFTER_APPROVAL"
     upload_to_app_store(
-      app_identifier: app.bundle_id, platform: "osx", app_version: "1.0.0", build_number: "1",
+      app_identifier: app.bundle_id, platform: "osx", app_version: "1.0.0", build_number: mac_build,
       skip_binary_upload: true, skip_metadata: true, skip_screenshots: true,
       skip_app_version_update: true, submit_for_review: true, force: true,
       submission_information: { export_compliance_uses_encryption: false },
