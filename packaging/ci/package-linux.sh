@@ -173,6 +173,7 @@ if command -v appstreamcli >/dev/null 2>&1; then
 fi
 
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 # 1. Portable tarball bundle
 BUNDLE_NAME="pinpaste-${VERSION}-linux-${ARCH}"
