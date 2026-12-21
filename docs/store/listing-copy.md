@@ -49,7 +49,7 @@
 PinPaste is a lightweight, local-first screenshot, annotation, and always-on-top pin utility for macOS. Built with native performance in mind, it lives quietly in your menu bar with zero Dock clutter, zero accounts, zero cloud uploads, and zero telemetry.
 
 FAST MULTI-MONITOR SNIPPING (F1)
-• Freezes every connected display simultaneously at native Retina resolution—no Spaces clipping or mixed-DPI blur.
+• Freeze your displays, then select a window or region to capture. Supports Retina displays.
 • Hover to auto-detect visible windows, or drag freely to select any region.
 • Pixel magnifier and live color picker: press C to copy the color under your cursor and Shift to cycle between HEX, RGB, and HSL.
 • Fine-tune selections with WASD or Arrow keys (1 px, or 10 px with Shift), select the full monitor with Cmd+A, and step through screenshot history with , and .
@@ -113,7 +113,7 @@ Welcome to PinPaste 1.0.0!
 PinPaste 是一款轻量、本地优先的 macOS 截图、标注与置顶贴图工具。启动后安静常驻顶部菜单栏，不占 Dock 空间，免费无广告、无需账号、零云端上传、零遥测统计。
 
 极速多屏截图（F1）
-• 一键同时冻结全部外接显示器，原生 Retina 清晰度，无多空间裁切或缩放模糊。
+• 冻结多台显示器的画面后，选择窗口或拖出截图区域。支持 Retina 显示器。
 • 悬停自动识别可见窗口边框，也可自由拖拽框选任意区域。
 • 内置像素放大镜与实时取色器：按 C 复制当前色值，按 Shift 切换 HEX、RGB、HSL 格式。
 • 支持 WASD 或方向键 1px 精调选区（按住 Shift 为 10px），⌘A 一键选中当前全屏，逗号/句号（, / .）快捷回溯历史截图选区与标注。
@@ -204,7 +204,7 @@ Key Testing Notes:
 PinPaste is a fast, local-first screenshot, annotation, and always-on-top pin utility for Windows. Designed to stay quietly in your system tray without cluttering the taskbar, PinPaste is completely free, runs its core workflow 100% offline, and never collects telemetry or uploads your data.
 
 MULTI-MONITOR SCREENSHOT CAPTURE (F1)
-• Captures all connected displays simultaneously with Per-Monitor V2 DPI awareness for crisp mixed-DPI screenshots.
+• Choose a window or region on a connected display. Supports Per-Monitor V2 DPI scaling.
 • Hover to auto-detect visible application windows, or drag to select any custom area.
 • Built-in pixel magnifier and live color picker: press C to copy pixel colors and Shift to switch between HEX, RGB, and HSL.
 • Nudge your selection pixel-by-pixel with WASD or Arrow keys (+Shift for 10 px), select the entire monitor with Ctrl+A, and step through local screenshot history with , and .
@@ -284,7 +284,7 @@ Initial 1.0.0 release of PinPaste for Windows:
 PinPaste 是一款轻量、本地优先的 Windows 截图、标注与置顶贴图工具。常驻系统托盘不占任务栏空间，完全免费、核心功能 100% 离线运行，无广告、无账号登录、零遥测且不上传任何数据。
 
 多显示器极速截图（F1）
-• 一键冻结全部显示器画面，原生支持 Per-Monitor V2 高分屏感知，多屏混搭缩放依然清晰锐利。
+• 冻结多台显示器的画面，支持 Per-Monitor V2 高分屏感知。
 • 悬停自动识别可见应用窗口边框，也支持自由拖拽框选任意区域。
 • 内置像素放大镜与实时取色器：按 C 复制光标处色值，按 Shift 切换 HEX、RGB、HSL 格式。
 • 支持 WASD 或方向键 1px 精调选区（按住 Shift 为 10px），Ctrl+A 一键选中当前显示器全屏，逗号/句号（, / .）回溯历史截图选区与标注。
