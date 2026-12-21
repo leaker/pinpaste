@@ -306,6 +306,18 @@ pub struct PermissionDialogStrings {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SettingsStrings {
     pub auto_update: String,
+    pub auto_install: String,
+    pub cancel_update: String,
+    pub retry_update: String,
+    pub skip_update: String,
+    pub later_update: String,
+    pub update_waiting: String,
+    pub update_success: String,
+    pub update_rollback: String,
+    pub update_notes: String,
+    pub update_pins: String,
+    pub update_pending: String,
+
     pub check_update: String,
     pub checking_update: String,
     pub install_update: String,

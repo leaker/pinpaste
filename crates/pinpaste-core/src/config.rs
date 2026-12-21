@@ -342,6 +342,11 @@ pub struct GeneralConfig {
     pub locale: Locale,
     pub theme: ThemeMode,
     pub auto_check_updates: bool,
+    pub auto_install_updates: bool,
+    pub skipped_update: String,
+    pub remind_update_after: u64,
+    pub failed_update: String,
+    pub pending_update: String,
     pub launch_at_login: bool,
     pub show_tray_icon: bool,
     pub check_permissions_on_start: bool,
@@ -352,7 +357,12 @@ impl Default for GeneralConfig {
         Self {
             locale: Locale::system(),
             theme: ThemeMode::System,
-            auto_check_updates: false,
+            auto_check_updates: true,
+            auto_install_updates: true,
+            skipped_update: String::new(),
+            remind_update_after: 0,
+            failed_update: String::new(),
+            pending_update: String::new(),
             launch_at_login: false,
             show_tray_icon: true,
             check_permissions_on_start: true,
@@ -676,6 +686,14 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_defaults_keep_an_explicit_opt_out() {
+        let legacy: super::AppConfig =
+            toml::from_str("[general]\nauto_check_updates = false").unwrap();
+        assert!(!legacy.general.auto_check_updates);
+        let fresh: super::AppConfig = toml::from_str("[general]").unwrap();
+        assert!(fresh.general.auto_check_updates && fresh.general.auto_install_updates);
+    }
     use super::*;
 
     #[test]
