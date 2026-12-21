@@ -76,5 +76,6 @@
   "download": "PinPaste をダウンロード",
   "installer": "インストーラー",
   "portable": "ポータブル版",
-  "unsigned": "Windows 版は未署名のため、起動時に発行元が不明と表示される場合があります。"
+  "unsigned": "Windows 版は未署名のため、起動時に発行元が不明と表示される場合があります。",
+  "formats": "その他の形式"
 }

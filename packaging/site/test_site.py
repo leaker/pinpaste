@@ -65,6 +65,16 @@ class LocaleParityTests(unittest.TestCase):
         )
         for lang, text in render.catalog().items():
             with self.subTest(lang=lang):
+                hero = render.hero_downloads(text, packages)
+                self.assertNotIn('href="#get"', hero)
+                self.assertIn(text["unsigned"], hero)
+                self.assertEqual(hero.count("<a download "), 8)
+                direct = re.findall(r'<a class="primary" download href="([^"]+)"', hero)
+                self.assertEqual(len(direct), 6)
+                for item in packages:
+                    url = f"{render.REPO}/releases/download/v{render.VERSION}/{item.filename}"
+                    self.assertEqual(hero.count(f'href="{url}"'), 1)
+                    self.assertEqual(url in direct, item.filename.endswith(("setup.exe", ".dmg", ".AppImage")))
                 html = render.downloads(text, packages)
                 self.assertIn(text["unsigned"], html)
                 self.assertNotIn(text["soon"], html)

@@ -76,5 +76,6 @@
   "download": "Descargar PinPaste",
   "installer": "Instalador",
   "portable": "Portátil",
-  "unsigned": "Las versiones para Windows no están firmadas. Es posible que Windows indique que el editor es desconocido."
+  "unsigned": "Las versiones para Windows no están firmadas. Es posible que Windows indique que el editor es desconocido.",
+  "formats": "Otros formatos"
 }

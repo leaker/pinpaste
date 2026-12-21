@@ -76,5 +76,6 @@
   "download": "Télécharger PinPaste",
   "installer": "Installateur",
   "portable": "Portable",
-  "unsigned": "Les deux versions Windows ne sont pas signées. Windows peut indiquer que l’éditeur est inconnu."
+  "unsigned": "Les deux versions Windows ne sont pas signées. Windows peut indiquer que l’éditeur est inconnu.",
+  "formats": "Autres formats"
 }

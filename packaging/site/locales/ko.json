@@ -76,5 +76,6 @@
   "download": "PinPaste 다운로드",
   "installer": "설치 파일",
   "portable": "포터블",
-  "unsigned": "Windows 버전은 서명되지 않아 실행 시 게시자를 알 수 없다는 경고가 표시될 수 있습니다."
+  "unsigned": "Windows 버전은 서명되지 않아 실행 시 게시자를 알 수 없다는 경고가 표시될 수 있습니다.",
+  "formats": "다른 형식"
 }

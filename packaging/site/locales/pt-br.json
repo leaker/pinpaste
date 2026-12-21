@@ -76,5 +76,6 @@
   "download": "Baixar PinPaste",
   "installer": "Instalador",
   "portable": "Portátil",
-  "unsigned": "As versões para Windows não têm assinatura digital. O Windows pode exibir um aviso de fornecedor desconhecido."
+  "unsigned": "As versões para Windows não têm assinatura digital. O Windows pode exibir um aviso de fornecedor desconhecido.",
+  "formats": "Outros formatos"
 }

@@ -76,5 +76,6 @@
   "download": "下載 PinPaste",
   "installer": "安裝版",
   "portable": "免安裝版",
-  "unsigned": "Windows 版尚未簽署，開啟時系統可能提示發行者不明。"
+  "unsigned": "Windows 版尚未簽署，開啟時系統可能提示發行者不明。",
+  "formats": "其他格式"
 }

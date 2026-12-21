@@ -76,5 +76,6 @@
   "download": "Scarica PinPaste",
   "installer": "Programma di installazione",
   "portable": "Portatile",
-  "unsigned": "Le versioni per Windows non sono firmate. Windows potrebbe indicare che l’autore è sconosciuto."
+  "unsigned": "Le versioni per Windows non sono firmate. Windows potrebbe indicare che l’autore è sconosciuto.",
+  "formats": "Altri formati"
 }

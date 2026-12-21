@@ -86,6 +86,51 @@ def downloads(t, packages):
     return "".join(links) or f"<p>{t['soon']}</p>"
 
 
+def hero_downloads(t, packages):
+    source = f'<a href="{REPO}">{t["source"]} ↗</a>'
+    if not packages:
+        return f'<div class="actions"><a class="primary" href="#get">{t["get"]} ↓</a>{source}</div>'
+
+    base = f"{REPO}/releases/download/v{VERSION}"
+    tabs, panels = [], []
+    for platform, title, suffix, fmt, cpus in [
+        ("windows", "Windows", "setup.exe", t["installer"], [("x64", "x64"), ("arm64", "ARM64")]),
+        ("macos", "macOS", ".dmg", "DMG", [("arm64", "Apple silicon"), ("x64", "Intel")]),
+        ("linux", "Linux", ".AppImage", "AppImage", [("x64", "x64"), ("arm64", "ARM64")]),
+    ]:
+        checked = " checked" if not tabs else ""
+        tabs.append(
+            f'<input type="radio" name="os" id="os-{platform}" value="{platform}"{checked}>'
+            f'<label for="os-{platform}">{title}</label>'
+        )
+        buttons, other = [], []
+        for arch, cpu in cpus:
+            for item in packages:
+                if (item.spec.platform, item.spec.arch) != (platform, arch):
+                    continue
+                url = f"{base}/{escape(item.filename)}"
+                if item.filename.endswith(suffix):
+                    buttons.append(
+                        f'<a class="primary" download href="{url}">'
+                        f'<strong><span aria-hidden="true">↓ </span>{cpu}</strong>'
+                        f'<small>{fmt} · {release.format_size(item.size_bytes)}</small></a>'
+                    )
+                else:
+                    alternate = "DEB" if item.filename.endswith(".deb") else "tar.gz" if platform == "linux" else "ZIP"
+                    if platform == "windows":
+                        alternate = t["portable"] + " ZIP"
+                    other.append(f'<a download href="{url}">{cpu} · {alternate}</a>')
+        notice = f'<p>{t["unsigned"]}</p>' if platform == "windows" else ""
+        panels.append(
+            f'<div class="os-panel {platform}"><div class="direct">{"".join(buttons)}</div>{notice}'
+            f'<div class="download-more"><details><summary>{t["formats"]}</summary>{"".join(other)}</details>{source}</div></div>'
+        )
+    return (
+        f'<fieldset class="quick-download"><legend>{t["get"]}</legend>'
+        f'{"".join(tabs)}{"".join(panels)}</fieldset>'
+    )
+
+
 def content(lang, page, t, media, packages):
     if packages:
         t = {**t, "get": f'{t["download"]} v{VERSION}'}
@@ -170,8 +215,7 @@ Linux    ~/.config/pinpaste/</pre>"""
     )
     return f"""<div class="hero"><div><div class="tag">{t["builtWith"]} · {t["free"]} · Apache-2.0</div>
     <h1><span>{t["hero1"]}</span> <span>{t["hero2"]}</span></h1>
-    <p>{t["intro"]}</p><div class="actions"><a class="primary" href="#get">{t["get"]} ↓</a>
-    <a href="{REPO}">{t["source"]} ↗</a></div></div>
+    <p>{t["intro"]}</p>{hero_downloads(t, packages)}</div>
     <div class="hero-preview" aria-hidden="true">
     <img src="{media["alpine"]}" width="680" height="540" fetchpriority="high" alt="">
     <img class="toolbar-main" src="{media["primary"]}" width="636" height="38" alt="">

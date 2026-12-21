@@ -76,5 +76,6 @@
   "download": "Download PinPaste",
   "installer": "Installer",
   "portable": "Portable",
-  "unsigned": "Both Windows builds are unsigned. Windows may show an unknown publisher warning."
+  "unsigned": "Both Windows builds are unsigned. Windows may show an unknown publisher warning.",
+  "formats": "Other formats"
 }
