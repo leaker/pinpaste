@@ -133,6 +133,29 @@ impl ScreenCapturer for XcapScreenCapturer {
         // Capture all displays concurrently so dual/triple-monitor F1 stays under latency budget.
         let mut results = Vec::with_capacity(monitors.len());
         std::thread::scope(|scope| {
+            // HMONITOR is not Sync. Only move stable IDs between threads and
+            // resolve each native handle in the worker that uses it.
+            #[cfg(target_os = "windows")]
+            let handles: Vec<_> =
+                monitors
+                    .iter()
+                    .map(|monitor| {
+                        let id = monitor
+                            .id()
+                            .map_err(|e| PlatformError::Capture(e.to_string()));
+                        scope.spawn(move || {
+                            let id = id?;
+                            let local = xcap::Monitor::all()
+                                .map_err(|e| PlatformError::Capture(e.to_string()))?;
+                            let monitor =
+                                local.iter().find(|m| m.id().ok() == Some(id)).ok_or_else(
+                                    || PlatformError::Capture(format!("display {id} disconnected")),
+                                )?;
+                            capture_one_monitor(monitor)
+                        })
+                    })
+                    .collect();
+            #[cfg(not(target_os = "windows"))]
             let handles: Vec<_> = monitors
                 .iter()
                 .map(|m| scope.spawn(move || capture_one_monitor(m)))
