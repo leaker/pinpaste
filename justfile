@@ -170,6 +170,7 @@ fmt-check:
 
 # Run full local CI checks (format + clippy + tests)
 ci: fmt-check clippy test
+    @{{ if os() == "macos" { "bash packaging/macos/test-icons.sh" } else { "echo Skipping macOS icon tests" } }}
 
 # Run headed dual-screen E2E regression suite (2 full passes + WindowServer verification)
 e2e:
