@@ -1,7 +1,9 @@
 use pinpaste_core::geometry::{LogicalPoint, LogicalRect, MonitorInfo};
 use raw_window_handle::RawWindowHandle;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
     IsIconic, LWA_ALPHA, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -90,7 +92,6 @@ pub fn system_prefers_dark_mode() -> bool {
 
 /// GPUI's Windows display ID is the HMONITOR, independent of monitor DPI.
 pub fn display_under_cursor() -> Option<u64> {
-    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
     let mut cursor = POINT { x: 0, y: 0 };
     // SAFETY: GetCursorPos fills a local POINT in screen coordinates.
     unsafe {
@@ -106,7 +107,19 @@ pub fn cursor_position() -> Option<LogicalPoint> {
     let mut pt = POINT { x: 0, y: 0 };
     // SAFETY: valid stack POINT passed to Win32 GetCursorPos.
     if unsafe { GetCursorPos(&mut pt) } != 0 {
-        let scale = system_dpi_scale();
+        // Match the per-monitor scale used by the captured frame and window bounds.
+        let (mut dpi_x, mut dpi_y) = (0, 0);
+        // SAFETY: the monitor comes from the same cursor sample and both outputs are valid.
+        let has_dpi = unsafe {
+            let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            !monitor.is_null()
+                && GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+        };
+        let scale = if has_dpi && dpi_x > 0 {
+            dpi_x as f32 / 96.0
+        } else {
+            system_dpi_scale()
+        };
         Some(LogicalPoint::new(pt.x as f32 / scale, pt.y as f32 / scale))
     } else {
         None
