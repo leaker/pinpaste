@@ -77,5 +77,6 @@
   "installer": "Installer",
   "portable": "Portabel",
   "unsigned": "Beide Windows-Versionen sind unsigniert. Windows kann vor einem unbekannten Herausgeber warnen.",
-  "formats": "Weitere Formate"
+  "formats": "Andere Versionen",
+  "chooseDesktop": "Desktop-Version wählen"
 }

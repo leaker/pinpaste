@@ -77,5 +77,6 @@
   "installer": "Instalador",
   "portable": "Portátil",
   "unsigned": "Las versiones para Windows no están firmadas. Es posible que Windows indique que el editor es desconocido.",
-  "formats": "Otros formatos"
+  "formats": "Otras versiones",
+  "chooseDesktop": "Elegir versión de escritorio"
 }

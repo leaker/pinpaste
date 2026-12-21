@@ -109,15 +109,3 @@
   bar.append(link, close);
   document.querySelector("header").before(bar);
 })();
-
-// Select the platform locally. Keep both architectures visible, even when
-// the browser reports an Intel user agent on an Apple silicon Mac.
-(() => {
-  const picker = document.querySelector(".quick-download");
-  if (!picker) return;
-  const platform = navigator.userAgentData?.platform || navigator.platform;
-  const os = /Mac|iPhone|iPad/.test(platform) ? "macos"
-    : /Linux/.test(platform) && !/Android/.test(navigator.userAgent) ? "linux"
-    : "windows";
-  picker.querySelector("#os-" + os).checked = true;
-})();

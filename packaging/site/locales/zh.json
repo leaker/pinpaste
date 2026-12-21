@@ -77,5 +77,6 @@
   "installer": "安装版",
   "portable": "便携版",
   "unsigned": "Windows 版暂未签名，打开时系统可能提示发布者未知。",
-  "formats": "其他格式"
+  "formats": "其他版本",
+  "chooseDesktop": "选择电脑版"
 }

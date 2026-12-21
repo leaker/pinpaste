@@ -18,6 +18,10 @@ $refs
   } catch {}
 </script>
 <script defer src="$js"></script>
+<script type="module">
+  import { showDownload } from "$recommend";
+  showDownload(document, navigator);
+</script>
 </head>
 <body>
 <header><nav>

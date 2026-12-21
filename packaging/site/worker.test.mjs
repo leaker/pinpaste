@@ -149,3 +149,53 @@ test("localized sections link correctly and feature cards use static illustratio
     }
   }
 });
+
+import { recommendedPackage, showDownload } from "./recommend.js";
+
+test("desktop recommendations prefer reported CPU over compatibility platform", async () => {
+  for (const [platform, architecture, expected] of [
+    ["Windows", "arm", "windows-arm64"], ["Windows", "x86", "windows-x64"],
+    ["macOS", "arm", "macos-arm64"], ["macOS", "x86", "macos-x64"],
+    ["Linux", "arm", "linux-arm64"], ["Linux", "x86", "linux-x64"],
+    ["Windows", "other", null],
+  ]) {
+    const userAgentData = { platform, getHighEntropyValues: async () => ({ architecture, bitness: "64" }) };
+    assert.equal(await recommendedPackage({ platform: "MacIntel", userAgentData }), expected);
+  }
+  for (const [nav, result] of [
+    [{ platform: "MacIntel" }, "macos-arm64"],
+    [{ platform: "Win32", userAgentData: { getHighEntropyValues: async () => { throw Error(); } } }, "windows-x64"],
+    [{ platform: "Linux aarch64" }, "linux-arm64"],
+    [{ platform: "Linux x86_64" }, "linux-x64"],
+    [{ platform: "Linux armv7l" }, null],
+    [{ platform: "Linux aarch64", userAgent: "Android" }, null],
+    [{ platform: "MacIntel", maxTouchPoints: 5 }, null],
+    [{ platform: "iPhone" }, null],
+    [{ platform: "Linux x86_64", userAgent: "CrOS" }, null],
+    [{ platform: "Win32", userAgentData: { getHighEntropyValues: async () => ({bitness:"32"}) } }, null],
+    [{}, null],
+  ]) assert.equal(await recommendedPackage(nav), result);
+});
+
+test("one primary button links directly to the matching signed-manifest package", async () => {
+  for (const code of Object.keys(languages)) {
+    const html = fs.readFileSync(`dist/${code}/index.html`, "utf8");
+    const links = [...html.matchAll(/href="([^"]+)" data-package="([^"]+)" data-description="([^"]+)"/g)];
+    assert.equal(links.length, 6);
+    for (const [, href, key, description] of links) {
+      const [platform, cpu] = key.split("-");
+      const label = {}, detail = {}, warning = {}, other = { hidden: true };
+      const button = { dataset: { label: "Download" }, querySelector: tag => tag === "strong" ? label : detail };
+      const elements = { "#recommended": button, "#unsigned": warning, "#other-versions": other,
+        [`[data-package="${key}"]`]: {href, dataset: {description}} };
+      await showDownload({querySelector: id => elements[id]}, {
+        platform: platform === "windows" ? "Windows" : platform,
+        userAgentData: {getHighEntropyValues: async () => ({architecture: cpu})}
+      });
+      assert.equal(button.href, href);
+      assert.equal(detail.textContent, description);
+      assert.equal(warning.hidden, platform !== "windows");
+      assert.equal(other.hidden, false);
+    }
+  }
+});

@@ -77,5 +77,6 @@
   "installer": "インストーラー",
   "portable": "ポータブル版",
   "unsigned": "Windows 版は未署名のため、起動時に発行元が不明と表示される場合があります。",
-  "formats": "その他の形式"
+  "formats": "その他のバージョン",
+  "chooseDesktop": "PC 版を選ぶ"
 }

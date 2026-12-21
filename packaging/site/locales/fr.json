@@ -77,5 +77,6 @@
   "installer": "Installateur",
   "portable": "Portable",
   "unsigned": "Les deux versions Windows ne sont pas signées. Windows peut indiquer que l’éditeur est inconnu.",
-  "formats": "Autres formats"
+  "formats": "Autres versions",
+  "chooseDesktop": "Choisir une version pour ordinateur"
 }

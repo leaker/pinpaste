@@ -68,14 +68,15 @@ class LocaleParityTests(unittest.TestCase):
                 hero = render.hero_downloads(text, packages)
                 self.assertNotIn('href="#get"', hero)
                 self.assertIn(text["unsigned"], hero)
-                self.assertEqual(hero.count("<a download "), 8)
-                direct = re.findall(r'<a class="primary" download href="([^"]+)"', hero)
-                self.assertEqual(len(direct), 6)
-                for item in packages:
-                    url = f"{render.REPO}/releases/download/v{render.VERSION}/{item.filename}"
-                    self.assertEqual(hero.count(f'href="{url}"'), 1)
-                    self.assertEqual(url in direct, item.filename.endswith(("setup.exe", ".dmg", ".AppImage")))
+                self.assertEqual(hero.count('class="primary"'), 1)
+                self.assertIn('id="other-versions" href="#downloads" hidden', hero)
+                self.assertNotIn('type="radio"', hero)
                 html = render.downloads(text, packages)
+                self.assertEqual(html.count('data-package="'), 6)
+                for item in packages:
+                    if item.filename.endswith(("setup.exe", ".dmg", ".AppImage")):
+                        key = f"{item.spec.platform}-{item.spec.arch}"
+                        self.assertIn(f'/{item.filename}" data-package="{key}"', html)
                 self.assertIn(text["unsigned"], html)
                 self.assertNotIn(text["soon"], html)
                 base = f"{render.REPO}/releases/download/v{render.VERSION}/"

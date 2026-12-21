@@ -75,9 +75,16 @@ def downloads(t, packages):
                         (".dmg", "DMG"), (".app.zip", "ZIP"), (".deb", "DEB"),
                         (".AppImage", "AppImage"), (".tar.gz", "tar.gz"),
                     ] if name.endswith(suffix))
+                    size = release.format_size(item.size_bytes)
+                    recommended = ""
+                    if name.endswith(("setup.exe", ".dmg", ".AppImage")):
+                        recommended = (
+                            f' data-package="{os_id}-{arch}"'
+                            f' data-description="{title} · {cpu} · {label} · {size}"'
+                        )
                     links.append(
-                        f'<a download href="{base}/{name}" aria-label="{title} {cpu} {label}">'
-                        f'{label} <small>{release.format_size(item.size_bytes)}</small></a>'
+                        f'<a download href="{base}/{name}"{recommended} aria-label="{title} {cpu} {label}">'
+                        f'{label} <small>{size}</small></a>'
                     )
             if os_id == "windows":
                 links.append(f'<p>{t["unsigned"]}</p>')
@@ -91,43 +98,14 @@ def hero_downloads(t, packages):
     if not packages:
         return f'<div class="actions"><a class="primary" href="#get">{t["get"]} ↓</a>{source}</div>'
 
-    base = f"{REPO}/releases/download/v{VERSION}"
-    tabs, panels = [], []
-    for platform, title, suffix, fmt, cpus in [
-        ("windows", "Windows", "setup.exe", t["installer"], [("x64", "x64"), ("arm64", "ARM64")]),
-        ("macos", "macOS", ".dmg", "DMG", [("arm64", "Apple silicon"), ("x64", "Intel")]),
-        ("linux", "Linux", ".AppImage", "AppImage", [("x64", "x64"), ("arm64", "ARM64")]),
-    ]:
-        checked = " checked" if not tabs else ""
-        tabs.append(
-            f'<input type="radio" name="os" id="os-{platform}" value="{platform}"{checked}>'
-            f'<label for="os-{platform}">{title}</label>'
-        )
-        buttons, other = [], []
-        for arch, cpu in cpus:
-            for item in packages:
-                if (item.spec.platform, item.spec.arch) != (platform, arch):
-                    continue
-                url = f"{base}/{escape(item.filename)}"
-                if item.filename.endswith(suffix):
-                    buttons.append(
-                        f'<a class="primary" download href="{url}">'
-                        f'<strong><span aria-hidden="true">↓ </span>{cpu}</strong>'
-                        f'<small>{fmt} · {release.format_size(item.size_bytes)}</small></a>'
-                    )
-                else:
-                    alternate = "DEB" if item.filename.endswith(".deb") else "tar.gz" if platform == "linux" else "ZIP"
-                    if platform == "windows":
-                        alternate = t["portable"] + " ZIP"
-                    other.append(f'<a download href="{url}">{cpu} · {alternate}</a>')
-        notice = f'<p>{t["unsigned"]}</p>' if platform == "windows" else ""
-        panels.append(
-            f'<div class="os-panel {platform}"><div class="direct">{"".join(buttons)}</div>{notice}'
-            f'<div class="download-more"><details><summary>{t["formats"]}</summary>{"".join(other)}</details>{source}</div></div>'
-        )
     return (
-        f'<fieldset class="quick-download"><legend>{t["get"]}</legend>'
-        f'{"".join(tabs)}{"".join(panels)}</fieldset>'
+        f'<div class="quick-download">'
+        f'<a class="primary" id="recommended" href="#downloads" data-label="{t["get"]}">'
+        f'<span aria-hidden="true">↓</span><span><strong>{t["chooseDesktop"]}</strong>'
+        f'<small>Windows · macOS · Linux</small></span></a>'
+        f'<p id="unsigned" hidden>{t["unsigned"]}</p>'
+        f'<div><a id="other-versions" href="#downloads" hidden>{t["formats"]}</a>{source}</div>'
+        f'</div>'
     )
 
 
@@ -286,6 +264,7 @@ def main():
             "<svg ", '<svg aria-hidden="true" '
         )
     css, js = asset(HERE / "style.css"), asset(HERE / "choice.js")
+    recommend = asset(HERE / "recommend.js")
     template = Template((HERE / "page.html").read_text())
     urls = []
     for page, (title, desc) in PAGES.items():
@@ -316,6 +295,7 @@ def main():
                 desc=t[desc],
                 css=css,
                 js=js,
+                recommend=recommend,
                 menu=menu,
                 layout="doc" if page else "landing",
                 body=content(code, page, t, media, packages),

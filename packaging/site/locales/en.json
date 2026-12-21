@@ -77,5 +77,6 @@
   "installer": "Installer",
   "portable": "Portable",
   "unsigned": "Both Windows builds are unsigned. Windows may show an unknown publisher warning.",
-  "formats": "Other formats"
+  "formats": "Other versions",
+  "chooseDesktop": "Choose a desktop version"
 }
