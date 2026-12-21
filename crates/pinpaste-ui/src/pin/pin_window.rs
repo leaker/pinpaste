@@ -1717,12 +1717,12 @@ impl PinWindowView {
             (AnnotationTool::Ellipse, Icon::Ellipse, tb.ellipse.clone()),
             (AnnotationTool::Arrow, Icon::Arrow, tb.arrow.clone()),
             (AnnotationTool::Brush, Icon::Brush, tb.brush.clone()),
+            (AnnotationTool::Mosaic, Icon::Mosaic, tb.mosaic.clone()),
             (
                 AnnotationTool::StepNumber,
                 Icon::StepNumber,
                 tb.step_number.clone(),
             ),
-            (AnnotationTool::Mosaic, Icon::Mosaic, tb.mosaic.clone()),
             (AnnotationTool::Eraser, Icon::Eraser, tb.eraser.clone()),
         ];
 

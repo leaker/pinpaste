@@ -204,6 +204,40 @@ pub fn compute_toolbar_placement(
     }
 }
 
+fn primary_tools(
+    tb: &pinpaste_core::i18n::ToolbarStrings,
+) -> [(AnnotationTool, Icon, &str, &'static str); 12] {
+    [
+        (AnnotationTool::Select, Icon::Select, &tb.select, "V"),
+        (AnnotationTool::Rect, Icon::Rect, &tb.rect, "1"),
+        (AnnotationTool::Ellipse, Icon::Ellipse, &tb.ellipse, "2"),
+        (AnnotationTool::Arrow, Icon::Arrow, &tb.arrow, "3"),
+        (AnnotationTool::Polyline, Icon::Polyline, &tb.line, "4"),
+        (AnnotationTool::Brush, Icon::Brush, &tb.brush, "5"),
+        (
+            AnnotationTool::Highlighter,
+            Icon::Highlighter,
+            &tb.highlighter,
+            "6",
+        ),
+        (AnnotationTool::Mosaic, Icon::Mosaic, &tb.mosaic, "7"),
+        (AnnotationTool::Text, Icon::Text, &tb.text, "8"),
+        (
+            AnnotationTool::Spotlight,
+            Icon::Spotlight,
+            &tb.spotlight,
+            "H",
+        ),
+        (
+            AnnotationTool::StepNumber,
+            Icon::StepNumber,
+            &tb.step_number,
+            "N",
+        ),
+        (AnnotationTool::Eraser, Icon::Eraser, &tb.eraser, "0"),
+    ]
+}
+
 /// Render the icon-driven floating annotation toolbar + pro studio style bar anchored to the selection.
 /// Supports per-tool independent styles, dual stroke/fill colors, Inside/Center/Outside borders,
 /// Hollow/Filled/Stroke+Fill, Solid/Dashed lines, Single/Double/Tapered arrows, Text pills, Spotlight,
@@ -310,36 +344,6 @@ pub fn render_snip_toolbar(
     let k_copy = tb.copy_hint_keys.clone();
     let k_cancel = tb.cancel_hint_keys.clone();
 
-    let tools: [(AnnotationTool, Icon, &str, &'static str); 12] = [
-        (AnnotationTool::Select, Icon::Select, &tb.select, "V"),
-        (AnnotationTool::Rect, Icon::Rect, &tb.rect, "1"),
-        (AnnotationTool::Ellipse, Icon::Ellipse, &tb.ellipse, "2"),
-        (AnnotationTool::Arrow, Icon::Arrow, &tb.arrow, "3"),
-        (AnnotationTool::Polyline, Icon::Polyline, &tb.line, "4"),
-        (AnnotationTool::Brush, Icon::Brush, &tb.brush, "5"),
-        (
-            AnnotationTool::Highlighter,
-            Icon::Highlighter,
-            &tb.highlighter,
-            "6",
-        ),
-        (
-            AnnotationTool::Spotlight,
-            Icon::Spotlight,
-            &tb.spotlight,
-            "H",
-        ),
-        (
-            AnnotationTool::StepNumber,
-            Icon::StepNumber,
-            &tb.step_number,
-            "N",
-        ),
-        (AnnotationTool::Mosaic, Icon::Mosaic, &tb.mosaic, "7"),
-        (AnnotationTool::Text, Icon::Text, &tb.text, "8"),
-        (AnnotationTool::Eraser, Icon::Eraser, &tb.eraser, "0"),
-    ];
-
     let mut primary_row = div()
         .id("snip-toolbar-primary")
         .cursor(CursorStyle::Arrow)
@@ -373,7 +377,7 @@ pub fn render_snip_toolbar(
             }),
         );
 
-    for (idx, (tool, icon, label, shortcut)) in tools.into_iter().enumerate() {
+    for (idx, (tool, icon, label, shortcut)) in primary_tools(&tb).into_iter().enumerate() {
         let selected = active_tool == Some(tool);
         let fg = if selected {
             palette.accent_text
@@ -2345,6 +2349,26 @@ pub fn render_snip_toolbar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_tools_stay_together_in_shortcut_order() {
+        use pinpaste_core::{config::Locale, i18n::Strings};
+        let strings = Strings::for_locale(&Locale::en_us());
+        let tools = primary_tools(&strings.toolbar).map(|(tool, _, _, key)| (tool, key));
+        assert_eq!(
+            &tools[1..9],
+            &[
+                (AnnotationTool::Rect, "1"),
+                (AnnotationTool::Ellipse, "2"),
+                (AnnotationTool::Arrow, "3"),
+                (AnnotationTool::Polyline, "4"),
+                (AnnotationTool::Brush, "5"),
+                (AnnotationTool::Highlighter, "6"),
+                (AnnotationTool::Mosaic, "7"),
+                (AnnotationTool::Text, "8"),
+            ]
+        );
+    }
 
     #[test]
     fn centers_toolbar_on_selection_when_room_exists_and_clamps_near_edges() {
