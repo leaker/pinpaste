@@ -11,3 +11,4 @@ Thumbs.db
 __pycache__/
 
 /.cloudflare/
+/node_modules/
