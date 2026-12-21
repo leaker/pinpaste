@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+libc = "0.2"
 semver = "1"
 tempfile = "3"
 anyhow.workspace = true

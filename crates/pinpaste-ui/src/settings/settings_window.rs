@@ -1058,18 +1058,16 @@ impl SettingsWindowView {
                         if let Some(u) = updater
                             && let Some(next) = u.available.as_ref()
                         {
-                            let label = if u.downloading {
-                                st.downloading_update.clone()
-                            } else if u.saved.is_some() {
-                                st.show_update.clone()
+                            let label = if u.installing {
+                                st.installing_update.clone()
                             } else {
-                                format!("{} v{}", st.download_update, next.version())
+                                format!("{} v{}", st.install_update, next.version())
                             };
                             buttons = buttons.child(
                                 action_btn(true)
                                     .child(label)
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        crate::updates::download(cx)
+                                        crate::updates::install(cx)
                                     }),
                             );
                         }

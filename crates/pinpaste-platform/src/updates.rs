@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+mod install;
+
 const LATEST: &str = "https://api.github.com/repos/leaker/pinpaste/releases/latest";
 const MAX_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -70,7 +72,7 @@ impl Channel {
             _ => anyhow::bail!("unsupported CPU"),
         };
         Ok(match self {
-            Self::Mac => format!("PinPaste-{version}-macos-{cpu}.dmg"),
+            Self::Mac => format!("PinPaste-{version}-macos-{cpu}.app.zip"),
             Self::WindowsInstaller => format!("PinPaste-{version}-windows-{cpu}-setup.exe"),
             Self::WindowsPortable => format!("PinPaste-{version}-windows-{cpu}-portable.zip"),
             Self::LinuxArchive => format!("pinpaste-{version}-linux-{cpu}.tar.gz"),
@@ -183,23 +185,68 @@ pub fn check() -> Result<Option<Update>> {
     )
 }
 
-pub fn download(update: &Update) -> Result<PathBuf> {
+fn verify_manifest(update: &Update, bytes: &[u8], signature: &[u8], key: &[u8]) -> Result<()> {
+    use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(bytes, signature)
+        .map_err(|_| anyhow::anyhow!("invalid release signature"))?;
+    #[derive(Deserialize)]
+    struct Manifest {
+        name: String,
+        version: String,
+        artifacts: Vec<File>,
+    }
+    #[derive(Deserialize)]
+    struct File {
+        filename: String,
+        size_bytes: u64,
+        sha256: String,
+    }
+    let manifest: Manifest = serde_json::from_slice(bytes)?;
     ensure!(
-        Channel::detect().filename(&update.version, std::env::consts::ARCH)? == update.name,
+        manifest.name == "PinPaste"
+            && manifest.version == update.version.to_string()
+            && manifest.artifacts.iter().any(|a| a.filename == update.name
+                && a.size_bytes == update.size
+                && a.sha256 == update.digest),
+        "package not authorized by publisher"
+    );
+    Ok(())
+}
+
+/// Prepare and verify while the UI is running. Success means the caller should quit.
+pub fn install(update: &Update) -> Result<()> {
+    let channel = Channel::detect();
+    ensure!(
+        channel.filename(&update.version, std::env::consts::ARCH)? == update.name,
         "channel changed"
     );
-    // Never follow a URL supplied in the metadata. Only GitHub's HTTPS asset redirects are needed.
-    let url = format!(
-        "https://github.com/leaker/pinpaste/releases/download/v{}/{}",
-        update.version, update.name
+    let base = format!(
+        "https://github.com/leaker/pinpaste/releases/download/v{}/",
+        update.version
     );
-    let mut response = agent(300).get(&url).call()?;
+    let fetch = |name: &str, limit: u64| -> Result<Vec<u8>> {
+        let mut response = agent(30).get(format!("{base}{name}")).call()?;
+        ensure!(response.status() == 200, "metadata unavailable");
+        Ok(response
+            .body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()?)
+    };
+    verify_manifest(
+        update,
+        &fetch("build-manifest.json", 1024 * 1024)?,
+        &fetch("build-manifest.json.sig", 65)?,
+        &hex::decode(include_str!("update-public.hex").trim())?,
+    )?;
+    let mut response = agent(300).get(format!("{base}{}", update.name)).call()?;
     ensure!(response.status() == 200, "unexpected download response");
-    let dirs = directories::UserDirs::new().context("no user directory")?;
-    let fallback = dirs.home_dir().join("Downloads");
-    let folder = dirs.download_dir().unwrap_or(&fallback);
-    std::fs::create_dir_all(folder)?;
-    store(update, response.body_mut().as_reader(), folder)
+    let dir = tempfile::Builder::new()
+        .prefix("pinpaste-update-")
+        .tempdir()?;
+    let file = store(update, response.body_mut().as_reader(), dir.path())?;
+    install::apply(channel, update, dir, &file)
 }
 
 fn store(update: &Update, reader: impl Read, dir: &Path) -> Result<PathBuf> {
@@ -255,8 +302,36 @@ mod tests {
 
     fn release(tag: &str) -> serde_json::Value {
         serde_json::json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":[{
-        "name": "PinPaste-1.10.0-macos-arm64.dmg", "size":3,
+        "name": "PinPaste-1.10.0-macos-arm64.app.zip", "size":3,
         "digest":format!("sha256:{}",hex::encode(Sha256::digest(b"abc")))}]})
+    }
+
+    #[test]
+    fn signature_binds_product_version_and_file() {
+        use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+        let pair = Ed25519KeyPair::generate().unwrap();
+        let key = pair.public_key().as_ref();
+        let mut u = select(
+            release("v1.10.0").to_string().as_bytes(),
+            "1.0.0",
+            Channel::Mac,
+            "aarch64",
+        )
+        .unwrap()
+        .unwrap();
+        let data = serde_json::json!({"name":"PinPaste","version":"1.10.0","artifacts":[{
+            "filename":u.name,"size_bytes":u.size,"sha256":u.digest}]})
+        .to_string();
+        let sig = pair.sign(data.as_bytes());
+        let verify = |u: &Update| verify_manifest(u, data.as_bytes(), sig.as_ref(), key);
+        assert!(verify(&u).is_ok());
+        assert!(verify_manifest(&u, b"changed", sig.as_ref(), key).is_err());
+        assert!(verify_manifest(&u, data.as_bytes(), sig.as_ref(), &[0; 32]).is_err());
+        u.version.patch += 1;
+        assert!(verify(&u).is_err());
+        u.version.patch -= 1;
+        u.digest = "0".repeat(64);
+        assert!(verify(&u).is_err());
     }
 
     #[test]
@@ -271,7 +346,7 @@ mod tests {
                 Channel::WindowsPortable,
                 "PinPaste-1.0.0-windows-CPU-portable.zip",
             ),
-            (Channel::Mac, "PinPaste-1.0.0-macos-CPU.dmg"),
+            (Channel::Mac, "PinPaste-1.0.0-macos-CPU.app.zip"),
             (Channel::LinuxArchive, "pinpaste-1.0.0-linux-CPU.tar.gz"),
             (Channel::Debian, "pinpaste_1.0.0_CPU.deb"),
         ] {

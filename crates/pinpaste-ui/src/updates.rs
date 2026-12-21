@@ -1,18 +1,14 @@
 use crate::{state::AppStore, toast::ToastManager};
 use gpui::{App, AsyncApp, Global};
 use pinpaste_platform::updates::{self, Channel, Update};
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(crate) struct Updater {
     pub checking: bool,
     last_check: Option<Instant>,
-    pub downloading: bool,
+    pub installing: bool,
     pub available: Option<Update>,
-    pub saved: Option<PathBuf>,
 }
 impl Global for Updater {}
 
@@ -50,7 +46,7 @@ pub fn check(cx: &mut App, manual: bool) {
         return;
     }
     let state = cx.default_global::<Updater>();
-    if state.checking || state.downloading {
+    if state.checking || state.installing {
         return;
     }
     if !manual
@@ -84,17 +80,21 @@ pub fn check(cx: &mut App, manual: bool) {
             match result {
                 Ok(next) => {
                     let state = cx.global_mut::<Updater>();
-                    if state.available.as_ref().map(Update::version)
-                        != next.as_ref().map(Update::version)
-                    {
-                        state.saved = None;
-                    }
                     let version = next.as_ref().map(|u| u.version().to_string());
                     state.available = next;
                     if let Some(v) = version {
-                        if manual || state.saved.is_none() {
-                            ToastManager::info(st.available_update, Some(v), cx);
+                        if manual {
+                            AppStore::open_or_focus_settings(cx);
+                            if let Some(handle) = cx.global::<AppStore>().settings_window {
+                                let _ = handle.update(cx, |view, _, cx| {
+                                    view.set_active_tab(
+                                        crate::settings::settings_window::SettingsTab::General,
+                                        cx,
+                                    )
+                                });
+                            }
                         }
+                        ToastManager::info(st.available_update, Some(v), cx);
                     } else if manual {
                         ToastManager::success(st.latest_update, None, cx);
                     }
@@ -111,27 +111,20 @@ pub fn check(cx: &mut App, manual: bool) {
     .detach();
 }
 
-pub fn download(cx: &mut App) {
+pub fn install(cx: &mut App) {
     let state = cx.global_mut::<Updater>();
-    if state.checking || state.downloading {
+    if state.checking || state.installing {
         return;
     }
     let Some(update) = state.available.clone() else {
         return;
     };
-    if let Some(path) = state.saved.take()
-        && path.is_file()
-    {
-        state.saved = Some(path.clone());
-        cx.reveal_path(&path);
-        return;
-    }
-    state.downloading = true;
+    state.installing = true;
     cx.refresh_windows();
     cx.spawn(async move |cx: &mut AsyncApp| {
         let result = cx
             .background_executor()
-            .spawn(async move { updates::download(&update) })
+            .spawn(async move { updates::install(&update) })
             .await;
         cx.update(|cx| {
             let st = cx
@@ -142,15 +135,11 @@ pub fn download(cx: &mut App) {
                 .settings
                 .clone();
             let state = cx.global_mut::<Updater>();
-            state.downloading = false;
+            state.installing = false;
             match result {
-                Ok(path) => {
-                    state.saved = Some(path.clone());
-                    cx.reveal_path(&path);
-                    ToastManager::success(st.update_saved, None, cx);
-                }
+                Ok(()) => cx.quit(),
                 Err(error) => {
-                    tracing::warn!("package download failed: {error}");
+                    tracing::warn!("update installation failed: {error}");
                     ToastManager::error(st.update_failed, None, cx);
                 }
             }
