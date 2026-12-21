@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 300" width="600" height="300" font-family="system-ui,sans-serif">
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#c9e6ff"/><stop offset="1" stop-color="#dce4ff"/></linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#344d85" opacity=".14"/></pattern>
+    <filter id="shadow" x="-35%" y="-40%" width="180%" height="200%"><feDropShadow dx="0" dy="9" stdDeviation="9" flood-color="#143267" flood-opacity=".2"/></filter>
+    <path id="cursor" d="m0 0 9 35 7-12 13 14 7-7-14-13 13-6Z" fill="#14213a" stroke="white" stroke-width="3" stroke-linejoin="round"/>
+  </defs>
+  <rect width="600" height="300" fill="url(#bg)"/>
+  <rect width="600" height="300" fill="url(#grid)"/>
+  <linearGradient id="area" x2="0" y2="1"><stop stop-color="#60b1ff" stop-opacity=".65"/><stop offset="1" stop-color="#60b1ff" stop-opacity=".02"/></linearGradient>
+  <rect x="54" y="28" width="492" height="244" rx="16" fill="white" filter="url(#shadow)"/>
+  <path stroke="#e6edf6" stroke-width="2" d="M54 65h492M122 65v207M145 117h368M145 160h368M145 203h368"/>
+  <path stroke="#c6d5ed" stroke-width="9" stroke-linecap="round" d="M78 91h22m-22 26h22m-22 26h13m-13 26h22m-22 26h16M360 47h142"/>
+  <circle cx="78" cy="47" r="5" fill="#fc7875"/><circle cx="95" cy="47" r="5" fill="#f9c44b"/><circle cx="112" cy="47" r="5" fill="#49c7a0"/>
+  <path fill="url(#area)" d="M163 194 210 155 258 178 312 121 360 152 428 101 481 128V221H163Z"/>
+  <path fill="none" stroke="#176ee5" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" d="M163 194 210 155 258 178 312 121 360 152 428 101 481 128"/>
+  <path fill="#163463" opacity=".32" fill-rule="evenodd" d="M70 28h460q16 0 16 16v212q0 16-16 16H70q-16 0-16-16V44q0-16 16-16ZM138 78v151h371V78Z"/>
+  <rect x="138" y="78" width="371" height="151" fill="none" stroke="#1476f9" stroke-width="3"/>
+  <rect id="handle" x="133" y="73" width="10" height="10" rx="2" fill="white" stroke="#1476f9" stroke-width="2"/>
+  <use href="#handle" x="371"/><use href="#handle" y="151"/><use href="#handle" x="371" y="151"/>
+  <rect x="138" y="38" width="108" height="29" rx="6" fill="#132341"/>
+  <text x="192" y="58" text-anchor="middle" fill="white" font-family="monospace" font-size="15">742 × 302</text>
+  <g fill="none" stroke="#ff503e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="428" cy="101" r="16"/><path d="M380 185q26-14 40-56l-17 10m17-10 6 19"/>
+  </g>
+  <use href="#cursor" x="504" y="224"/>
+</svg>

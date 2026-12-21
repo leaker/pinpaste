@@ -145,7 +145,8 @@ Linux    ~/.config/pinpaste/</pre>"""
         f'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="{icons[key]}"/></svg>'
         f'{t[key]}<svg aria-hidden="true" viewBox="0 0 24 24">'
         '<path d="M15 3h6v6m0-6-7 7M9 21H3v-6m0 6 7-7"/></svg></a></h3>'
-        f'<p>{t[key + "Text"]}</p></article>'
+        f'<p>{t[key + "Text"]}</p>'
+        f'<img src="{media[key]}" width="600" height="300" loading="lazy" alt=""></article>'
         for name, key in [
             (first, "snip"),
             ("mac-pins-workspace", "pin"),
@@ -203,6 +204,8 @@ def main():
     for icon in ["favicon.ico", "icon.svg", "apple-touch-icon.png"]:
         shutil.copyfile(source / icon, OUT / icon)
     media = {"alpine": asset(HERE / "alpine.svg")}
+    for illustration in (HERE / "features").glob("*.svg"):
+        media[illustration.stem] = asset(illustration)
     for original, path in release.APPROVED_MAC_SCREENSHOTS:
         if (ROOT / original).read_bytes() != (source / path).read_bytes():
             raise ValueError(path)

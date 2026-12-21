@@ -460,11 +460,22 @@ section {
   gap: 18px;
 }
 .cards article {
+  display: flex;
+  flex-direction: column;
   position: relative;
   padding: clamp(18px, 2.2vw, 32px);
   border-radius: 18px;
   border: 1px solid var(--line);
   background: var(--card);
+}
+.cards article p {
+  margin-bottom: 22px;
+}
+.cards article img {
+  margin-top: auto;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
 }
 .cards article:is(:hover, :focus-within) {
   border-color: var(--blue);

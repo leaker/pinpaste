@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 300" width="600" height="300" font-family="system-ui,sans-serif">
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#c8eef2"/><stop offset="1" stop-color="#dce6ff"/></linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#344d85" opacity=".14"/></pattern>
+    <filter id="shadow" x="-35%" y="-40%" width="180%" height="200%"><feDropShadow dx="0" dy="9" stdDeviation="9" flood-color="#143267" flood-opacity=".2"/></filter>
+    <path id="cursor" d="m0 0 9 35 7-12 13 14 7-7-14-13 13-6Z" fill="#14213a" stroke="white" stroke-width="3" stroke-linejoin="round"/>
+  </defs>
+  <rect width="600" height="300" fill="url(#bg)"/>
+  <rect width="600" height="300" fill="url(#grid)"/>
+  <pattern id="pixel" width="60" height="36" patternUnits="userSpaceOnUse">
+    <rect width="60" height="36" fill="#94afcd"/><path fill="#c3d5e8" d="M0 0h12v12H0ZM24 12h12v12H24Zm24 12h12v12H48Z"/>
+    <path fill="#6386b2" d="M12 12h12v12H12ZM36 0h12v12H36ZM0 24h12v12H0Z"/>
+    <path fill="#466a9a" d="M12 0h12v12H12Zm24 12h12v12H36ZM24 24h12v12H24Z"/>
+  </pattern>
+  <filter id="soft" filterUnits="userSpaceOnUse" x="210" y="199" width="295" height="42"><feGaussianBlur stdDeviation="5"/></filter>
+  <rect x="52" y="30" width="496" height="240" rx="18" fill="white" filter="url(#shadow)"/>
+  <circle cx="104" cy="84" r="25" fill="#ffe1b6"/>
+  <path fill="#dd8740" d="M86 101a18 14 0 0 1 36 0q-18 16-36 0"/><circle fill="#dd8740" cx="104" cy="78" r="10"/>
+  <rect x="143" y="56" width="277" height="91" rx="15" fill="#edf2fa"/>
+  <path d="M166 79h139m18 0h66" stroke="#7190b8" stroke-width="9" stroke-linecap="round"/>
+  <rect x="164" y="96" width="168" height="35" fill="url(#pixel)"/>
+  <rect x="206" y="167" width="302" height="77" rx="15" fill="#1869e3"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-width="9">
+    <path d="M231 190h85m19 0h105"/>
+    <path filter="url(#soft)" d="M233 219h32m22 0h68m26 0h28m22 0h41"/>
+  </g>
+  <rect x="160" y="92" width="176" height="43" rx="3" fill="none" stroke="#1674ed" stroke-width="2.5" stroke-dasharray="6 4"/>
+  <use href="#cursor" x="328" y="127"/>
+</svg>
