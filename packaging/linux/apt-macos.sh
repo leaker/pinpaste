@@ -11,7 +11,7 @@ if [[ ${1:-} == --init ]]; then
     if security find-generic-password -s "$service" -a "$account" >/dev/null 2>&1; then
         echo "APT passphrase already exists" >&2; exit 1
     fi
-    mkdir -p -m 700 "$keyhome"
+    (umask 077; mkdir -p "$keyhome")
     # Keep random passphrase out of argv, environment, shell history and files.
     python3 - "$service" "$account" <<'PY'
 import secrets,subprocess,sys
