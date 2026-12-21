@@ -27,6 +27,9 @@ for arch in arm64 x64 universal; do
             productbuild --component "$app" /Applications "$dst/PinPaste-$version-MAS-rehearsal.pkg"
             continue;;
     esac
+    cpu=$arch
+    if [[ "$cpu" = x64 ]]; then cpu=x86_64; fi
+    bash packaging/macos/update-tools.sh "$app" "$cpu"
     codesign --force --sign - "$app"
     codesign --verify --deep --strict "$app"
     ditto -c -k --keepParent "$app" "$dst/PinPaste-$version-macOS-$arch.zip"

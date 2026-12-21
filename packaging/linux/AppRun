@@ -1,0 +1,14 @@
+#!/bin/sh
+# Entrypoint for the PinPaste Type 2 AppImage bundle.
+set -eu
+
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+export PATH="$HERE/usr/bin${PATH:+:$PATH}"
+
+# Append optional bundled indicator libraries as a fallback without overriding host GPU/GTK drivers.
+if [ -d "$HERE/usr/lib/pinpaste/libs" ]; then
+  export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$HERE/usr/lib/pinpaste/libs"
+fi
+
+export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+exec "$HERE/usr/bin/pinpaste" "$@"

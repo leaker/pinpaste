@@ -11,6 +11,9 @@ const MENU_PASTE: &str = "tray.paste";
 const MENU_TOGGLE_PINS: &str = "tray.toggle_pins";
 const MENU_DISABLE_CLICK_THROUGH: &str = "tray.disable_click_through";
 const MENU_SETTINGS: &str = "tray.settings";
+const MENU_CANCEL: &str = "tray.cancel-update";
+const MENU_LATER: &str = "tray.defer-update";
+const MENU_SKIP: &str = "tray.skip-update";
 const MENU_INSTALL: &str = "tray.install";
 const MENU_UPDATE: &str = "tray.update";
 const MENU_QUIT: &str = "tray.quit";
@@ -24,14 +27,26 @@ pub enum TrayAction {
     OpenSettings,
     CheckUpdates,
     InstallUpdate,
+    CancelUpdate,
+    DeferUpdate,
+    SkipUpdate,
     Quit,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct UpdateMenu {
+    pub version: String,
+    pub installing: bool,
+    pub cancellable: bool,
+    pub waiting: bool,
+    pub failed: bool,
 }
 
 /// Main-thread owner of the OS system tray icon & menu. Must remain alive while running.
 pub struct TrayGuard {
     tray_icon: TrayIcon,
     menu: Menu,
-    update: Option<(String, bool)>,
+    update: Option<UpdateMenu>,
 }
 
 /// Replace any trailing `" (F1)"` / `" (F3)"` default hotkey suffix on a localized tray label
@@ -52,7 +67,7 @@ pub fn format_tray_hotkey_label(template: &str, hotkey: &str) -> String {
 fn build_tray_menu(
     strings: &Strings,
     hotkeys: &HotkeyConfig,
-    update: Option<&(String, bool)>,
+    update: Option<&UpdateMenu>,
 ) -> PlatformResult<Menu> {
     let menu = Menu::new();
     let snip_label = format_tray_hotkey_label(&strings.tray.snip, &hotkeys.snip);
@@ -90,24 +105,31 @@ fn build_tray_menu(
     ])
     .map_err(|e| PlatformError::Tray(e.to_string()))?;
     if crate::updates::Channel::detect().direct() {
-        if let Some((version, installing)) = update {
-            let label = if *installing {
-                strings.settings.installing_update.clone()
-            } else {
-                format!("{} v{version}", strings.settings.install_update)
+        if let Some(state) = update {
+            let st = &strings.settings;
+            let label = match (state.installing, state.waiting, state.failed) {
+                (true, true, _) => st.update_waiting.clone(),
+                (true, _, _) => st.installing_update.clone(),
+                (_, _, true) => format!("{} v{}", st.retry_update, state.version),
+                _ => format!("{} v{}", st.install_update, state.version),
             };
-            menu.append(&MenuItem::with_id(
-                MenuId::new(MENU_INSTALL),
-                label,
-                !*installing,
-                None,
-            ))
-            .map_err(|e| PlatformError::Tray(e.to_string()))?;
+            let add = |id: &'static str, label: &str, enabled: bool| {
+                menu.append(&MenuItem::with_id(MenuId::new(id), label, enabled, None))
+                    .map_err(|e| PlatformError::Tray(e.to_string()))
+            };
+            add(MENU_INSTALL, &label, !state.installing)?;
+            if state.cancellable {
+                add(MENU_CANCEL, &st.cancel_update, true)?;
+            }
+            if !state.installing {
+                add(MENU_LATER, &st.later_update, true)?;
+                add(MENU_SKIP, &st.skip_update, true)?;
+            }
         }
         menu.append(&MenuItem::with_id(
             MenuId::new(MENU_UPDATE),
             &strings.settings.check_update,
-            !update.is_some_and(|(_, busy)| *busy),
+            !update.is_some_and(|state| state.installing),
             None,
         ))
         .map_err(|e| PlatformError::Tray(e.to_string()))?;
@@ -137,6 +159,9 @@ impl TrayGuard {
                 MENU_TOGGLE_PINS => Some(TrayAction::ToggleAllPins),
                 MENU_DISABLE_CLICK_THROUGH => Some(TrayAction::DisableAllClickThrough),
                 MENU_SETTINGS => Some(TrayAction::OpenSettings),
+                MENU_CANCEL => Some(TrayAction::CancelUpdate),
+                MENU_LATER => Some(TrayAction::DeferUpdate),
+                MENU_SKIP => Some(TrayAction::SkipUpdate),
                 MENU_INSTALL => Some(TrayAction::InstallUpdate),
                 MENU_UPDATE => Some(TrayAction::CheckUpdates),
                 MENU_QUIT => Some(TrayAction::Quit),
@@ -183,7 +208,7 @@ impl TrayGuard {
 
     pub fn set_update(
         &mut self,
-        update: Option<(String, bool)>,
+        update: Option<UpdateMenu>,
         strings: &Strings,
         hotkeys: &HotkeyConfig,
     ) -> PlatformResult<()> {

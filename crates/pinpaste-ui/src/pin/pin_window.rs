@@ -154,6 +154,10 @@ impl PinWindowView {
         self.pin.clone()
     }
 
+    pub fn update_busy(&self) -> bool {
+        self.annotating || self.zoom_task_active || self.annotate_drag_start.is_some()
+    }
+
     pub fn is_annotating(&self) -> bool {
         self.annotating
     }
@@ -1241,7 +1245,9 @@ impl PinWindowView {
         let pin_entity = self.pin.clone();
         let mgr_weak = self.manager.clone();
 
+        let activity = crate::updates::activity();
         cx.spawn(async move |weak, cx| {
+            let _activity = activity;
             let ext = Arc::clone(&platform.window_ext);
             let mut last_pct: Option<u32> = None;
 
@@ -1389,7 +1395,9 @@ impl PinWindowView {
             )
         };
 
+        let activity = crate::updates::activity();
         cx.spawn(async move |weak, cx| {
+            let _activity = activity;
             let res = cx
                 .background_executor()
                 .spawn(async move {
@@ -1471,7 +1479,9 @@ impl PinWindowView {
                 cfg_store.strings.toast.clone(),
             )
         };
+        let activity = crate::updates::activity();
         cx.spawn(async move |weak, cx| {
+            let _activity = activity;
             let res = cx
                 .background_executor()
                 .spawn(async move {
@@ -1595,7 +1605,9 @@ impl PinWindowView {
             cx,
         );
 
+        let activity = crate::updates::activity();
         cx.spawn(async move |weak, cx| {
+            let _activity = activity;
             let res = cx
                 .background_executor()
                 .spawn(async move {

@@ -105,7 +105,7 @@ jobs:
             --out-dir "dist/${{ matrix.id }}" \
             --locked "${{ inputs.locked }}"
 
-      - name: Exercise Linux archive layout, restart and rollback
+      - name: Verify AppImage, tar, Debian, APT signing and rollback
         if: matrix.os == 'linux'
         run: bash packaging/ci/test-update-linux.sh dist/${{ matrix.id }}/*.tar.gz
 

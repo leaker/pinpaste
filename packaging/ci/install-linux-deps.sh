@@ -21,17 +21,20 @@ while [[ $# -gt 0 ]]; do
 done
 
 PACKAGES=(
-  # Toolchain, C/C++ compiler, bindgen (libclang), pkg-config, and Debian packaging utilities
+  # Toolchain, C/C++ compiler, bindgen (libclang), pkg-config, AppImage SquashFS, and APT/Debian tools
+  apt-utils
   build-essential
   ca-certificates
   clang
   curl
   dpkg-dev
   file
+  gnupg
   libclang-dev
   pkg-config
   python3
   python3-pil
+  squashfs-tools
   xz-utils
 
   # GTK 3 & StatusNotifier / AppIndicator tray integration (muda, tray-icon)

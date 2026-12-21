@@ -285,6 +285,14 @@ impl SnipCoordinator {
         self.focused_display = Some(id);
     }
 
+    pub fn update_busy(&self) -> bool {
+        self.is_active()
+            || self
+                .history_write
+                .as_ref()
+                .is_some_and(|task| !task.is_ready())
+    }
+
     pub fn history_len(&self) -> usize {
         self.history.len()
     }
@@ -388,6 +396,9 @@ impl SnipCoordinator {
     }
 
     pub fn start_snip(entity: Entity<Self>, cx: &mut App) {
+        if crate::updates::committing(cx) {
+            return;
+        }
         let already_active = entity.read(cx).is_active();
         if already_active {
             tracing::debug!("snip already active; ignoring duplicate trigger");
@@ -772,7 +783,9 @@ impl SnipCoordinator {
         let coord_entity = entity.clone();
 
         let platform_bg = Arc::clone(&platform);
+        let busy = crate::updates::activity();
         cx.spawn(async move |cx: &mut AsyncApp| {
+            let _busy=busy;
             let work = cx.background_executor().spawn(async move {
                 let refs: Vec<_> = captured_displays.iter().collect();
                 let (cropped, out_scale) = OffscreenCompositor::crop_displays(&refs, selection)?;
@@ -1054,6 +1067,7 @@ pub struct PinManager {
     pending_opens: HashSet<PinId>,
     context_menu: Option<WindowHandle<PinContextMenuView>>,
     backup_generation: u64,
+    saved_generation: Arc<std::sync::atomic::AtomicU64>,
     backup_timer: Option<gpui::Task<()>>,
     backup_write: Option<gpui::Task<()>>,
 }
@@ -1065,6 +1079,27 @@ impl PinManager {
 
     pub fn open_window_count(&self) -> usize {
         self.windows.len()
+    }
+
+    pub fn update_busy(&self, cx: &App) -> bool {
+        !self.pending_opens.is_empty()
+            || self.context_menu.is_some()
+            || self.backup_timer.is_some()
+            || self
+                .backup_write
+                .as_ref()
+                .is_some_and(|task| !task.is_ready())
+            || self.pins.values().any(|p| p.read(cx).color_picker_active)
+            || self
+                .windows
+                .values()
+                .any(|h| h.read(cx).is_ok_and(|v| v.update_busy()))
+    }
+
+    pub fn backup_current(&self) -> bool {
+        self.saved_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            == self.backup_generation
     }
 
     pub fn total_pin_count(&self) -> usize {
@@ -1223,6 +1258,7 @@ impl PinManager {
             this.backup_generation
         });
 
+        let saved = entity.read(cx).saved_generation.clone();
         let backup_file = cx.global::<AppServices>().paths.pin_backup_file.clone();
         let pins_cache_dir = cx.global::<AppServices>().paths.cache_dir.join("pins");
         let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
@@ -1402,6 +1438,7 @@ impl PinManager {
                     if let Err(err) = manifest.save_atomic(&backup_file) {
                         tracing::warn!(%err, "failed to persist pin backup manifest");
                     } else {
+                        saved.store(gen_id,std::sync::atomic::Ordering::Release);
                         // Only evict files owned by the previous manifest.
                         for record in old.pins {
                             if let PersistedPinPayload::CachedImage { path, .. } = record.payload
@@ -1435,7 +1472,9 @@ impl PinManager {
             .max_live_gpu_windows
             .max(1);
 
+        let busy = crate::updates::activity();
         cx.spawn(async move |cx: &mut AsyncApp| {
+            let _busy = busy;
             let restored = cx
                 .background_executor()
                 .spawn(async move {
@@ -1554,10 +1593,15 @@ impl PinManager {
     }
 
     pub fn paste_from_clipboard(entity: Entity<Self>, cx: &mut App) {
+        if crate::updates::committing(cx) {
+            return;
+        }
         let platform = Arc::clone(&cx.global::<AppServices>().platform);
         let cursor = platform.cursor_position();
 
+        let busy = crate::updates::activity();
         cx.spawn(async move |cx: &mut AsyncApp| {
+            let _busy = busy;
             let platform_bg = Arc::clone(&platform);
             let read_res = cx
                 .background_executor()

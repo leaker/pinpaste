@@ -10,7 +10,7 @@ import pathlib
 import shutil
 import sys
 
-ALLOWED_PACKAGE_SUFFIXES = (".tar.gz", ".deb", ".dmg", ".app.zip", "-portable.zip", "-setup.exe")
+ALLOWED_PACKAGE_SUFFIXES = (".AppImage", ".tar.gz", ".deb", ".dmg", ".app.zip", "-portable.zip", "-setup.exe")
 
 
 def sha256_file(path: pathlib.Path) -> str:

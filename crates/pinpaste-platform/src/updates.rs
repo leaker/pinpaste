@@ -9,7 +9,10 @@ use std::{
     time::Duration,
 };
 
+mod delta;
 mod install;
+mod transfer;
+pub use transfer::{Prepared, Transfer, prepare};
 
 const LATEST: &str = "https://api.github.com/repos/leaker/pinpaste/releases/latest";
 const MAX_SIZE: u64 = 256 * 1024 * 1024;
@@ -22,6 +25,7 @@ pub enum Channel {
     Mac,
     Debian,
     LinuxArchive,
+    AppImage,
     Unsupported,
 }
 
@@ -56,6 +60,12 @@ impl Channel {
             {
                 Self::Debian
             }
+            "linux"
+                if std::env::var_os("APPIMAGE").is_some()
+                    && std::env::var_os("APPDIR").is_some() =>
+            {
+                Self::AppImage
+            }
             "linux" => Self::LinuxArchive,
             _ => Self::Unsupported,
         }
@@ -63,6 +73,58 @@ impl Channel {
 
     pub fn direct(self) -> bool {
         !matches!(self, Self::Store | Self::Unsupported)
+    }
+
+    /// Only user-owned layouts that can be exchanged without prompting.
+    pub fn supports_background_install(self) -> bool {
+        matches!(
+            self,
+            Self::WindowsPortable | Self::LinuxArchive | Self::AppImage | Self::Mac
+        )
+    }
+
+    pub fn can_auto_install(self) -> bool {
+        if !self.supports_background_install() || cfg!(debug_assertions) {
+            return false;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let target = match self {
+            Self::Mac => {
+                let Some(app) = exe.ancestors().nth(3) else {
+                    return false;
+                };
+                if !app.ends_with("PinPaste.app")
+                    || !(app.starts_with("/Applications")
+                        || directories::BaseDirs::new()
+                            .is_some_and(|d| app.starts_with(d.home_dir().join("Applications"))))
+                {
+                    return false;
+                }
+                app.to_owned()
+            }
+            Self::AppImage => match std::env::var_os("APPIMAGE") {
+                Some(path) => PathBuf::from(path),
+                None => return false,
+            },
+            Self::LinuxArchive => {
+                let Some(prefix) = exe.parent().and_then(Path::parent) else {
+                    return false;
+                };
+                if !prefix.join("lib/pinpaste/pinpaste-update-helper").is_file() {
+                    return false;
+                }
+                exe
+            }
+            _ => exe,
+        };
+        target.is_absolute()
+            && !target.is_symlink()
+            && !target.components().any(|p| p.as_os_str() == "target")
+            && target
+                .parent()
+                .is_some_and(|dir| tempfile::tempdir_in(dir).is_ok())
     }
 
     fn filename(self, version: &Version, arch: &str) -> Result<String> {
@@ -75,6 +137,7 @@ impl Channel {
             Self::Mac => format!("PinPaste-{version}-macos-{cpu}.app.zip"),
             Self::WindowsInstaller => format!("PinPaste-{version}-windows-{cpu}-setup.exe"),
             Self::WindowsPortable => format!("PinPaste-{version}-windows-{cpu}-portable.zip"),
+            Self::AppImage => format!("PinPaste-{version}-linux-{cpu}.AppImage"),
             Self::LinuxArchive => format!("pinpaste-{version}-linux-{cpu}.tar.gz"),
             Self::Debian => format!(
                 "pinpaste_{version}_{}.deb",
@@ -87,6 +150,8 @@ impl Channel {
 
 #[derive(Deserialize)]
 struct Release {
+    #[serde(default)]
+    body: Option<String>,
     tag_name: String,
     draft: bool,
     prerelease: bool,
@@ -101,6 +166,7 @@ struct Asset {
 
 #[derive(Clone, Debug)]
 pub struct Update {
+    pub notes: String,
     version: Version,
     name: String,
     size: u64,
@@ -146,6 +212,13 @@ fn select(bytes: &[u8], current: &str, channel: Channel, arch: &str) -> Result<O
         "invalid SHA-256"
     );
     Ok(Some(Update {
+        notes: release
+            .body
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(12000)
+            .collect(),
         version,
         name,
         size: asset.size,
@@ -158,6 +231,7 @@ fn agent(seconds: u64) -> ureq::Agent {
         .https_only(true)
         .user_agent("PinPaste-Updater")
         .timeout_global(Some(Duration::from_secs(seconds)))
+        .timeout_per_read(Some(Duration::from_secs(15)))
         .max_redirects(4)
         .build()
         .into()
@@ -214,41 +288,6 @@ fn verify_manifest(update: &Update, bytes: &[u8], signature: &[u8], key: &[u8]) 
     Ok(())
 }
 
-/// Prepare and verify while the UI is running. Success means the caller should quit.
-pub fn install(update: &Update) -> Result<()> {
-    let channel = Channel::detect();
-    ensure!(
-        channel.filename(&update.version, std::env::consts::ARCH)? == update.name,
-        "channel changed"
-    );
-    let base = format!(
-        "https://github.com/leaker/pinpaste/releases/download/v{}/",
-        update.version
-    );
-    let fetch = |name: &str, limit: u64| -> Result<Vec<u8>> {
-        let mut response = agent(30).get(format!("{base}{name}")).call()?;
-        ensure!(response.status() == 200, "metadata unavailable");
-        Ok(response
-            .body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_vec()?)
-    };
-    verify_manifest(
-        update,
-        &fetch("build-manifest.json", 1024 * 1024)?,
-        &fetch("build-manifest.json.sig", 65)?,
-        &hex::decode(include_str!("update-public.hex").trim())?,
-    )?;
-    let mut response = agent(300).get(format!("{base}{}", update.name)).call()?;
-    ensure!(response.status() == 200, "unexpected download response");
-    let dir = tempfile::Builder::new()
-        .prefix("pinpaste-update-")
-        .tempdir()?;
-    let file = store(update, response.body_mut().as_reader(), dir.path())?;
-    install::apply(channel, update, dir, &file)
-}
-
 fn store(update: &Update, reader: impl Read, dir: &Path) -> Result<PathBuf> {
     let path = dir.join(&update.name);
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -270,6 +309,12 @@ fn store(update: &Update, reader: impl Read, dir: &Path) -> Result<PathBuf> {
         "package verification failed"
     );
     tmp.as_file().sync_all()?;
+    mark_download(tmp.path())?;
+    tmp.persist_noclobber(&path)?;
+    Ok(path)
+}
+
+fn mark_download(_path: &Path) -> Result<()> {
     // Preserve the OS warning for files downloaded from the internet.
     #[cfg(target_os = "macos")]
     {
@@ -282,18 +327,17 @@ fn store(update: &Update, reader: impl Read, dir: &Path) -> Result<PathBuf> {
                 "com.apple.quarantine",
                 &format!("0083;{now:x};PinPaste;"),
             ])
-            .arg(tmp.path())
+            .arg(_path)
             .status()?;
         ensure!(status.success(), "cannot mark downloaded file");
     }
     #[cfg(windows)]
     {
-        let mut zone = tmp.path().as_os_str().to_owned();
+        let mut zone = _path.as_os_str().to_owned();
         zone.push(":Zone.Identifier");
         std::fs::write(zone, b"[ZoneTransfer]\r\nZoneId=3\r\n")?;
     }
-    tmp.persist_noclobber(&path)?;
-    Ok(path)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -347,6 +391,7 @@ mod tests {
                 "PinPaste-1.0.0-windows-CPU-portable.zip",
             ),
             (Channel::Mac, "PinPaste-1.0.0-macos-CPU.app.zip"),
+            (Channel::AppImage, "PinPaste-1.0.0-linux-CPU.AppImage"),
             (Channel::LinuxArchive, "pinpaste-1.0.0-linux-CPU.tar.gz"),
             (Channel::Debian, "pinpaste_1.0.0_CPU.deb"),
         ] {
@@ -431,6 +476,7 @@ mod tests {
             Channel::WindowsPortable,
             Channel::Debian,
             Channel::LinuxArchive,
+            Channel::AppImage,
         ] {
             for arch in ["aarch64", "x86_64"] {
                 let update = select(release.as_bytes(), "0.0.0", channel, arch)?.unwrap();

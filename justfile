@@ -112,6 +112,7 @@ bundle profile="debug":
     cp "$BIN" "$APP_DIR/Contents/MacOS/pinpaste"
     cp "assets/platform/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
     bash packaging/mac-icons.sh "$APP_DIR"
+    if [[ "{{profile}}" == "release" ]]; then bash packaging/macos/update-tools.sh "$APP_DIR" "$(uname -m)"; fi
     codesign --force --sign - "$APP_DIR"
 
 [windows]

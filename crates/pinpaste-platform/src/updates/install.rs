@@ -1,7 +1,13 @@
 //! Only called with a publisher-authorized, hash-verified package.
+#[cfg(not(target_os = "linux"))]
 use super::{Channel, Update};
+#[cfg(not(target_os = "linux"))]
 use anyhow::{Context, Result, ensure};
-use std::{path::Path, process::Command};
+#[cfg(not(target_os = "linux"))]
+use std::path::Path;
+#[cfg(not(target_os = "linux"))]
+use std::process::Command;
+#[cfg(not(target_os = "linux"))]
 use tempfile::TempDir;
 
 #[cfg(target_os = "macos")]
@@ -24,15 +30,32 @@ fn prepare_mac(
     stage: &Path,
 ) -> Result<std::path::PathBuf> {
     let candidate = stage.join("PinPaste.app");
-    ensure!(
-        Command::new("/usr/bin/ditto")
-            .args(["-x", "-k", "--qtn"])
-            .arg(archive)
-            .arg(stage)
-            .status()?
-            .success(),
-        "cannot extract update"
-    );
+    if archive.is_dir() {
+        ensure!(
+            Command::new("/usr/bin/ditto")
+                .arg(archive)
+                .arg(&candidate)
+                .status()?
+                .success(),
+            "cannot stage update"
+        );
+    } else {
+        ensure!(
+            Command::new("/usr/bin/ditto")
+                .args(["-x", "-k", "--qtn"])
+                .arg(archive)
+                .arg(stage)
+                .status()?
+                .success(),
+            "cannot extract update"
+        );
+    }
+    validate_mac(live, &candidate, version)?;
+    Ok(candidate)
+}
+
+#[cfg(target_os = "macos")]
+fn validate_mac(live: &Path, candidate: &Path, version: &str) -> Result<()> {
     ensure!(
         !candidate.is_symlink() && candidate.join("Contents/MacOS/pinpaste").is_file(),
         "unexpected bundle"
@@ -73,34 +96,80 @@ fn prepare_mac(
         verify.arg("-R").arg(format!(r#"anchor apple generic and identifier "dev.pinpaste.app" and certificate leaf[subject.OU] = "{team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"#));
     }
     ensure!(
-        verify.arg(&candidate).status()?.success(),
+        verify.arg(candidate).status()?.success(),
         "invalid bundle signature"
     );
     if team != "not set" {
         ensure!(
             Command::new("/usr/sbin/spctl")
                 .args(["--assess", "--type", "execute"])
-                .arg(&candidate)
+                .arg(candidate)
                 .status()?
                 .success(),
             "Gatekeeper rejected update"
         );
     }
-    Ok(candidate)
+    Ok(())
 }
 
-#[cfg(unix)]
-fn restart(target: &Path, backup: Option<&Path>) -> Result<()> {
-    let mut helper = Command::new("/bin/sh");
-    helper
-        .args(["-c", include_str!("relaunch.sh"), "pinpaste-relaunch"])
+#[cfg(target_os = "macos")]
+pub(super) fn sparkle_delta(
+    update: &Update,
+    manifest: &[u8],
+    dir: &Path,
+    fetch: impl FnOnce(&Update) -> Result<std::path::PathBuf>,
+) -> Result<std::path::PathBuf> {
+    let name = format!("{}.from-{}.sparkle", update.name, env!("CARGO_PKG_VERSION"));
+    let index: serde_json::Value = serde_json::from_slice(manifest)?;
+    let entry = index["sparkle"]
+        .as_array()
+        .and_then(|v| v.iter().find(|e| e["filename"] == name))
+        .context("no Sparkle delta")?;
+    let size = entry["size_bytes"].as_u64().context("missing size")?;
+    ensure!(size > 0 && size < update.size, "not a smaller patch");
+    let exe = std::env::current_exe()?;
+    let live = exe.ancestors().nth(3).context("not an app")?;
+    let tool = live.join("Contents/Helpers/BinaryDelta");
+    ensure!(tool.is_file(), "no Sparkle delta engine");
+    let patch = fetch(&Update {
+        name,
+        size,
+        digest: entry["sha256"]
+            .as_str()
+            .context("missing digest")?
+            .to_owned(),
+        ..update.clone()
+    })?;
+    let app = dir.join("PinPaste.app");
+    ensure!(
+        Command::new(tool)
+            .arg("apply")
+            .arg(live)
+            .arg(&app)
+            .arg(patch)
+            .status()?
+            .success(),
+        "delta rejected"
+    );
+    validate_mac(live, &app, &update.version.to_string())?;
+    Ok(app)
+}
+
+#[cfg(target_os = "macos")]
+fn restart(target: &Path, backup: &Path, version: &str) -> Result<()> {
+    let helper = backup.join("Contents/Helpers/PinPasteRelaunch");
+    let helper = if helper.is_file() {
+        helper
+    } else {
+        target.join("Contents/Helpers/PinPasteRelaunch")
+    };
+    Command::new(helper)
         .arg(std::process::id().to_string())
         .arg(target)
-        .arg(std::env::consts::OS);
-    if let Some(path) = backup {
-        helper.arg(path);
-    }
-    helper.current_dir("/").spawn()?;
+        .arg(backup)
+        .arg(version)
+        .current_dir("/")
+        .spawn()?;
     Ok(())
 }
 
@@ -118,14 +187,16 @@ pub(super) fn apply(channel: Channel, update: &Update, _dir: TempDir, file: &Pat
                 .any(|c| c.as_os_str() == "AppTranslocation"),
         "move PinPaste to Applications first"
     );
+    use std::os::unix::fs::PermissionsExt;
     let stage = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
         .prefix(".pinpaste-")
         .tempdir_in(live.parent().context("no bundle parent")?)?;
     let next = prepare_mac(live, file, &update.version().to_string(), stage.path())?;
     swap(live, &next)?;
     // After the atomic swap the old app belongs to the helper, even on rollback failure.
     let _ = stage.keep();
-    if let Err(e) = restart(live, Some(&next)) {
+    if let Err(e) = restart(live, &next, &update.version().to_string()) {
         swap(live, &next)?;
         std::fs::remove_dir_all(next.parent().unwrap())?;
         return Err(e);
@@ -134,48 +205,10 @@ pub(super) fn apply(channel: Channel, update: &Update, _dir: TempDir, file: &Pat
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn apply(channel: Channel, update: &Update, _dir: TempDir, file: &Path) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    if channel == Channel::Debian {
-        ensure!(
-            Command::new("/usr/bin/pkexec")
-                .args(["/usr/bin/dpkg", "--install"])
-                .arg(file)
-                .status()?
-                .success(),
-            "package installation failed"
-        );
-        return restart(&exe, None);
-    }
-    ensure!(channel == Channel::LinuxArchive, "unsupported channel");
-    let stage = tempfile::Builder::new()
-        .prefix(".pinpaste-")
-        .tempdir_in(exe.parent().context("no executable parent")?)?;
-    let root = update.filename().trim_end_matches(".tar.gz");
-    ensure!(
-        Command::new("/usr/bin/tar")
-            .arg("-xzf")
-            .arg(file)
-            .arg("-C")
-            .arg(stage.path())
-            .arg(format!("{root}/bin/pinpaste"))
-            .status()?
-            .success(),
-        "cannot extract executable"
-    );
-    let next = stage.path().join(root).join("bin/pinpaste");
-    ensure!(next.is_file() && !next.is_symlink(), "invalid executable");
-    let back = stage.path().join("previous");
-    std::fs::hard_link(&exe, &back)?;
-    std::fs::rename(&next, &exe)?;
-    let _ = stage.keep();
-    if let Err(e) = restart(&exe, Some(&back)) {
-        std::fs::rename(&back, &exe)?;
-        std::fs::remove_dir_all(back.parent().unwrap())?;
-        return Err(e);
-    }
-    Ok(())
-}
+#[path = "linux.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(super) use linux::apply;
 
 #[cfg(windows)]
 pub(super) fn apply(channel: Channel, _: &Update, dir: TempDir, file: &Path) -> Result<()> {

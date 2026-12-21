@@ -139,6 +139,7 @@ if codesign -dv --verbose=4 "$APP_SRC" 2>&1 | grep '^Authority=Developer ID Appl
   [[ "$(plutil -extract CFBundleShortVersionString raw "$APP_PLIST")" == "$VERSION" ]]
   spctl --assess --type execute "$STAGE_APP"
 else
+  bash "$REPO_ROOT/packaging/macos/update-tools.sh" "$STAGE_APP" "$EXPECTED_MACHO_ARCH"
   # Synchronize bundle short version with workspace Cargo.toml version and validate Info.plist.
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_PLIST" 2>/dev/null \
     || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$APP_PLIST"

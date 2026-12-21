@@ -129,7 +129,17 @@ pub fn run_app() {
             permission_window: None,
         });
 
-        updates::start(cx);
+        updates::start(
+            cx,
+            has_tray
+                || !cx
+                    .global::<AppStore>()
+                    .config
+                    .read(cx)
+                    .config
+                    .general
+                    .show_tray_icon,
+        );
         if !startup_hotkey_conflicts.is_empty() {
             let t = cx
                 .global::<AppStore>()
@@ -184,6 +194,9 @@ pub fn run_app() {
 }
 
 fn handle_system_event(event: SystemEvent, cx: &mut App) {
+    if updates::committing(cx) {
+        return;
+    }
     tracing::info!(?event, "handling system event");
     let store = cx.global::<AppStore>();
     let snip = store.snip.clone();
@@ -204,6 +217,9 @@ fn handle_system_event(event: SystemEvent, cx: &mut App) {
         | SystemEvent::Tray(TrayAction::DisableAllClickThrough) => {
             PinManager::disable_all_click_through(pins, cx);
         }
+        SystemEvent::Tray(TrayAction::CancelUpdate) => updates::cancel(cx),
+        SystemEvent::Tray(TrayAction::SkipUpdate) => updates::defer(cx, true),
+        SystemEvent::Tray(TrayAction::DeferUpdate) => updates::defer(cx, false),
         SystemEvent::Tray(TrayAction::InstallUpdate) => updates::install(cx),
         SystemEvent::Tray(TrayAction::CheckUpdates) => updates::check(cx, true),
         SystemEvent::Tray(TrayAction::OpenSettings) => {

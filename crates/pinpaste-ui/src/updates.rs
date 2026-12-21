@@ -8,6 +8,13 @@ pub(crate) struct Updater {
     pub checking: bool,
     last_check: Option<Instant>,
     pub installing: bool,
+    pub waiting: bool,
+    pub failed: bool,
+    pub transfer: Option<updates::Transfer>,
+    pub manual: bool,
+    pub committing: bool,
+    pub automatic: bool,
+    pub ready_since: Option<Instant>,
     pub available: Option<Update>,
 }
 impl Global for Updater {}
@@ -28,7 +35,13 @@ pub fn sync_tray(cx: &mut App) {
     let update = state
         .available
         .as_ref()
-        .map(|u| (u.version().to_string(), state.installing));
+        .map(|u| pinpaste_platform::tray::UpdateMenu {
+            version: u.version().to_string(),
+            installing: state.installing,
+            cancellable: state.transfer.is_some() && !state.committing,
+            waiting: state.waiting,
+            failed: state.failed,
+        });
     cx.update_global::<crate::state::AppServices, _>(|svc, cx| {
         let cfg = cx.global::<AppStore>().config.read(cx);
         if let Some(tray) = svc.tray_guard.as_mut()
@@ -39,11 +52,62 @@ pub fn sync_tray(cx: &mut App) {
     });
 }
 
-pub fn start(cx: &mut App) {
+pub fn start(cx: &mut App, healthy: bool) {
     cx.set_global(Updater::default());
     if !Channel::detect().direct() {
         return;
     }
+    let pending = cx
+        .global::<AppStore>()
+        .config
+        .read(cx)
+        .config
+        .general
+        .pending_update
+        .clone();
+    let version = env!("CARGO_PKG_VERSION");
+    let previous_failed = std::env::var_os("PINPASTE_UPDATE_FAILED").is_some()
+        || (!pending.is_empty() && pending != version);
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        cx.background_executor().timer(Duration::from_secs(3)).await;
+        cx.update(|cx| {
+            let st = strings(cx);
+            if previous_failed {
+                config_change(cx, |c| {
+                    let failed = std::env::var("PINPASTE_FAILED_VERSION")
+                        .unwrap_or_else(|_| pending.clone());
+                    if !failed.is_empty() {
+                        c.failed_update = failed
+                    } else {
+                        c.auto_install_updates = false
+                    }
+                    c.pending_update.clear();
+                });
+                ToastManager::error(st.update_rollback, None, cx);
+            } else if healthy {
+                let acknowledged = confirm_launch();
+                if acknowledged
+                    || (pending == version && std::env::var_os("PINPASTE_UPDATE_READY").is_none())
+                {
+                    config_change(cx, |c| {
+                        c.pending_update.clear();
+                        c.failed_update.clear();
+                    });
+                    ToastManager::success(st.update_success, Some(format!("v{version}")), cx);
+                }
+            }
+        });
+        let automatic = healthy
+            && cx
+                .background_executor()
+                .spawn(async { Channel::detect().can_auto_install() })
+                .await;
+        cx.update(|cx| {
+            cx.global_mut::<Updater>().automatic = automatic;
+            cx.refresh_windows();
+        });
+    })
+    .detach();
     cx.spawn(async move |cx: &mut AsyncApp| {
         let mut delay = Duration::from_secs(25);
         loop {
@@ -64,7 +128,15 @@ pub fn check(cx: &mut App, manual: bool) {
         return;
     }
     let state = cx.default_global::<Updater>();
-    if state.checking || state.installing {
+    if manual && state.transfer.is_some() {
+        let detail = state
+            .available
+            .as_ref()
+            .map(|u| format!("v{}", u.version()));
+        ToastManager::info(strings(cx).available_update, detail, cx);
+        return;
+    }
+    if state.checking || state.installing || state.transfer.is_some() {
         return;
     }
     if !manual
@@ -97,23 +169,31 @@ pub fn check(cx: &mut App, manual: bool) {
                 .clone();
             match result {
                 Ok(next) => {
-                    let state = cx.global_mut::<Updater>();
                     let version = next.as_ref().map(|u| u.version().to_string());
+                    let cfg = cx
+                        .global::<AppStore>()
+                        .config
+                        .read(cx)
+                        .config
+                        .general
+                        .clone();
+                    if !manual && version.as_ref().is_some_and(|v| suppressed(&cfg, v, now())) {
+                        return;
+                    }
+                    let state = cx.global_mut::<Updater>();
                     state.available = next;
+                    state.failed = false;
+                    let automatic = state.automatic
+                        && !manual
+                        && cfg.auto_install_updates
+                        && version.as_ref().is_some_and(|v| v != &cfg.failed_update);
                     sync_tray(cx);
                     if let Some(v) = version {
-                        if manual {
-                            AppStore::open_or_focus_settings(cx);
-                            if let Some(handle) = cx.global::<AppStore>().settings_window {
-                                let _ = handle.update(cx, |view, _, cx| {
-                                    view.set_active_tab(
-                                        crate::settings::settings_window::SettingsTab::General,
-                                        cx,
-                                    )
-                                });
-                            }
+                        if automatic {
+                            begin(cx, false);
+                        } else {
+                            ToastManager::info(st.available_update, Some(v), cx);
                         }
-                        ToastManager::info(st.available_update, Some(v), cx);
                     } else if manual {
                         ToastManager::success(st.latest_update, None, cx);
                     }
@@ -130,42 +210,390 @@ pub fn check(cx: &mut App, manual: bool) {
     .detach();
 }
 
+use pinpaste_core::{config::GeneralConfig, i18n::SettingsStrings};
+use std::sync::atomic::{AtomicUsize, Ordering};
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+pub struct Activity;
+pub fn activity() -> Activity {
+    ACTIVE.fetch_add(1, Ordering::Relaxed);
+    Activity
+}
+impl Drop for Activity {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn confirm_launch() -> bool {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("PINPASTE_UPDATE_READY") else {
+        return false;
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    if std::env::var("PINPASTE_UPDATE_VERSION").as_deref() != Ok(version)
+        || !std::path::Path::new(&path).is_absolute()
+    {
+        return false;
+    }
+    std::fs::File::create_new(path)
+        .and_then(|mut f| f.write_all(version.as_bytes()))
+        .is_ok()
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn suppressed(cfg: &GeneralConfig, v: &str, t: u64) -> bool {
+    cfg.skipped_update == v || t < cfg.remind_update_after
+}
+fn strings(cx: &App) -> SettingsStrings {
+    cx.global::<AppStore>()
+        .config
+        .read(cx)
+        .strings
+        .settings
+        .clone()
+}
+fn config_change(cx: &mut App, change: impl FnOnce(&mut GeneralConfig)) {
+    cx.global::<AppStore>()
+        .config
+        .clone()
+        .update(cx, |store, cx| {
+            change(&mut store.config.general);
+            store.save();
+            cx.notify();
+        });
+}
+pub fn committing(cx: &App) -> bool {
+    cx.try_global::<Updater>().is_some_and(|u| u.committing)
+}
+
+pub fn defer(cx: &mut App, skip: bool) {
+    let state = cx.global_mut::<Updater>();
+    if state.committing {
+        return;
+    }
+    if let Some(t) = &state.transfer {
+        t.cancel();
+    }
+    let Some(u) = state.available.take() else {
+        return;
+    };
+    config_change(cx, |cfg| {
+        if skip {
+            cfg.skipped_update = u.version().to_string()
+        } else {
+            cfg.remind_update_after = now() + 86400
+        }
+    });
+    sync_tray(cx);
+    cx.refresh_windows();
+}
+pub fn stop_automatic(cx: &mut App) {
+    if !cx.global::<Updater>().manual {
+        cancel(cx);
+    }
+}
+pub fn cancel(cx: &mut App) {
+    if let Some(t) = &cx.global::<Updater>().transfer {
+        t.cancel();
+    }
+}
+
 pub fn install(cx: &mut App) {
     let state = cx.global_mut::<Updater>();
-    if state.checking || state.installing {
+    if state.transfer.is_some() {
+        state.manual = true;
+        state.installing = true;
+        state.ready_since = None;
+        sync_tray(cx);
+        cx.refresh_windows();
+        return;
+    }
+    begin(cx, true);
+}
+
+#[derive(PartialEq, Debug)]
+enum Gate {
+    Ready,
+    Wait,
+    Unsafe,
+    Cancel,
+}
+#[derive(Default)]
+struct Session {
+    cancelled: bool,
+    active: bool,
+    settings: bool,
+    grace: bool,
+    pins: bool,
+    unsafe_backup: bool,
+}
+impl Session {
+    fn decision(&self, manual: bool) -> Gate {
+        if self.cancelled {
+            Gate::Cancel
+        } else if self.active || (!manual && (self.settings || self.pins || self.grace)) {
+            Gate::Wait
+        } else if self.unsafe_backup {
+            Gate::Unsafe
+        } else {
+            Gate::Ready
+        }
+    }
+}
+fn gate(cx: &App) -> Gate {
+    let state = cx.global::<Updater>();
+    let store = cx.global::<AppStore>();
+    let cfg = &store.config.read(cx).config;
+    let pins = store.pins.read(cx);
+    Session {
+        cancelled: state.transfer.as_ref().is_none_or(|t| t.cancelled())
+            || (!state.manual
+                && (!cfg.general.auto_check_updates || !cfg.general.auto_install_updates)),
+        active: ACTIVE.load(Ordering::Relaxed) > 0
+            || store.snip.read(cx).update_busy()
+            || pins.update_busy(cx)
+            || store.permission_window.is_some_and(|h| h.read(cx).is_ok()),
+        settings: store.settings_window.is_some_and(|h| h.read(cx).is_ok()),
+        pins: pins.total_pin_count() > 0,
+        grace: state
+            .ready_since
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(30)),
+        unsafe_backup: !pins.backup_current()
+            || (pins.total_pin_count() > 0
+                && !(cfg.pin.auto_backup_pins && cfg.pin.restore_pins_on_launch)),
+    }
+    .decision(state.manual)
+}
+
+fn finish(cx: &mut App, failed: bool) {
+    let state = cx.global_mut::<Updater>();
+    state.installing = false;
+    state.committing = false;
+    state.waiting = false;
+    state.failed = failed;
+    state.transfer = None;
+    state.ready_since = None;
+    sync_tray(cx);
+    cx.refresh_windows();
+}
+
+fn begin(cx: &mut App, manual: bool) {
+    let state = cx.global_mut::<Updater>();
+    if state.checking || state.transfer.is_some() {
         return;
     }
     let Some(update) = state.available.clone() else {
         return;
     };
-    state.installing = true;
+    state.failed = false;
+    state.manual = manual;
+    state.installing = manual;
+    let transfer = updates::Transfer::default();
+    state.transfer = Some(transfer.clone());
+    let cache = cx
+        .global::<crate::state::AppServices>()
+        .paths
+        .cache_dir
+        .clone();
     sync_tray(cx);
     cx.refresh_windows();
     cx.spawn(async move |cx: &mut AsyncApp| {
+        let task = cx
+            .background_executor()
+            .spawn(async move { updates::prepare(&update, &transfer, &cache) });
+        while !task.is_ready() {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            cx.update(|cx| {
+                if cx.global::<AppStore>().settings_window.is_some() {
+                    cx.refresh_windows();
+                }
+            });
+        }
+        let result = task.await;
+        let Ok(package) = result else {
+            cx.update(|cx| {
+                let cancelled = cx
+                    .global::<Updater>()
+                    .transfer
+                    .as_ref()
+                    .is_some_and(|t| t.cancelled());
+                finish(cx, !cancelled);
+                if !cancelled {
+                    tracing::warn!("download failed: {:?}", result.err());
+                    ToastManager::error(strings(cx).update_failed, None, cx);
+                }
+            });
+            return;
+        };
+        cx.update(|cx| {
+            let state = cx.global_mut::<Updater>();
+            state.ready_since = Some(Instant::now());
+            state.waiting = true;
+            sync_tray(cx);
+            cx.refresh_windows();
+        });
+        let mut announced = false;
+        loop {
+            let status = cx.update(|cx| {
+                let state = cx.global::<Updater>();
+                if !announced
+                    && !state.manual
+                    && state.transfer.as_ref().is_some_and(|t| !t.cancelled())
+                    && !cx.global::<AppStore>().snip.read(cx).is_active()
+                {
+                    cx.global_mut::<Updater>().ready_since = Some(Instant::now());
+                    ToastManager::info(strings(cx).update_pending, None, cx);
+                    announced = true;
+                }
+                let status = gate(cx);
+                match status {
+                    Gate::Wait if !announced && cx.global::<Updater>().manual => {
+                        ToastManager::info(strings(cx).update_waiting, None, cx);
+                        announced = true;
+                    }
+                    Gate::Ready => {
+                        let version = cx
+                            .global::<Updater>()
+                            .available
+                            .as_ref()
+                            .unwrap()
+                            .version()
+                            .to_string();
+                        let saved =
+                            cx.global::<AppStore>()
+                                .config
+                                .clone()
+                                .update(cx, |store, _| {
+                                    store.config.general.pending_update = version;
+                                    if let Err(error) = store.config.save_atomic(&store.config_path)
+                                    {
+                                        store.config.general.pending_update.clear();
+                                        tracing::warn!(%error,"could not checkpoint settings");
+                                        return false;
+                                    }
+                                    true
+                                });
+                        if !saved {
+                            finish(cx, true);
+                            ToastManager::error(strings(cx).update_failed, None, cx);
+                            return Gate::Cancel;
+                        }
+                        let state = cx.global_mut::<Updater>();
+                        state.committing = true;
+                        state.installing = true;
+                        state.waiting = false;
+                        sync_tray(cx);
+                        cx.refresh_windows();
+                    }
+                    Gate::Unsafe => {
+                        finish(cx, false);
+                        ToastManager::warning(strings(cx).update_pins, None, cx);
+                    }
+                    Gate::Cancel => finish(cx, false),
+                    _ => {}
+                }
+                status
+            });
+            match status {
+                Gate::Ready => break,
+                Gate::Wait => cx.background_executor().timer(Duration::from_secs(2)).await,
+                _ => return,
+            }
+        }
         let result = cx
             .background_executor()
-            .spawn(async move { updates::install(&update) })
+            .spawn(async move { package.apply() })
             .await;
-        cx.update(|cx| {
-            let st = cx
-                .global::<AppStore>()
-                .config
-                .read(cx)
-                .strings
-                .settings
-                .clone();
-            let state = cx.global_mut::<Updater>();
-            state.installing = false;
-            match result {
-                Ok(()) => cx.quit(),
-                Err(error) => {
-                    sync_tray(cx);
-                    tracing::warn!("update installation failed: {error}");
-                    ToastManager::error(st.update_failed, None, cx);
-                }
+        cx.update(|cx| match result {
+            Ok(()) => cx.quit(),
+            Err(error) => {
+                tracing::warn!(%error,"update installation failed");
+                config_change(cx, |cfg| cfg.pending_update.clear());
+                finish(cx, true);
+                ToastManager::error(strings(cx).update_failed, None, cx);
             }
-            cx.refresh_windows();
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn active_work_and_failed_backups_block_both_install_modes() {
+        for manual in [false, true] {
+            assert_eq!(Session::default().decision(manual), Gate::Ready);
+            assert_eq!(
+                Session {
+                    active: true,
+                    ..Default::default()
+                }
+                .decision(manual),
+                Gate::Wait
+            );
+            assert_eq!(
+                Session {
+                    cancelled: true,
+                    active: true,
+                    ..Default::default()
+                }
+                .decision(manual),
+                Gate::Cancel
+            );
+            assert_eq!(
+                Session {
+                    unsafe_backup: true,
+                    ..Default::default()
+                }
+                .decision(manual),
+                Gate::Unsafe
+            );
+        }
+        for session in [
+            Session {
+                settings: true,
+                ..Default::default()
+            },
+            Session {
+                grace: true,
+                ..Default::default()
+            },
+            Session {
+                pins: true,
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(session.decision(false), Gate::Wait);
+            assert_eq!(session.decision(true), Gate::Ready);
+        }
+    }
+
+    #[test]
+    fn automatic_defaults_and_reminders() {
+        let mut cfg = GeneralConfig::default();
+        assert!(cfg.auto_check_updates && cfg.auto_install_updates);
+        cfg.skipped_update = "1.1.0".into();
+        assert!(suppressed(&cfg, "1.1.0", 1));
+        assert!(!suppressed(&cfg, "1.2.0", 1));
+        cfg.remind_update_after = 100;
+        assert!(suppressed(&cfg, "1.2.0", 99));
+        assert!(!suppressed(&cfg, "1.2.0", 100));
+        for c in [
+            Channel::Store,
+            Channel::Unsupported,
+            Channel::Debian,
+            Channel::WindowsInstaller,
+        ] {
+            assert!(!c.supports_background_install());
+        }
+    }
 }

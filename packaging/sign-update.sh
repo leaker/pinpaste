@@ -10,9 +10,9 @@ python3 - "$manifest" <<'PY'
 import hashlib, json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
 data = json.loads(path.read_bytes())
-if data['name'] != 'PinPaste' or len({a['filename'] for a in data['artifacts']}) != 12:
-    sys.exit('Expected all 12 PinPaste packages')
-for asset in data['artifacts']:
+if data['name'] != 'PinPaste' or len({a['filename'] for a in data['artifacts']}) != 14:
+    sys.exit('Expected all 14 PinPaste packages')
+for asset in data['artifacts'] + data.get('deltas', []) + data.get('sparkle', []):
     file = path.parent / asset['filename']
     if file.parent != path.parent or file.is_symlink() or file.stat().st_size != asset['size_bytes'] or hashlib.sha256(file.read_bytes()).hexdigest() != asset['sha256']:
         sys.exit(f'Invalid package {file}')

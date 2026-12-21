@@ -1050,48 +1050,132 @@ impl SettingsWindowView {
                                 });
                                 if this.config.read(cx).config.general.auto_check_updates {
                                     crate::updates::check(cx, false);
+                                } else {
+                                    crate::updates::stop_automatic(cx);
                                 }
                             },
                             cx,
                         ))
                     })
+                    .when(
+                        update_channel.supports_background_install()
+                            && cfg.general.auto_check_updates,
+                        |el| {
+                            el.child(self.render_toggle_row(
+                                st.auto_install.clone(),
+                                cfg.general.auto_install_updates,
+                                st.on.clone(),
+                                st.off.clone(),
+                                palette,
+                                |this, cx| {
+                                    this.update_config(cx, |s| {
+                                        s.config.general.auto_install_updates =
+                                            !s.config.general.auto_install_updates
+                                    });
+                                    if !this.config.read(cx).config.general.auto_install_updates {
+                                        crate::updates::stop_automatic(cx);
+                                    }
+                                },
+                                cx,
+                            ))
+                        },
+                    )
                     .when(update_channel.direct(), |el| {
                         let updater = cx.try_global::<crate::updates::Updater>();
-                        let mut buttons = div().flex().items_center().gap_2();
-                        if let Some(u) = updater
-                            && let Some(next) = u.available.as_ref()
-                        {
-                            let label = if u.installing {
-                                st.installing_update.clone()
+                        let check = action_btn(false)
+                            .child(if updater.is_some_and(|u| u.checking) {
+                                st.checking_update.clone()
                             } else {
-                                format!("{} v{}", st.install_update, next.version())
-                            };
-                            buttons = buttons.child(
-                                action_btn(true)
-                                    .child(label)
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        crate::updates::install(cx)
-                                    }),
-                            );
-                        }
-                        let label = if updater.is_some_and(|u| u.checking) {
-                            st.checking_update.clone()
-                        } else {
-                            st.check_update.clone()
-                        };
-                        buttons = buttons.child(
-                            action_btn(false)
-                                .child(label)
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    crate::updates::check(cx, true)
-                                }),
-                        );
-                        el.child(Self::setting_row(
+                                st.check_update.clone()
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                crate::updates::check(cx, true)
+                            });
+                        let mut el = el.child(Self::setting_row(
                             format!("PinPaste v{}", env!("CARGO_PKG_VERSION")),
-                            buttons,
+                            check,
                             palette,
                             true,
-                        ))
+                        ));
+                        if let Some(u) = updater
+                            && let Some(next) = &u.available
+                        {
+                            let label = if u.committing {
+                                st.installing_update.clone()
+                            } else if u.waiting {
+                                st.update_waiting.clone()
+                            } else if let Some(t) = &u.transfer {
+                                format!("{} {}%", st.installing_update, t.percent())
+                            } else {
+                                format!("v{}", next.version())
+                            };
+                            let mut controls = div().flex().items_center().gap_2();
+                            if !u.committing {
+                                if u.transfer.is_some() {
+                                    controls = controls.child(
+                                        action_btn(false)
+                                            .child(st.cancel_update.clone())
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                crate::updates::cancel(cx)
+                                            }),
+                                    );
+                                }
+                                if u.transfer.is_none() || !u.manual {
+                                    controls = controls.child(
+                                        action_btn(true)
+                                            .child(if u.failed {
+                                                st.retry_update.clone()
+                                            } else {
+                                                st.install_update.clone()
+                                            })
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                crate::updates::install(cx)
+                                            }),
+                                    );
+                                }
+                            }
+                            el = el.child(Self::setting_row(label, controls, palette, false));
+                            if !u.committing {
+                                el = el.child(Self::setting_row(
+                                    format!("{} · v{}", st.update_notes, next.version()),
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            action_btn(false)
+                                                .child(st.later_update.clone())
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    crate::updates::defer(cx, false)
+                                                }),
+                                        )
+                                        .child(
+                                            action_btn(false)
+                                                .child(st.skip_update.clone())
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    crate::updates::defer(cx, true)
+                                                }),
+                                        ),
+                                    palette,
+                                    false,
+                                ));
+                                if !next.notes.is_empty() {
+                                    el = el.child(
+                                        div()
+                                            .id("release-notes")
+                                            .max_h(px(134.))
+                                            .overflow_y_scroll()
+                                            .w_full()
+                                            .p_2()
+                                            .rounded_sm()
+                                            .bg(palette.surface)
+                                            .text_xs()
+                                            .text_color(palette.text_secondary)
+                                            .child(next.notes.clone()),
+                                    );
+                                }
+                            }
+                        }
+                        el
                     })
                     .when(
                         update_channel == pinpaste_platform::updates::Channel::Store,
