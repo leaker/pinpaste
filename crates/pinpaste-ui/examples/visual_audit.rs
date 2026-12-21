@@ -1487,7 +1487,31 @@ async fn capture_all(
             },
         ));
 
-        let exported_frame = cx.update(|cx| {
+        // Add an opaque vector over an earlier bitmap. Both renderers must paint
+        // the vector last, even when the bitmap cache is warm.
+        let cover = Rgba8::rgb(39, 174, 96);
+        all_items.push(AnnotationItem::new(
+            AnnotationStyle::default_for_tool(AnnotationTool::StepNumber),
+            AnnotationGeometry::StepNumber {
+                center: Vec2::new(602., 285.),
+                number: 8,
+                radius: 18.,
+            },
+        ));
+        let mut cover_style = AnnotationStyle::default_for_tool(AnnotationTool::Rect);
+        cover_style.set_fill_mode(ShapeFillMode::Filled);
+        cover_style.color = cover;
+        cover_style.fill_color = cover;
+        cover_style.opacity = 1.;
+        all_items.push(AnnotationItem::new(
+            cover_style,
+            AnnotationGeometry::Rect {
+                min: Vec2::new(575., 280.),
+                max: Vec2::new(630., 290.),
+                corner_radius: 0.,
+            },
+        ));
+        let (selection, scale, exported_frame) = cx.update(|cx| {
             let sess = snip.read(cx).active_session().expect("session");
             sess.update(cx, |s, cx| {
                 s.set_active_tool(None);
@@ -1508,15 +1532,34 @@ async fn capture_all(
                 .iter()
                 .map(|i| i.scaled(scale))
                 .collect();
-            OffscreenCompositor::composite_with_scale(&cropped, &scaled, scale)
-                .expect("composite parity")
+            (
+                sel,
+                scale,
+                OffscreenCompositor::composite_with_scale(&cropped, &scaled, scale)
+                    .expect("composite parity"),
+            )
         });
         sleep_ms(cx, 220).await;
-        capture_region_png(
-            platform,
-            LogicalRect::new(260.0, 240.0, 720.0, 320.0),
-            &out_dir.join("18_all_12_tools_live_matrix.png"),
-        )?;
+        let preview_path = out_dir.join("18_all_12_tools_live_matrix.png");
+        capture_region_png(platform, selection, &preview_path)?;
+        let preview =
+            pinpaste_render::codec::decode_image_file(&preview_path).map_err(|e| e.to_string())?;
+        if (preview.width, preview.height) != (exported_frame.width, exported_frame.height) {
+            return Err("Preview and export dimensions differ".into());
+        }
+        let probe =
+            |frame: &BgraFrame| frame.pixel_at((602. * scale) as u32, (285. * scale) as u32);
+        let live = probe(&preview).ok_or("Missing overlap probe")?;
+        if probe(&exported_frame) != Some(cover) || live.g < 140 || live.r > 100 || live.b > 140 {
+            return Err(format!(
+                "Unexpected foreground order: preview {live:?}, export {:?}",
+                probe(&exported_frame)
+            ));
+        }
+        println!(
+            "Verified foreground overlap and dimensions: {}x{}",
+            preview.width, preview.height
+        );
         let parity_png = encode_frame(&exported_frame, OutputImageFormat::Png, 95)
             .map_err(|e| format!("encode parity: {e}"))?;
         let parity_path = out_dir.join("18b_all_12_tools_export_parity.png");
