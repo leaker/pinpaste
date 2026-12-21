@@ -1,3 +1,5 @@
+mod dialog;
+
 use crate::{state::AppStore, toast::ToastManager};
 use gpui::{App, AsyncApp, BorrowAppContext, Global};
 use pinpaste_platform::updates::{self, Channel, Update};
@@ -6,6 +8,10 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(crate) struct Updater {
     pub checking: bool,
+    manual_check: bool,
+    check_failed: bool,
+    dialog: Option<gpui::WindowHandle<dialog::UpdateDialog>>,
+    opening_dialog: bool,
     last_check: Option<Instant>,
     pub installing: bool,
     pub waiting: bool,
@@ -18,6 +24,32 @@ pub(crate) struct Updater {
     pub available: Option<Update>,
 }
 impl Global for Updater {}
+
+impl Updater {
+    fn start_check(&mut self, manual: bool) -> bool {
+        // A tray click during a scheduled request claims its result without
+        // starting a second request or automatically installing that result.
+        if self.checking {
+            self.manual_check |= manual;
+            return false;
+        }
+        if self.installing || self.transfer.is_some() {
+            return false;
+        }
+        if !manual
+            && self
+                .last_check
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+        {
+            return false;
+        }
+        self.last_check = Some(Instant::now());
+        self.checking = true;
+        self.manual_check = manual;
+        self.check_failed = false;
+        true
+    }
+}
 
 fn enabled(cx: &App) -> bool {
     cx.global::<AppStore>()
@@ -127,27 +159,18 @@ pub fn check(cx: &mut App, manual: bool) {
     if !Channel::detect().direct() {
         return;
     }
-    let state = cx.default_global::<Updater>();
-    if manual && state.transfer.is_some() {
-        let detail = state
-            .available
-            .as_ref()
-            .map(|u| format!("v{}", u.version()));
-        ToastManager::info(strings(cx).available_update, detail, cx);
+    if manual {
+        dialog::show(cx);
+    } else if dialog::visible(cx) {
         return;
     }
-    if state.checking || state.installing || state.transfer.is_some() {
+    request_check(cx, manual);
+}
+
+fn request_check(cx: &mut App, manual: bool) {
+    if !cx.default_global::<Updater>().start_check(manual) {
         return;
     }
-    if !manual
-        && state
-            .last_check
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
-    {
-        return;
-    }
-    state.last_check = Some(Instant::now());
-    state.checking = true;
     cx.refresh_windows();
     cx.spawn(async move |cx: &mut AsyncApp| {
         let result = cx
@@ -155,7 +178,10 @@ pub fn check(cx: &mut App, manual: bool) {
             .spawn(async { updates::check() })
             .await;
         cx.update(|cx| {
-            cx.global_mut::<Updater>().checking = false;
+            let state = cx.global_mut::<Updater>();
+            state.checking = false;
+            let manual = std::mem::take(&mut state.manual_check);
+            state.check_failed = result.is_err();
             cx.refresh_windows();
             if !manual && !enabled(cx) {
                 return;
@@ -191,18 +217,13 @@ pub fn check(cx: &mut App, manual: bool) {
                     if let Some(v) = version {
                         if automatic {
                             begin(cx, false);
-                        } else {
+                        } else if !manual {
                             ToastManager::info(st.available_update, Some(v), cx);
                         }
-                    } else if manual {
-                        ToastManager::success(st.latest_update, None, cx);
                     }
                 }
                 Err(error) => {
                     tracing::warn!("release check failed: {error}");
-                    if manual {
-                        ToastManager::error(st.update_failed, None, cx);
-                    }
                 }
             }
         });
@@ -290,6 +311,9 @@ pub fn defer(cx: &mut App, skip: bool) {
             cfg.remind_update_after = now() + 86400
         }
     });
+    if let Some(dialog) = cx.global::<Updater>().dialog {
+        let _ = dialog.update(cx, |_, window, _| window.remove_window());
+    }
     sync_tray(cx);
     cx.refresh_windows();
 }
@@ -359,7 +383,7 @@ fn gate(cx: &App) -> Gate {
             || store.snip.read(cx).update_busy()
             || pins.update_busy(cx)
             || store.permission_window.is_some_and(|h| h.read(cx).is_ok()),
-        settings: store.settings_window.is_some_and(|h| h.read(cx).is_ok()),
+        settings: dialog::visible(cx) || store.settings_window.is_some_and(|h| h.read(cx).is_ok()),
         pins: pins.total_pin_count() > 0,
         grace: state
             .ready_since
@@ -392,6 +416,7 @@ fn begin(cx: &mut App, manual: bool) {
         return;
     };
     state.failed = false;
+    state.check_failed = false;
     state.manual = manual;
     state.installing = manual;
     let transfer = updates::Transfer::default();
@@ -412,7 +437,7 @@ fn begin(cx: &mut App, manual: bool) {
                 .timer(Duration::from_millis(300))
                 .await;
             cx.update(|cx| {
-                if cx.global::<AppStore>().settings_window.is_some() {
+                if cx.global::<AppStore>().settings_window.is_some() || dialog::visible(cx) {
                     cx.refresh_windows();
                 }
             });
@@ -443,16 +468,6 @@ fn begin(cx: &mut App, manual: bool) {
         let mut announced = false;
         loop {
             let status = cx.update(|cx| {
-                let state = cx.global::<Updater>();
-                if !announced
-                    && !state.manual
-                    && state.transfer.as_ref().is_some_and(|t| !t.cancelled())
-                    && !cx.global::<AppStore>().snip.read(cx).is_active()
-                {
-                    cx.global_mut::<Updater>().ready_since = Some(Instant::now());
-                    ToastManager::info(strings(cx).update_pending, None, cx);
-                    announced = true;
-                }
                 let status = gate(cx);
                 match status {
                     Gate::Wait if !announced && cx.global::<Updater>().manual => {
@@ -528,6 +543,32 @@ fn begin(cx: &mut App, manual: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_check_claims_background_request_without_duplicate_fetch() {
+        let mut state = Updater::default();
+        assert!(state.start_check(false));
+        assert!(!state.manual_check);
+        assert!(!state.start_check(true));
+        assert!(!state.start_check(false));
+        assert!(state.manual_check);
+        state.checking = false;
+        state.check_failed = true;
+        assert!(!state.start_check(false));
+        assert!(state.start_check(true));
+        assert!(!state.check_failed);
+    }
+
+    #[test]
+    fn manual_check_preserves_an_active_transfer() {
+        let mut state = Updater {
+            transfer: Some(updates::Transfer::default()),
+            ..Default::default()
+        };
+        assert!(!state.start_check(true));
+        assert!(!state.checking && !state.manual);
+        assert!(!state.transfer.unwrap().cancelled());
+    }
+
     #[test]
     fn active_work_and_failed_backups_block_both_install_modes() {
         for manual in [false, true] {
