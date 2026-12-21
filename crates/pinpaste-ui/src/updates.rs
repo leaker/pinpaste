@@ -1,5 +1,5 @@
 use crate::{state::AppStore, toast::ToastManager};
-use gpui::{App, AsyncApp, Global};
+use gpui::{App, AsyncApp, BorrowAppContext, Global};
 use pinpaste_platform::updates::{self, Channel, Update};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,24 @@ fn enabled(cx: &App) -> bool {
         .config
         .general
         .auto_check_updates
+}
+
+pub fn sync_tray(cx: &mut App) {
+    let Some(state) = cx.try_global::<Updater>() else {
+        return;
+    };
+    let update = state
+        .available
+        .as_ref()
+        .map(|u| (u.version().to_string(), state.installing));
+    cx.update_global::<crate::state::AppServices, _>(|svc, cx| {
+        let cfg = cx.global::<AppStore>().config.read(cx);
+        if let Some(tray) = svc.tray_guard.as_mut()
+            && let Err(error) = tray.set_update(update, &cfg.strings, &cfg.config.hotkeys)
+        {
+            tracing::warn!(%error,"cannot refresh tray update");
+        }
+    });
 }
 
 pub fn start(cx: &mut App) {
@@ -82,6 +100,7 @@ pub fn check(cx: &mut App, manual: bool) {
                     let state = cx.global_mut::<Updater>();
                     let version = next.as_ref().map(|u| u.version().to_string());
                     state.available = next;
+                    sync_tray(cx);
                     if let Some(v) = version {
                         if manual {
                             AppStore::open_or_focus_settings(cx);
@@ -120,6 +139,7 @@ pub fn install(cx: &mut App) {
         return;
     };
     state.installing = true;
+    sync_tray(cx);
     cx.refresh_windows();
     cx.spawn(async move |cx: &mut AsyncApp| {
         let result = cx
@@ -139,6 +159,7 @@ pub fn install(cx: &mut App) {
             match result {
                 Ok(()) => cx.quit(),
                 Err(error) => {
+                    sync_tray(cx);
                     tracing::warn!("update installation failed: {error}");
                     ToastManager::error(st.update_failed, None, cx);
                 }

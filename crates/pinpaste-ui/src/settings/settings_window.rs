@@ -394,6 +394,9 @@ impl SettingsWindowView {
                     svc.tray_guard = None;
                 }
             });
+            if show_tray {
+                crate::updates::sync_tray(cx);
+            }
         }
 
         if max_hist_changed {

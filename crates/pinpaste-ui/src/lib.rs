@@ -204,6 +204,7 @@ fn handle_system_event(event: SystemEvent, cx: &mut App) {
         | SystemEvent::Tray(TrayAction::DisableAllClickThrough) => {
             PinManager::disable_all_click_through(pins, cx);
         }
+        SystemEvent::Tray(TrayAction::InstallUpdate) => updates::install(cx),
         SystemEvent::Tray(TrayAction::CheckUpdates) => updates::check(cx, true),
         SystemEvent::Tray(TrayAction::OpenSettings) => {
             AppStore::open_or_focus_settings(cx);

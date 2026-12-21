@@ -11,6 +11,7 @@ const MENU_PASTE: &str = "tray.paste";
 const MENU_TOGGLE_PINS: &str = "tray.toggle_pins";
 const MENU_DISABLE_CLICK_THROUGH: &str = "tray.disable_click_through";
 const MENU_SETTINGS: &str = "tray.settings";
+const MENU_INSTALL: &str = "tray.install";
 const MENU_UPDATE: &str = "tray.update";
 const MENU_QUIT: &str = "tray.quit";
 
@@ -22,6 +23,7 @@ pub enum TrayAction {
     DisableAllClickThrough,
     OpenSettings,
     CheckUpdates,
+    InstallUpdate,
     Quit,
 }
 
@@ -29,6 +31,7 @@ pub enum TrayAction {
 pub struct TrayGuard {
     tray_icon: TrayIcon,
     menu: Menu,
+    update: Option<(String, bool)>,
 }
 
 /// Replace any trailing `" (F1)"` / `" (F3)"` default hotkey suffix on a localized tray label
@@ -46,7 +49,11 @@ pub fn format_tray_hotkey_label(template: &str, hotkey: &str) -> String {
     }
 }
 
-fn build_tray_menu(strings: &Strings, hotkeys: &HotkeyConfig) -> PlatformResult<Menu> {
+fn build_tray_menu(
+    strings: &Strings,
+    hotkeys: &HotkeyConfig,
+    update: Option<&(String, bool)>,
+) -> PlatformResult<Menu> {
     let menu = Menu::new();
     let snip_label = format_tray_hotkey_label(&strings.tray.snip, &hotkeys.snip);
     let paste_label = format_tray_hotkey_label(&strings.tray.paste, &hotkeys.paste_pin);
@@ -83,10 +90,24 @@ fn build_tray_menu(strings: &Strings, hotkeys: &HotkeyConfig) -> PlatformResult<
     ])
     .map_err(|e| PlatformError::Tray(e.to_string()))?;
     if crate::updates::Channel::detect().direct() {
+        if let Some((version, installing)) = update {
+            let label = if *installing {
+                strings.settings.installing_update.clone()
+            } else {
+                format!("{} v{version}", strings.settings.install_update)
+            };
+            menu.append(&MenuItem::with_id(
+                MenuId::new(MENU_INSTALL),
+                label,
+                !*installing,
+                None,
+            ))
+            .map_err(|e| PlatformError::Tray(e.to_string()))?;
+        }
         menu.append(&MenuItem::with_id(
             MenuId::new(MENU_UPDATE),
             &strings.settings.check_update,
-            true,
+            !update.is_some_and(|(_, busy)| *busy),
             None,
         ))
         .map_err(|e| PlatformError::Tray(e.to_string()))?;
@@ -106,7 +127,7 @@ impl TrayGuard {
         hotkeys: &HotkeyConfig,
         event_tx: Sender<SystemEvent>,
     ) -> PlatformResult<Self> {
-        let menu = build_tray_menu(strings, hotkeys)?;
+        let menu = build_tray_menu(strings, hotkeys, None)?;
 
         let menu_tx = event_tx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -116,6 +137,7 @@ impl TrayGuard {
                 MENU_TOGGLE_PINS => Some(TrayAction::ToggleAllPins),
                 MENU_DISABLE_CLICK_THROUGH => Some(TrayAction::DisableAllClickThrough),
                 MENU_SETTINGS => Some(TrayAction::OpenSettings),
+                MENU_INSTALL => Some(TrayAction::InstallUpdate),
                 MENU_UPDATE => Some(TrayAction::CheckUpdates),
                 MENU_QUIT => Some(TrayAction::Quit),
                 _ => None,
@@ -144,14 +166,31 @@ impl TrayGuard {
             .build()
             .map_err(|e| PlatformError::Tray(e.to_string()))?;
 
-        Ok(Self { tray_icon, menu })
+        Ok(Self {
+            tray_icon,
+            menu,
+            update: None,
+        })
     }
 
     /// Hot-reload the OS menu bar / taskbar tray menu labels immediately after a locale or hotkey change.
     pub fn update_menu(&mut self, strings: &Strings, hotkeys: &HotkeyConfig) -> PlatformResult<()> {
-        let next_menu = build_tray_menu(strings, hotkeys)?;
+        let next_menu = build_tray_menu(strings, hotkeys, self.update.as_ref())?;
         self.tray_icon.set_menu(Some(Box::new(next_menu.clone())));
         self.menu = next_menu;
+        Ok(())
+    }
+
+    pub fn set_update(
+        &mut self,
+        update: Option<(String, bool)>,
+        strings: &Strings,
+        hotkeys: &HotkeyConfig,
+    ) -> PlatformResult<()> {
+        if self.update != update {
+            self.update = update;
+            self.update_menu(strings, hotkeys)?;
+        }
         Ok(())
     }
 
