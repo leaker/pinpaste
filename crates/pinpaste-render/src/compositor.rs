@@ -182,9 +182,7 @@ struct DraftAccumulator {
     is_incremental_rect: bool,
     style_key: u64,
     committed_epoch: u64,
-    first_point: Vec2,
-    last_point: Vec2,
-    processed_points: usize,
+    processed: Vec<Vec2>,
     item_sig: u64,
     bounds: Option<PhysicalRect>,
     tiles: HashMap<(u16, u16), DraftRedactionTile>,
@@ -196,7 +194,7 @@ impl DraftAccumulator {
         self.is_incremental_rect = false;
         self.style_key = 0;
         self.committed_epoch = 0;
-        self.processed_points = 0;
+        self.processed.clear();
         self.item_sig = 0;
         self.bounds = None;
         self.tiles.clear();
@@ -247,6 +245,11 @@ impl IncrementalRedactionCanvas {
         self.committed_bounds = None;
         self.committed_tiles.clear();
         self.draft.clear();
+    }
+
+    pub fn committed_bounds(&self) -> Option<PhysicalRect> {
+        self.committed_bounds
+            .filter(|_| !self.committed_tiles.is_empty())
     }
 
     pub fn committed_tiles(&self) -> &HashMap<(u16, u16), RedactionTile> {
@@ -312,15 +315,47 @@ impl IncrementalRedactionCanvas {
             return false;
         }
 
-        self.committed_epoch = self.committed_epoch.wrapping_add(1).max(1);
-        self.draft.clear();
-
         let can_append = same_target
             && hashes.len() > self.committed_hashes.len()
             && hashes[..self.committed_hashes.len()] == self.committed_hashes[..];
 
+        // On mouse-up the last preview may be one or more samples behind the release.
+        // Finish that stroke against the same base, then transfer the sparse tiles in place.
+        let promote = can_append
+            && self.draft.is_incremental_brush
+            && hashes.len() == self.committed_hashes.len() + 1
+            && redactions.last().is_some_and(|item| {
+                item.rotation_rad.abs() <= 1e-5
+                    && matches!(
+                        item.geometry,
+                        AnnotationGeometry::GaussianBlur { .. } | AnnotationGeometry::Mosaic { .. }
+                    )
+            });
+        if promote {
+            self.update_draft_in_crop(source, crop, redactions[self.committed_hashes.len()], cache);
+            for (coord, tile) in self.draft.tiles.drain() {
+                if tile.generation != 0 {
+                    self.committed_tiles.insert(
+                        coord,
+                        RedactionTile {
+                            rect: tile.rect,
+                            pixels: tile.pixels,
+                            generation: tile.generation,
+                        },
+                    );
+                }
+            }
+            if let Some(bounds) = self.draft.bounds {
+                self.committed_bounds = Some(
+                    self.committed_bounds
+                        .map_or(bounds, |prev| union_physical_rect(prev, bounds)),
+                );
+            }
+        }
+        self.committed_epoch = self.committed_epoch.wrapping_add(1).max(1);
+        self.draft.clear();
         if can_append {
-            let start = self.committed_hashes.len();
+            let start = self.committed_hashes.len() + usize::from(promote);
             for item in &redactions[start..] {
                 self.blend_committed_item(source, crop, item, cache);
             }
@@ -371,6 +406,35 @@ impl IncrementalRedactionCanvas {
 
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
+                // A thin diagonal stroke may have a screen-sized bounding box. Reject
+                // untouched tiles before filtering, copying pixels or allocating coverage.
+                if item.rotation_rad.abs() <= 1e-5
+                    && let AnnotationGeometry::Mosaic {
+                        strokes,
+                        brush_radius,
+                        ..
+                    }
+                    | AnnotationGeometry::GaussianBlur {
+                        strokes,
+                        brush_radius,
+                        ..
+                    } = &item.geometry
+                    && strokes.len() > 1
+                {
+                    let rect = redaction_tile_bounds(crop, tx, ty);
+                    let r = brush_radius.max(2.);
+                    let x = rect.x as f32;
+                    let y = rect.y as f32;
+                    if !strokes.windows(2).any(|seg| {
+                        let [a, b] = [seg[0], seg[1]];
+                        a.x.max(b.x) + r > x
+                            && a.y.max(b.y) + r > y
+                            && a.x.min(b.x) - r < x + rect.width as f32
+                            && a.y.min(b.y) - r < y + rect.height as f32
+                    }) {
+                        continue;
+                    }
+                }
                 let gen_id = self.alloc_gen();
                 let tile = self.committed_tiles.entry((tx, ty)).or_insert_with(|| {
                     let sub = redaction_tile_bounds(crop, tx, ty);
@@ -481,25 +545,20 @@ impl IncrementalRedactionCanvas {
                 let can_continue = self.draft.is_incremental_brush
                     && self.draft.style_key == style_key
                     && self.draft.committed_epoch == self.committed_epoch
-                    && self.draft.processed_points >= 1
-                    && strokes.len() >= self.draft.processed_points
-                    && strokes[0] == self.draft.first_point
-                    && strokes[self.draft.processed_points - 1] == self.draft.last_point;
+                    && !self.draft.processed.is_empty()
+                    && strokes.starts_with(&self.draft.processed);
 
-                if can_continue && strokes.len() == self.draft.processed_points {
+                if can_continue && strokes.len() == self.draft.processed.len() {
                     return false;
                 }
 
-                let start_idx = if can_continue {
-                    self.draft.processed_points
-                } else {
+                if !can_continue {
                     self.draft.clear();
                     self.draft.is_incremental_brush = true;
                     self.draft.style_key = style_key;
                     self.draft.committed_epoch = self.committed_epoch;
-                    self.draft.first_point = strokes[0];
-                    0
-                };
+                }
+                let start_idx = self.draft.processed.len();
 
                 let mut changed = !can_continue;
                 if start_idx == 0 {
@@ -525,8 +584,9 @@ impl IncrementalRedactionCanvas {
                     }
                 }
 
-                self.draft.processed_points = strokes.len();
-                self.draft.last_point = *strokes.last().expect("non-empty strokes");
+                self.draft
+                    .processed
+                    .extend_from_slice(&strokes[start_idx..]);
                 self.draft.bounds = redaction_item_bounds(draft, crop.width, crop.height);
                 return changed;
             }
@@ -818,7 +878,7 @@ impl IncrementalRedactionCanvas {
                             t * t * (3.0 - 2.0 * t)
                         };
                         let idx = tile_row + (x - sub.x) as usize;
-                        if alpha <= tile.cov[idx] {
+                        if alpha <= 0.001 || alpha <= tile.cov[idx] {
                             continue;
                         }
                         tile.cov[idx] = alpha;
@@ -5188,5 +5248,100 @@ mod tests {
             inc_region.pixels, exp_region.pixels,
             "incremental RedactRect drag tiles must match one-shot export bit-for-bit"
         );
+    }
+
+    #[test]
+    fn replacing_brush_interior_invalidates_incremental_mask() {
+        let base = BgraFrame::from_rgba(128, 128, &vec![255; 128 * 128 * 4]);
+        let mut cache = RedactionFilterCache::default();
+        let mut canvas = IncrementalRedactionCanvas::default();
+        let stroke = |y| {
+            AnnotationItem::new(
+                AnnotationStyle::default(),
+                AnnotationGeometry::Mosaic {
+                    strokes: vec![Vec2::new(10., 20.), Vec2::new(64., y), Vec2::new(110., 20.)],
+                    brush_radius: 5.,
+                    block_size: 8,
+                },
+            )
+        };
+        let crop = PhysicalRect::new(0, 0, 128, 128);
+        canvas.update_draft_in_crop(&base, crop, &stroke(20.), &mut cache);
+        canvas.update_draft_in_crop(&base, crop, &stroke(90.), &mut cache);
+        let tile = &canvas.draft_tiles()[&(0, 0)];
+        assert_eq!(tile.cov[90 * 128 + 64], 1.);
+        assert_eq!(tile.cov[20 * 128 + 64], 0.);
+    }
+
+    #[test]
+    fn promoted_mask_includes_release_segment_and_preserves_prior_layers() {
+        let rgba = (0..256 * 128)
+            .flat_map(|i| [(i % 157) as u8, (i % 241) as u8, 0, 255])
+            .collect::<Vec<_>>();
+        let base = BgraFrame::from_rgba(256, 128, &rgba);
+        let mut cache = RedactionFilterCache::default();
+        let mut canvas = IncrementalRedactionCanvas::default();
+        let mut items = vec![AnnotationItem::new(
+            AnnotationStyle::default(),
+            AnnotationGeometry::GaussianBlur {
+                strokes: vec![Vec2::new(55., 60.), Vec2::new(170., 70.)],
+                brush_radius: 20.,
+                sigma: 3.,
+            },
+        )];
+        canvas.sync_committed(&base, &items, &mut cache);
+        let mut draft = AnnotationItem::new(
+            AnnotationStyle::default(),
+            AnnotationGeometry::Mosaic {
+                strokes: vec![Vec2::new(20., 35.), Vec2::new(92., 69.)],
+                brush_radius: 13.,
+                block_size: 9,
+            },
+        );
+        canvas.update_draft_in_crop(&base, PhysicalRect::new(0, 0, 256, 128), &draft, &mut cache);
+        if let AnnotationGeometry::Mosaic { strokes, .. } = &mut draft.geometry {
+            strokes.push(Vec2::new(234., 78.));
+        }
+        items.push(draft);
+        canvas.sync_committed(&base, &items, &mut cache);
+        let (rect, actual) = canvas.extract_committed_region(&base).unwrap();
+        let (reference, expected) =
+            OffscreenCompositor::build_redaction_overlay_region(&base, &items, &mut cache).unwrap();
+        assert_eq!(rect, reference);
+        assert!(actual.pixels == expected.pixels);
+    }
+
+    #[test]
+    fn diagonal_blur_commit_keeps_sparse_tiles() {
+        let base = BgraFrame::from_rgba(3840, 2160, &vec![255; 3840 * 2160 * 4]);
+        let mut cache = RedactionFilterCache::default();
+        let mut canvas = IncrementalRedactionCanvas::default();
+        let stroke = AnnotationItem::new(
+            AnnotationStyle::default(),
+            AnnotationGeometry::GaussianBlur {
+                strokes: (0..=900)
+                    .map(|i| Vec2::new(100. + 4. * i as f32, 100. + 2. * i as f32))
+                    .collect(),
+                brush_radius: 12.,
+                sigma: 6.,
+            },
+        );
+        canvas.update_draft_in_crop(
+            &base,
+            PhysicalRect::new(0, 0, 3840, 2160),
+            &stroke,
+            &mut cache,
+        );
+        let touched = canvas.draft_tiles().len();
+        let start = std::time::Instant::now();
+        canvas.sync_committed(&base, &[stroke], &mut cache);
+        eprintln!(
+            "4K blur commit {:?}, draft tiles {touched}, committed tiles {}",
+            start.elapsed(),
+            canvas.committed_tiles().len()
+        );
+        assert!(!canvas.committed_tiles().is_empty());
+        assert!(canvas.committed_tiles().len() <= touched);
+        assert!(canvas.draft_tiles().is_empty());
     }
 }
