@@ -20,7 +20,7 @@ PinPaste 可以只把那几行留在屏幕上。选中报错文字，复制，�
 
 还有一种用法。改界面之前截一张图贴在手边，改完把它拖回原位，调低透明度，就能对照按钮的位置和间距。贴图挡住了下面的按钮，可以打开鼠标穿透。按 Shift+F4 解除所有贴图的穿透。
 
-PinPaste 用 Rust 和 GPUI 开发，免费开源。截图和贴图在本机处理。目前可以[从源码构建](https://github.com/leaker/pinpaste#readme)。
+PinPaste 用 Rust 编写，免费开源。截图和贴图在本机处理。目前可以[从源码构建](https://github.com/leaker/pinpaste#readme)。
 
 ## 配图帖
 
