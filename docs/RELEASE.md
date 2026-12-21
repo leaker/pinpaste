@@ -41,3 +41,37 @@ Review [the copy](store/listing-copy.md), [submission checklist](store/store-req
 and [localized screenshots](../assets/store/README.md). The Windows layouts are
 previews pending native captures. The static website in `site/` is a draft.
 Verify the live privacy and support URLs after deployment to pinpaste.top.
+
+## Updates after 1.0.0
+
+Use a draft GitHub Release in leaker/pinpaste with a stable tag such as
+`v1.0.1`. Upload the verified packages with the original filenames. Confirm
+the GitHub asset sizes and SHA-256 digests match the signed-off local manifest
+before publishing as Latest. Missing assets or digests block downloads.
+The checksum checks file integrity against GitHub metadata. It does not
+replace publisher signing, Gatekeeper notarization or store verification.
+
+Direct builds offer opt-in checks at startup and roughly every 24 hours,
+plus manual checks from the tray or General preferences. Downloads require
+a click. Quit the running app before opening the DMG, running the Windows
+installer, installing the Debian package or extracting a portable archive.
+The macOS ZIP also updates via DMG. Keep the Inno Setup marker directory
+`.pinpaste-installed` and the Debian package name and executable path stable.
+MSIX must keep AppxManifest.xml beside pinpaste.exe. Include
+`Contents/Resources/store-managed` in Mac App Store bundles before signing.
+Confirm both store variants hide direct checks and make no update requests.
+
+Run these explicit tests from the repository root. The first simulates an
+upgrade from 0.0.0 using the collected local files. The second contacts
+GitHub without downloading a package.
+
+```sh
+PINPASTE_RELEASE_DIR="$PWD/target/manifest" cargo test -p pinpaste-platform updates::tests::verify_candidate_matrix -- --ignored
+cargo test -p pinpaste-platform updates::tests::live_release_check -- --ignored --nocapture
+```
+
+For the first upgrade, also test on each OS from an installed older build.
+Check that the OS opens the correct download location, preserves its internet
+download warning where applicable, and retains preferences and pins after
+the user completes installation. Verify manual and scheduled checks with
+the network unavailable and with automatic checks disabled.

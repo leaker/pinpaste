@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A lightweight, local-first screenshot, annotation, and always-on-top pin tool built with Rust and GPUI.
+A free, lightweight, local-first screenshot, annotation, and always-on-top pin tool built with Rust and GPUI.
 
 ## Installation
 
@@ -41,7 +41,7 @@ just stop                 # Stop background process
   ./target/release/pinpaste   # Windows: .\target\release\pinpaste.exe
   ```
 
-PinPaste runs quietly in the system tray / menu bar with no Dock or taskbar clutter. Click the tray icon → **Preferences...** to configure language, theme, launch at login, output directory, and hotkeys.
+PinPaste runs quietly in the system tray / menu bar with no Dock or taskbar clutter. Click the tray icon → **Preferences...** to configure language, theme, launch at login, output directory, hotkeys, and optional update checks (direct / portable builds).
 
 ## Usage
 
@@ -103,8 +103,11 @@ Press the global escape shortcut `Shift+F4`, or open the tray menu and select **
 **Q: How do I change the UI language or contribute a new translation?**  
 Open **Preferences → General → Language** to choose from built-in languages (`System`, `简体中文`, `繁體中文`, `English`, `日本語`). To add a new language, drop a translation file at `assets/locales/<bcp47>.toml` (missing keys fall back to English automatically) and register it in `AVAILABLE_LOCALES` inside `crates/pinpaste-core/src/i18n.rs`.
 
-**Q: Does PinPaste send any data over the network?**  
-No. PinPaste is 100% offline with zero telemetry or cloud dependencies (including local Apple Vision OCR on macOS).
+**Q: Does PinPaste connect to the network, auto-update, or upload any data?**
+PinPaste remains completely free, and its core workflow (snipping, annotation, pinning, and local Apple Vision OCR on macOS) runs 100% offline with zero telemetry, no accounts, and no cloud uploads.
+
+- **Direct / portable builds**: Automatic update checks are **off by default**. You can enable them in **Preferences → General** or check manually at any time. When enabled, PinPaste queries GitHub Releases over HTTPS for the latest stable version on launch and roughly every 24 hours in the background. If you choose to download an update, it downloads the matching package from GitHub, verifies its SHA256 checksum, and hands it to you to complete installation (no silent replacement). Those requests expose your IP address, a generic User-Agent, and the requested resource path (the download path includes version, platform, and architecture), and never upload screenshots, clipboard contents, or device IDs.
+- **Mac App Store / Microsoft Store builds**: Updates are handled by the respective store; these builds do not contact GitHub.
 
 ## License
 

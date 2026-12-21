@@ -369,7 +369,7 @@
       <div class="hero">
         <span class="badge"><span class="badge-dot" aria-hidden="true"></span>PinPaste 1.0.0 · 免费支持</span>
         <h1>支持与常见问题</h1>
-        <p class="meta">适用于 macOS 与 Windows · 开源免费、纯本地运行的截图、标注与置顶贴图工具</p>
+        <p class="meta">适用于 macOS 与 Windows · 开源免费、本地优先的截图、标注与置顶贴图工具</p>
       </div>
 
       <div class="contact-grid">
@@ -383,7 +383,7 @@
         </div>
         <div class="card">
           <h3>隐私说明</h3>
-          <p>PinPaste 100% 离线运行、零遥测，详见 <a href="/privacy/">隐私政策</a>。</p>
+          <p>核心工作流 100% 离线运行、零遥测；直装/便携版更新检查默认关闭，详见 <a href="/privacy/">隐私政策</a>。</p>
         </div>
       </div>
 
@@ -497,6 +497,15 @@
           <summary>如何切换界面语言？</summary>
           <p>打开 <strong>偏好设置 → 常规 → 界面语言</strong>，可选择跟随系统、简体中文、繁體中文、English 或 日本語，切换后界面与托盘菜单会即时更新。</p>
         </details>
+
+        <details>
+          <summary>软件更新是如何工作的？会静默安装或上传数据吗？</summary>
+          <p>PinPaste 继续保持免费，截图、标注、贴图与本地 OCR 等核心工作流完全离线且零遥测：</p>
+          <ul>
+            <li><strong>直装 / 便携版</strong>：默认<strong>不开启</strong>自动更新检查，您可以在 <strong>偏好设置 → 常规</strong> 中开启自动检查或随时手动检查。启用后，应用会在启动时及约每 24 小时在后台通过 HTTPS 查询 GitHub Releases 的最新稳定版；当您选择下载时，会从 GitHub 下载匹配安装包，验证 <code>SHA256</code> 后交给您完成安装，不会静默替换。请求仅会暴露 IP 地址、通用 User-Agent 及请求的资源路径（下载路径包含版本、平台和架构），不上传截图、剪贴板内容或设备 ID。</li>
+            <li><strong>Mac App Store / Microsoft Store 构建</strong>：更新交由对应应用商店处理，不会请求 GitHub。</li>
+          </ul>
+        </details>
       </section>
 
       <section>
@@ -512,7 +521,7 @@
       <div class="hero">
         <span class="badge"><span class="badge-dot" aria-hidden="true"></span>PinPaste 1.0.0 · Free Support</span>
         <h1>Support &amp; Frequently Asked Questions</h1>
-        <p class="meta">For macOS &amp; Windows · Free, lightweight, 100% offline screenshot, annotation, and pin utility</p>
+        <p class="meta">For macOS &amp; Windows · Free, lightweight, local-first screenshot, annotation, and pin utility</p>
       </div>
 
       <div class="contact-grid">
@@ -526,7 +535,7 @@
         </div>
         <div class="card">
           <h3>Privacy Guarantee</h3>
-          <p>100% offline with zero telemetry. Read our <a href="/privacy/">Privacy Policy</a>.</p>
+          <p>100% offline core workflow with zero telemetry; direct/portable update checks are off by default. Read our <a href="/privacy/">Privacy Policy</a>.</p>
         </div>
       </div>
 
@@ -639,6 +648,15 @@
         <details>
           <summary>How do I change the interface language?</summary>
           <p>Go to <strong>Preferences → General → Language</strong> and choose System, 简体中文, 繁體中文, English, or 日本語. Both UI windows and tray menu labels update immediately.</p>
+        </details>
+
+        <details>
+          <summary>How do software updates work? Does PinPaste silently auto-install or upload data?</summary>
+          <p>PinPaste remains free, and its core workflow (snipping, annotation, pinning, and local OCR) runs 100% offline with zero telemetry:</p>
+          <ul>
+            <li><strong>Direct / portable builds</strong>: Automatic update checks are <strong>off by default</strong>. You can enable them in <strong>Preferences → General</strong> or check manually anytime. When enabled, PinPaste checks GitHub Releases over HTTPS for the latest stable version on launch and roughly every 24 hours in the background. When you choose to download, it fetches the matching package from GitHub, verifies its <code>SHA256</code> checksum, and hands it to you to complete installation—no silent replacement. Requests expose your IP address, a generic User-Agent, and the requested resource path (including version, platform, and architecture for downloads), and never upload screenshots, clipboard contents, or device IDs.</li>
+            <li><strong>Mac App Store / Microsoft Store builds</strong>: Updates are managed by their respective stores and never contact GitHub.</li>
+          </ul>
         </details>
       </section>
 

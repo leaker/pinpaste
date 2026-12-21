@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Privacy Policy / 隐私政策 — PinPaste</title>
-  <meta name="description" content="PinPaste Privacy Policy (English & 简体中文). PinPaste is a free, 100% offline screenshot, annotation, and pin tool with zero data collection and zero telemetry." />
+  <meta name="description" content="PinPaste Privacy Policy (English & 简体中文). PinPaste is a free, local-first screenshot, annotation, and pin tool with an offline core workflow, zero telemetry, and optional GitHub Releases update checks for direct/portable builds." />
   <meta name="theme-color" content="#1C1C1E" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
   <link rel="canonical" href="https://pinpaste.top/privacy/" />
@@ -345,33 +345,47 @@
     <!-- ==================== SIMPLIFIED CHINESE ==================== -->
     <article class="lang-block" data-lang-block="zh" lang="zh-Hans">
       <div class="hero">
-        <span class="badge"><span class="badge-dot" aria-hidden="true"></span>100% 本地离线 · 零数据收集</span>
+        <span class="badge"><span class="badge-dot" aria-hidden="true"></span>离线核心 · 零遥测 · 免费开源</span>
         <h1>PinPaste 隐私政策</h1>
         <p class="meta">适用版本：PinPaste 1.0.0（macOS / Windows） · 生效日期：2026-12-21 · 站点：pinpaste.top</p>
       </div>
 
       <div class="summary-grid">
         <div class="card">
-          <h3>零数据收集</h3>
-          <p>PinPaste 不收集、不存储、不出售，也不向开发者或任何第三方共享个人数据。</p>
+          <h3>零数据收集与零遥测</h3>
+          <p>PinPaste 继续保持免费，不收集、不存储、不出售，也不向开发者或任何第三方共享个人数据；无统计遥测、无广告、无需注册账号。</p>
         </div>
         <div class="card">
-          <h3>零联网请求</h3>
-          <p>应用完全离线运行，无云同步、无统计遥测、无广告 SDK，也不需要注册账号。</p>
+          <h3>离线核心 · 可选更新</h3>
+          <p>截图、标注、贴图与本地 OCR 完全离线运行。直装/便携版默认不开启自动更新检查；商店版交由商店更新，不请求 GitHub。</p>
         </div>
         <div class="card">
           <h3>完全本地可控</h3>
-          <p>所有截图、贴图备份、历史记录与配置均仅保存在您自己的设备目录中，随时可清除。</p>
+          <p>所有截图、贴图备份、历史记录与配置均仅保存在您自己的设备目录中，绝不上传截图、剪贴板内容或设备 ID。</p>
         </div>
       </div>
 
       <section>
         <h2>1. 我们收集哪些信息？</h2>
-        <p><strong>我们不收集任何信息。</strong>PinPaste 是一款纯本地桌面工具（对应 Apple App Store「未收集数据 / Data Not Collected」隐私声明）。PinPaste 不包含任何网络通信模块、分析 SDK、崩溃上传服务或广告组件。</p>
+        <p><strong>我们不收集任何个人数据或遥测信息。</strong>PinPaste 是一款免费开源、本地优先的桌面工具，截图、标注、贴图与 macOS 本地 OCR 等核心工作流均完全离线运行。PinPaste 不包含任何分析 SDK、崩溃上传服务、广告组件或账号系统，也绝不上传您的截图、剪贴板内容或设备 ID。</p>
+        <p>Mac App Store 与 Microsoft Store 构建完全交由对应应用商店更新，不会请求 GitHub（对应 Apple App Store「未收集数据 / Data Not Collected」隐私声明）。仅直装/便携版提供可选的软件更新检查功能，且默认关闭。</p>
       </section>
 
       <section>
-        <h2>2. 本地权限与系统能力说明</h2>
+        <h2>2. 可选更新与网络请求说明</h2>
+        <p>PinPaste 仅在非商店渠道的<strong>直装 / 便携版</strong>中提供可选的更新检查与下载功能：</p>
+        <ul>
+          <li><strong>默认关闭，由用户控制</strong>：直装/便携版默认<strong>不开启</strong>自动更新检查。您可以在<strong>偏好设置 → 常规</strong>中主动开启自动检查，或随时手动触发检查更新。</li>
+          <li><strong>检查频率与来源</strong>：启用自动检查后，PinPaste 会在启动时以及约每 24 小时在后台通过 HTTPS 查询 GitHub Releases 的最新稳定版。</li>
+          <li><strong>手动确认下载与 SHA256 校验</strong>：当您选择下载更新时，应用会从 GitHub 下载匹配当前平台的安装包，校验其 <code>SHA256</code> 后交给您自行完成安装，<strong>不会静默替换</strong>现有程序。</li>
+          <li><strong>请求暴露的网络信息</strong>：向 GitHub 发起 HTTPS 请求时，会按常规网络通信暴露您的 <strong>IP 地址</strong>、<strong>通用 User-Agent</strong> 以及<strong>请求的资源路径</strong>（下载安装包时，请求路径包含版本号、平台和架构）。</li>
+          <li><strong>绝不上传的内容</strong>：任何更新请求均不会上传截图、剪贴板内容、本地配置或设备 ID。</li>
+          <li><strong>应用商店构建不请求 GitHub</strong>：Mac App Store 与 Microsoft Store 构建的更新完全交由各自商店管理，不会向 GitHub 发起任何请求。</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>3. 本地权限与系统能力说明</h2>
         <p>为了实现核心桌面功能，PinPaste 仅在您的设备上请求并使用以下操作系统能力，相关数据绝不离开您的设备：</p>
         <table>
           <thead>
@@ -412,7 +426,7 @@
       </section>
 
       <section>
-        <h2>3. 本机存储的文件与删除方式</h2>
+        <h2>4. 本机存储的文件与删除方式</h2>
         <p>PinPaste 仅在您本机保存以下应用数据：</p>
         <ul>
           <li><strong>偏好配置（<code>config.toml</code>）</strong>：语言、主题、热键、标注工具默认样式与保存目录设置。<br />
@@ -425,12 +439,12 @@
       </section>
 
       <section>
-        <h2>4. 第三方服务与儿童隐私</h2>
-        <p>PinPaste 桌面应用本身不集成任何第三方分析、广告或云服务。应用商店（Apple App Store、Microsoft Store）在您下载或更新应用时处理的数据受各自平台隐私政策约束。由于 PinPaste 不收集任何用户数据，亦不会收集 13 岁以下儿童的个人信息。</p>
+        <h2>5. 第三方服务与儿童隐私</h2>
+        <p>PinPaste 桌面应用本身不集成任何第三方分析、广告或云同步服务。应用商店（Apple App Store、Microsoft Store）在您下载或更新应用时处理的数据受各自平台隐私政策约束；如果您在直装/便携版中手动检查或启用了自动更新检查，向 GitHub Releases 发起的 HTTPS 请求将受 GitHub 隐私声明约束。由于 PinPaste 不收集任何用户数据，亦不会收集 13 岁以下儿童的个人信息。</p>
       </section>
 
       <section>
-        <h2>5. 政策更新与联系我们</h2>
+        <h2>6. 政策更新与联系我们</h2>
         <p>若本隐私政策因功能变更而更新，我们将在本页面发布更新版本并注明生效日期。如您对隐私有任何疑问，请联系：</p>
         <ul>
           <li>开源项目与问题反馈：<a href="https://github.com/leaker/pinpaste/issues" rel="noopener noreferrer">github.com/leaker/pinpaste/issues</a></li>
@@ -444,33 +458,47 @@
     <!-- ==================== ENGLISH ==================== -->
     <article class="lang-block" data-lang-block="en" lang="en">
       <div class="hero">
-        <span class="badge"><span class="badge-dot" aria-hidden="true"></span>100% Local &amp; Offline · Data Not Collected</span>
+        <span class="badge"><span class="badge-dot" aria-hidden="true"></span>Offline Core · Zero Telemetry · Free &amp; Open Source</span>
         <h1>PinPaste Privacy Policy</h1>
         <p class="meta">Applies to: PinPaste 1.0.0 (macOS &amp; Windows) · Effective Date: December 21, 2026 · pinpaste.top</p>
       </div>
 
       <div class="summary-grid">
         <div class="card">
-          <h3>Zero Data Collection</h3>
-          <p>PinPaste does not collect, store on external servers, sell, or share any personal data with the developer or third parties.</p>
+          <h3>Zero Data Collection &amp; Free</h3>
+          <p>PinPaste remains free and does not collect, store on external servers, sell, or share personal data—no telemetry, no ads, and no accounts.</p>
         </div>
         <div class="card">
-          <h3>Zero Network Access</h3>
-          <p>The app works 100% offline—no cloud sync, no analytics or telemetry, no ad SDKs, and no user accounts.</p>
+          <h3>Offline Core · Optional Updates</h3>
+          <p>Capture, annotation, pinning, and local OCR run 100% offline. Direct/portable builds keep auto-update checks off by default; Store builds update via their store and never contact GitHub.</p>
         </div>
         <div class="card">
           <h3>Local &amp; Under Your Control</h3>
-          <p>All captures, settings, pin backups, and history stay strictly on your own device and can be deleted at any time.</p>
+          <p>All captures, settings, pin backups, and history stay strictly on your device—screenshots, clipboard data, and device IDs are never uploaded.</p>
         </div>
       </div>
 
       <section>
         <h2>1. Information We Collect</h2>
-        <p><strong>None.</strong> PinPaste is a 100% local desktop utility (matching Apple's App Store <em>Data Not Collected</em> privacy label). PinPaste contains no outbound networking, analytics SDKs, crash-reporting uploads, or advertising frameworks.</p>
+        <p><strong>None.</strong> PinPaste is a free, open-source, local-first desktop utility whose core workflow (capturing, annotating, pinning, and local macOS Apple Vision OCR) runs 100% offline. PinPaste contains no analytics SDKs, crash-reporting uploads, advertising frameworks, or user accounts, and never uploads screenshots, clipboard contents, or device IDs.</p>
+        <p>Mac App Store and Microsoft Store builds are updated exclusively through their respective stores and do not contact GitHub (matching Apple's App Store <em>Data Not Collected</em> privacy label). Only direct/portable builds include optional update checks against GitHub Releases, which are disabled by default.</p>
       </section>
 
       <section>
-        <h2>2. On-Device Permissions &amp; Capabilities</h2>
+        <h2>2. Optional Software Updates &amp; Network Requests</h2>
+        <p>Optional update checks and downloads are available only in non-store <strong>direct / portable builds</strong>:</p>
+        <ul>
+          <li><strong>Off by default, user-controlled</strong>: Automatic update checks are <strong>disabled by default</strong> in direct/portable builds. You can enable them in <strong>Preferences → General</strong> or check manually at any time.</li>
+          <li><strong>Check schedule &amp; source</strong>: When enabled, PinPaste queries GitHub Releases over HTTPS for the latest stable version on launch and roughly every 24 hours in the background.</li>
+          <li><strong>Manual download &amp; SHA256 verification</strong>: When you choose to download an update, PinPaste downloads the matching package from GitHub, verifies its <code>SHA256</code> checksum locally, and hands it to you to complete installation—it <strong>never silently replaces</strong> the installed app.</li>
+          <li><strong>What requests expose</strong>: Standard HTTPS requests to GitHub expose your <strong>IP address</strong>, a <strong>generic User-Agent</strong>, and the <strong>requested resource path</strong> (the download path includes the version, platform, and architecture).</li>
+          <li><strong>What is never uploaded</strong>: Update requests never include or upload screenshots, clipboard contents, local preferences, or device IDs.</li>
+          <li><strong>Store builds do not contact GitHub</strong>: Mac App Store and Microsoft Store builds are updated exclusively through their respective stores and make no requests to GitHub.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>3. On-Device Permissions &amp; Capabilities</h2>
         <p>PinPaste accesses local operating system capabilities solely to deliver its core features. No captured pixels, clipboard items, or recognized text ever leave your device:</p>
         <table>
           <thead>
@@ -511,7 +539,7 @@
       </section>
 
       <section>
-        <h2>3. Local Storage &amp; Data Deletion</h2>
+        <h2>4. Local Storage &amp; Data Deletion</h2>
         <p>PinPaste stores only the following files locally on your computer:</p>
         <ul>
           <li><strong>Configuration (<code>config.toml</code>)</strong>: Language, theme, hotkeys, per-tool annotation styles, and output preferences.<br />
@@ -524,12 +552,12 @@
       </section>
 
       <section>
-        <h2>4. Third-Party Services &amp; Children's Privacy</h2>
-        <p>The PinPaste desktop application integrates no third-party analytics, advertising, or cloud services. Storefront download telemetry, if any, is governed solely by Apple App Store or Microsoft Store policies. Because PinPaste collects no personal data, it does not knowingly collect data from children under 13.</p>
+        <h2>5. Third-Party Services &amp; Children's Privacy</h2>
+        <p>The PinPaste desktop application integrates no third-party analytics, advertising, or cloud sync services. Storefront download or update activity is governed solely by Apple App Store or Microsoft Store policies. If you manually check for updates or enable automatic update checks in a direct/portable build, HTTPS requests to GitHub Releases are subject to GitHub's Privacy Statement. Because PinPaste collects no personal data, it does not knowingly collect data from children under 13.</p>
       </section>
 
       <section>
-        <h2>5. Policy Updates &amp; Contact</h2>
+        <h2>6. Policy Updates &amp; Contact</h2>
         <p>If this Privacy Policy changes in a future release, we will update this page with a new effective date. For privacy questions, contact us at:</p>
         <ul>
           <li>Issue Tracker: <a href="https://github.com/leaker/pinpaste/issues" rel="noopener noreferrer">github.com/leaker/pinpaste/issues</a></li>

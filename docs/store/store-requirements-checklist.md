@@ -10,7 +10,7 @@
 
 | Status | Item | Code Evidence / Gap | Required Action |
 | :--- | :--- | :--- | :--- |
-| `[x]` | **100% Offline / Zero Network / Zero Telemetry** | Checked all workspace `Cargo.toml` files and source: no application telemetry or upload flow identified. | Keep zero-network architecture; declare **Data Not Collected** on Apple App Privacy and publish `https://pinpaste.top/privacy/`. |
+| `[x]` | **Offline Core / Zero Telemetry / Store-Managed Updates** | Core capture/annotation/pin/OCR workflow is offline with zero telemetry. Direct/portable builds add optional GitHub Releases HTTPS update checks (off by default; manual or General Settings opt-in; SHA256-verified manual install); Mac App Store & Microsoft Store builds update exclusively via their stores and do not contact GitHub. | Keep Store builds free of GitHub update requests; declare **Data Not Collected** on Apple App Privacy and publish `https://pinpaste.top/privacy/` (covering both Store and direct/portable builds). |
 | `[x]` | **Version Number Alignment (`1.0.0`)** | `Cargo.toml` (`workspace.package.version = "1.0.0"`), `assets/platform/macos/Info.plist` (`CFBundleShortVersionString = 1.0.0`, `CFBundleVersion = 1`), and `assets/platform/windows/pinpaste.manifest` (`version="1.0.0.0"`) are aligned. | Increment `CFBundleVersion` / MSIX 4th version segment on subsequent builds. |
 | `[x]` | **App Icon Assets Generated** | `assets/icons/` now ships `pinpaste.svg`, `PinPaste.icns` (referenced by `Info.plist` `CFBundleIconFile`), `pinpaste.ico`, and Windows Store sizes under `assets/icons/windows/` (`44`–`1080` px). | Wire `assets/icons/windows/` into `Package.appxmanifest` (and add unplated `targetsize` variants if needed); verify macOS Tahoe/Sequoia icon appearance and compile Asset Catalog (`Assets.car`) if targeting `CFBundleIconName`. |
 | `[ ]` | **Live HTTPS Privacy** | The two pages in site/ are local drafts. | Verify the support channel, deploy and check both public URLs before review. |
@@ -35,7 +35,7 @@ Mac App Store distribution **mandates App Sandbox** (`com.apple.security.app-san
 | `[!]` | **Subprocess `Command::new("open")` for System Settings** | `crates/pinpaste-platform/src/macos.rs:792` spawns `Command::new("open").arg("x-apple.systempreferences:...")`. | Spawning `/usr/bin/open` is discouraged/fragile in App Sandbox. **Action:** Open `x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture` via `NSWorkspace.sharedWorkspace.openURL(...)`. |
 | `[x]` | **Global Hotkeys in App Sandbox** | `crates/pinpaste-platform/src/hotkey.rs` uses `global-hotkey 0.11`. | `global-hotkey` uses Carbon `RegisterEventHotKey` on macOS (not `CGEventTap`), which works inside App Sandbox without Accessibility permission. Verify runtime registration inside a signed sandboxed `.app` during QA. |
 | `[x]` | **App Config / Cache / Single-Instance Lock Paths** | `directories::ProjectDirs` (`config.rs`) and `std::env::temp_dir()` (`main.rs`). | Inside App Sandbox, `HOME` and `TMPDIR` automatically resolve inside `~/Library/Containers/<bundle-id>/Data/`. Verify `flock` lock file creation inside sandbox container during QA. |
-| `[x]` | **Network Entitlements** | Zero network code in workspace. | **Do NOT** include `com.apple.security.network.client` or `com.apple.security.network.server`. |
+| `[x]` | **Network Entitlements (MAS Build)** | Optional GitHub Releases update checks apply only to direct/portable builds; Mac App Store builds update via the Store and do not contact GitHub. | Ensure GitHub update checks stay disabled/excluded in MAS builds and **do NOT** include `com.apple.security.network.client` or `com.apple.security.network.server`. |
 
 #### Recommended Mac App Store Entitlements (`PinPaste.mas.entitlements`)
 
@@ -81,7 +81,7 @@ Mac App Store distribution **mandates App Sandbox** (`com.apple.security.app-san
 | :--- | :--- | :--- | :--- |
 | `[x]` | **Localized Copy (`en-US`, `zh-Hans`)** | Name ≤30 chars, Subtitle ≤30 chars, Promo ≤170 chars, Keywords ≤100 UTF-8 bytes, Description/What's New ≤4,000 chars. | Ready in `docs/store/listing-copy.md` (all counts verified). |
 | `[ ]` | **macOS Screenshots** | 1–10 images per locale, **16:10 landscape**, PNG/JPEG, **no alpha channel**. Accepted: `2880×1800` *(recommended)*, `2560×1600`, `1440×900`, `1280×800`. | Capture on clean desktop for both `en-US` and `zh-Hans`. |
-| `[ ]` | **App Privacy Questionnaire** | Select **"No, we do not collect data from this app."** | Matches 100% offline codebase and `https://pinpaste.top/privacy/`. |
+| `[ ]` | **App Privacy Questionnaire** | Select **"No, we do not collect data from this app."** | Matches offline core workflow, zero telemetry, Store-managed updates (no GitHub requests in MAS build), and `https://pinpaste.top/privacy/`. |
 | `[ ]` | **Required URLs** | Privacy Policy URL (`https://pinpaste.top/privacy/`) & Support URL (`https://pinpaste.top/support/`). | Must return HTTP 200 over HTTPS before submitting for review. |
 | `[ ]` | **Pricing & Availability** | Free (0.00), worldwide (or target regions). | Confirm no Paid Apps Agreement needed for free apps without IAP. |
 
@@ -95,7 +95,7 @@ Mac App Store distribution **mandates App Sandbox** (`com.apple.security.app-san
 | :--- | :--- | :--- |
 | **Hosting & CDN** | **Free** — hosted and distributed by Microsoft Store | Publisher must host an immutable HTTPS direct download URL |
 | **Code Signing Cost** | **Free** — Microsoft signs the Store package upon certification | Publisher must purchase a **Trusted Root CA** code-signing cert (self-signed rejected) |
-| **Auto-Updates** | Handled natively by Microsoft Store | Publisher must implement/maintain updates or upload versioned URLs |
+| **Auto-Updates** | Handled natively by Microsoft Store (no GitHub update requests in Store build) | Publisher must implement/maintain updates or upload versioned URLs |
 | **Install Experience** | Native Store install, clean uninstall (virtualized registry & AppData) | Installer must support **silent/unattended install** (no setup wizard UI; UAC allowed) |
 | **Key Code Adaptation** | Requires `Package.appxmanifest`, `runFullTrust`, and `StartupTask` API for launch-at-login | Current `HKCU\...\Run` works as-is, but requires creating a silent MSI/EXE installer + paid cert |
 
@@ -125,7 +125,7 @@ Mac App Store distribution **mandates App Sandbox** (`com.apple.security.app-san
 | `[ ]` | **Support Info & Contact** | Public issue tracker linked from the support page. | Confirm a private contact channel for store review. |
 | `[x]` | **Localized Copy (`en-US`, `zh-Hans`)** | Short Description ≤1,000 chars, Description ≤10,000 chars, Features ≤20 × 200 chars, Search Terms ≤7 × 30 chars, What's New ≤1,500 chars, Captions ≤200 chars. | Ready in `docs/store/listing-copy.md` (all counts verified). |
 | `[ ]` | **Desktop Screenshots** | **PNG only**, ≤50 MB each, **1–10 images** (recommended ≥4), min **`1366×768`** (1920×1080 or 3840×2160 recommended). | Keep key visuals/text in upper two-thirds to avoid Store UI overlay. |
-| `[ ]` | **Age Ratings (IARC)** | Complete Partner Center Age Ratings questionnaire. | Free utility with no UGC, no network, no violence → All Ages / Everyone. |
+| `[ ]` | **Age Ratings (IARC)** | Complete Partner Center Age Ratings questionnaire. | Free utility with offline core workflow, Store-managed updates, no UGC, no violence → All Ages / Everyone. |
 | `[ ]` | **Notes for Certification** | Explain tray-only UX, `F1`/`F3`/`Shift+F4` hotkeys, and `runFullTrust` justification. | Ready in `docs/store/listing-copy.md` §2.3. |
 
 ---
