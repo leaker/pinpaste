@@ -733,13 +733,9 @@ impl SnipCoordinator {
             return;
         };
 
-        // Commit any unfinished inline text or multi-vertex polyline draft before exporting.
-        session_entity.update(cx, |s, _| {
-            s.commit_text_draft();
-            s.commit_polyline_draft();
-        });
-
-        let snapshot = session_entity.read(cx).clone();
+        // Keyboard shortcuts can arrive while a redaction stroke is still held down.
+        session_entity.update(cx, |s, _| s.prepare_export());
+        let snapshot = session_entity.read(cx);
         let Some(selection) = snapshot
             .selection
             .or(snapshot.active_hover_rect)
@@ -748,7 +744,8 @@ impl SnipCoordinator {
             Self::cancel_snip(entity, cx);
             return;
         };
-
+        let captured_displays: Vec<_> = snapshot.displays.values().cloned().collect();
+        let logical_annotations = snapshot.annotations.items.clone();
         Self::cancel_snip(entity.clone(), cx);
 
         let toast_strings = cx
@@ -765,9 +762,6 @@ impl SnipCoordinator {
                 cx,
             );
         }
-
-        let captured_displays: Vec<_> = snapshot.displays.into_values().collect();
-        let logical_annotations = snapshot.annotations.items;
         let platform = Arc::clone(&cx.global::<AppServices>().platform);
         let history_dir = cx.global::<AppServices>().paths.history_dir.clone();
         let (output_cfg, max_history) = {
@@ -779,7 +773,6 @@ impl SnipCoordinator {
 
         let platform_bg = Arc::clone(&platform);
         cx.spawn(async move |cx: &mut AsyncApp| {
-            let annotations_for_hist = logical_annotations.clone();
             let work = cx.background_executor().spawn(async move {
                 let refs: Vec<_> = captured_displays.iter().collect();
                 let (cropped, out_scale) = OffscreenCompositor::crop_displays(&refs, selection)?;
@@ -832,7 +825,7 @@ impl SnipCoordinator {
                         width: composited.width,
                         height: composited.height,
                         selection,
-                        annotations: annotations_for_hist,
+                        annotations: logical_annotations,
                     })
                 } else {
                     None

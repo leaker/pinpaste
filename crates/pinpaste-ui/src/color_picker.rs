@@ -400,8 +400,8 @@ impl ColorPickerState {
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.finish_all_pointer_drags(cx);
+                cx.listener(|this, event, _, cx| {
+                    this.finish_all_pointer_drags(event, cx);
                     cx.stop_propagation();
                 }),
             );

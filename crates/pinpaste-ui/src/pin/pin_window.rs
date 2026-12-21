@@ -563,6 +563,11 @@ impl PinWindowView {
                                 }
                             }
                             AnnotationGeometry::Polyline { points } => {
+                                let local = if shift {
+                                    snap_point_45_deg(anchor, local)
+                                } else {
+                                    local
+                                };
                                 if let Some(last) = points.last_mut()
                                     && *last != local
                                 {
@@ -763,6 +768,9 @@ impl PinWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.annotate_drag_start.is_some() && !event.dragging() {
+            return;
+        }
         self.hover_local = Some((f32::from(event.position.x), f32::from(event.position.y)));
         if self.annotating && self.annotate_drag_start.is_some() {
             let local = self.viewport_to_base(event.position, window, cx);
@@ -845,8 +853,21 @@ impl PinWindowView {
         CursorStyle::OpenHand
     }
 
-    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.annotating {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.annotating && self.annotate_drag_start.is_some() {
+            let end = (event.position.x.into(), event.position.y.into());
+            if self.hover_local != Some(end) {
+                self.hover_local = Some(end);
+                let local = self.viewport_to_base(event.position, window, cx);
+                let tol = self.hit_tolerance(window, cx);
+                self.update_pin_annotation(
+                    local,
+                    tol,
+                    event.modifiers.shift,
+                    event.modifiers.alt,
+                    cx,
+                );
+            }
             self.finish_pin_annotation(cx);
         }
     }
@@ -885,6 +906,7 @@ impl PinWindowView {
             window.focus(&self.focus_handle, cx);
             let local = self.viewport_to_base(event.position, window, cx);
             let tol = self.hit_tolerance(window, cx);
+            self.hover_local = Some((event.position.x.into(), event.position.y.into()));
             self.begin_pin_annotation(local, tol, cx);
             return;
         }
@@ -997,7 +1019,9 @@ impl PinWindowView {
             pin.thumbnail_mode
         });
         if entering && self.annotating {
+            self.finish_pin_annotation(cx);
             self.annotating = false;
+            cx.defer(AppStore::sync_high_rate_mouse_input);
         }
         self.show_hud(
             if entering {
@@ -1683,10 +1707,8 @@ impl PinWindowView {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.annotating {
-                        this.finish_pin_annotation(cx);
-                    }
+                cx.listener(|this, event, window, cx| {
+                    this.on_mouse_up(event, window, cx);
                     cx.stop_propagation();
                 }),
             );
@@ -2249,6 +2271,7 @@ impl Render for PinWindowView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_key_down(|event, _, cx| {
                 // Pin windows never accept IME text input; consume unbound keys so OS IME stays dormant.

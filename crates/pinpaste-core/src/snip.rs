@@ -1389,6 +1389,10 @@ impl SnipSession {
     ///   at ANY time (even while a drawing tool is active!), keeping annotations pinned 1:1.
     /// - Dragging empty canvas in `Select` tool (or with no tool active) repositions the selection.
     pub fn begin_drag_with_space(&mut self, start: LogicalPoint, space_pan: bool) {
+        self.begin_drag_with_modifiers(start, space_pan, false);
+    }
+
+    pub fn begin_drag_with_modifiers(&mut self, start: LogicalPoint, space_pan: bool, shift: bool) {
         self.cursor_pos = start;
 
         if self.phase == SnipPhase::Editing
@@ -1516,6 +1520,11 @@ impl SnipSession {
                                 && let AnnotationGeometry::Polyline { ref mut points } =
                                     draft.geometry
                             {
+                                let local = if shift && points.len() >= 2 {
+                                    snap_point_45_deg(points[points.len() - 2], local)
+                                } else {
+                                    local
+                                };
                                 let distinct = points.len() < 2
                                     || (points[points.len() - 2].x - local.x)
                                         .hypot(points[points.len() - 2].y - local.y)
@@ -1757,6 +1766,21 @@ impl SnipSession {
                 }
             }
         }
+    }
+
+    pub fn finish_drag_at(&mut self, end: LogicalPoint, shift: bool, alt: bool) {
+        if self.drag_anchor.is_some() && self.cursor_pos != end {
+            self.update_drag_with_modifiers(end, shift, alt);
+        }
+        self.finish_drag();
+    }
+
+    pub fn prepare_export(&mut self) {
+        if self.drag_mode.is_some() {
+            self.finish_drag();
+        }
+        self.commit_text_draft();
+        self.commit_polyline_draft();
     }
 
     pub fn finish_drag(&mut self) {
@@ -3224,5 +3248,43 @@ mod tests {
             !item.hit_test(Vec2::new(200.0, 40.0), 5.0),
             "hit_test must not false-trigger at unrendered raw control point (200, 40)"
         );
+    }
+
+    #[test]
+    fn release_without_move_and_export_during_redaction_preserve_the_stroke() {
+        let mut s = SnipSession::new(1, Vec::new(), Vec::new());
+        s.begin_drag(LogicalPoint::new(0., 0.));
+        s.finish_drag_at(LogicalPoint::new(500., 400.), false, false);
+        assert_eq!(s.selection.unwrap().width, 500.);
+        s.set_active_tool(Some(AnnotationTool::Brush));
+        s.begin_drag(LogicalPoint::new(50., 50.));
+        s.finish_drag_at(LogicalPoint::new(200., 120.), false, false);
+        let AnnotationGeometry::Freehand { points, .. } = &s.annotations.items[0].geometry else {
+            panic!()
+        };
+        assert_eq!(points.last().unwrap().pos, Vec2::new(200., 120.));
+        s.set_active_tool(Some(AnnotationTool::Mosaic));
+        s.begin_drag(LogicalPoint::new(70., 200.));
+        s.update_drag(LogicalPoint::new(350., 200.));
+        s.prepare_export();
+        assert!(s.annotations.items.last().unwrap().is_redaction());
+        assert!(s.annotations.draft.is_none());
+    }
+
+    #[test]
+    fn shift_polyline_locks_the_previewed_vertex() {
+        let mut s = SnipSession::new(1, Vec::new(), Vec::new());
+        s.select_rect(LogicalRect::new(0., 0., 500., 400.));
+        s.set_active_tool(Some(AnnotationTool::Polyline));
+        s.begin_drag(LogicalPoint::new(50., 50.));
+        s.finish_drag();
+        let next = LogicalPoint::new(190., 65.);
+        s.update_hover_with_modifiers(next, true);
+        s.begin_drag_with_modifiers(next, false, true);
+        s.commit_polyline_draft();
+        let AnnotationGeometry::Polyline { points } = &s.annotations.items[0].geometry else {
+            panic!()
+        };
+        assert_eq!(points[1].y, 50.);
     }
 }

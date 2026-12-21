@@ -744,7 +744,11 @@ impl SnipOverlayView {
 
     /// Finish any active color-picker drag, numeric scrubber drag/click, or canvas drag cleanly
     /// regardless of whether the pointer was released over the canvas, toolbar, or popover.
-    pub(crate) fn finish_all_pointer_drags(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn finish_all_pointer_drags(
+        &mut self,
+        event: &MouseUpEvent,
+        cx: &mut Context<Self>,
+    ) {
         if self.finish_color_picker_drag_if_active(cx) {
             return;
         }
@@ -753,8 +757,9 @@ impl SnipOverlayView {
         }
         if self.session.read(cx).drag_mode.is_some() || self.session.read(cx).drag_anchor.is_some()
         {
+            let end = self.to_global_point(event.position);
             let ready_for_quick_copy = self.session.update(cx, |session, cx| {
-                session.finish_drag();
+                session.finish_drag_at(end, event.modifiers.shift, event.modifiers.alt);
                 cx.notify();
                 session.phase == SnipPhase::Editing && session.selection.is_some()
             });
@@ -840,6 +845,10 @@ impl SnipOverlayView {
 
     fn nudge_active(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| {
+            let scale = s
+                .selection
+                .map_or(1.0, |rect| s.effective_scale_for_rect(rect));
+            let (dx, dy) = (dx / scale, dy / scale);
             if !s.nudge_selected_annotation(dx, dy) {
                 s.nudge_selection(dx, dy);
             }
@@ -1158,7 +1167,7 @@ impl SnipOverlayView {
         self.ensure_focused(window, cx);
         let space_pan = self.session.read(cx).space_pressed;
         self.session.update(cx, |session, cx| {
-            session.begin_drag_with_space(global, space_pan);
+            session.begin_drag_with_modifiers(global, space_pan, event.modifiers.shift);
             cx.notify();
         });
     }
@@ -1169,6 +1178,13 @@ impl SnipOverlayView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !event.dragging()
+            && (self.session.read(cx).drag_anchor.is_some()
+                || self.color_picker.is_dragging()
+                || self.scrubber.is_dragging())
+        {
+            return;
+        }
         if self.color_picker.is_dragging() {
             if let Some(color) = self.color_picker.update_drag(event.position)
                 && let Some(tool) = self.active_inspector_tool(cx)
@@ -1323,8 +1339,8 @@ impl SnipOverlayView {
         }
     }
 
-    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_all_pointer_drags(cx);
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_all_pointer_drags(event, cx);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2076,6 +2092,7 @@ impl Render for SnipOverlayView {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_action(cx.listener(|this, _: &CancelSnip, _, cx| {
