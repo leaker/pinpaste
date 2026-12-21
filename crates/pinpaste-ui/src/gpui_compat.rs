@@ -116,7 +116,7 @@ pub fn settings_window_options(title: String) -> WindowOptions {
 }
 
 pub fn permission_dialog_window_options(title: String) -> WindowOptions {
-    let bounds = Bounds::new(point(px(320.0), px(220.0)), size(px(480.0), px(236.0)));
+    let bounds = Bounds::new(point(px(320.0), px(220.0)), size(px(540.0), px(276.0)));
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions {

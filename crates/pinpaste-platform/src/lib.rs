@@ -136,19 +136,10 @@ pub fn system_prefers_dark_mode() -> bool {
     }
 }
 
-/// Return the host OS preferred UI locale tag (e.g. `"zh-Hans-CN"`, `"ja-JP"`, `"en-US"`),
-/// falling back to `LC_ALL` / `LANG` when unavailable.
+/// First supported language in the user's UI preferences, including GUI launches
+/// without LANG on Windows and macOS.
 pub fn preferred_system_locale() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(tag) = macos::preferred_system_locale() {
-            return Some(tag);
-        }
-    }
-    std::env::var("LC_ALL")
-        .or_else(|_| std::env::var("LANG"))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
+    sys_locale::get_locales().find(|tag| pinpaste_core::i18n::find_locale(tag).is_some())
 }
 
 /// Configure OS-level background/tray agent policy early during application startup.

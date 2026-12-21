@@ -139,19 +139,6 @@ pub fn system_prefers_dark_mode() -> bool {
     }
 }
 
-/// Return the top macOS preferred UI language tag (e.g. `"zh-Hans-CN"`, `"en-US"`, `"ja-JP"`),
-/// which works reliably even when launched as a GUI `.app` bundle where `LANG` is unset.
-pub fn preferred_system_locale() -> Option<String> {
-    autoreleasepool(|_| {
-        let cls = AnyClass::get(c"NSLocale")?;
-        // SAFETY: `preferredLanguages` is a standard class method on Foundation's `NSLocale`.
-        unsafe {
-            let langs: Option<Retained<NSArray<NSString>>> = msg_send![cls, preferredLanguages];
-            langs?.firstObject().map(|s| s.to_string())
-        }
-    })
-}
-
 /// Set activation policy to Accessory so PinPaste runs cleanly in the menu bar without a Dock icon.
 pub fn configure_accessory_policy() {
     let Some(mtm) = MainThreadMarker::new() else {
@@ -465,6 +452,12 @@ pub fn set_custom_reticle_cursor(
 /// strokes receive every 125Hz–1000Hz HID sample instead of collapsing into 2-point straight lines.
 pub fn set_high_rate_mouse_input(enabled: bool) {
     NSEvent::setMouseCoalescingEnabled(!enabled);
+}
+
+/// Identifies this window for a window-only screenshot in the visual audit.
+pub fn native_window_number(handle: RawWindowHandle) -> PlatformResult<isize> {
+    let (_, window) = ns_view_and_window(handle)?;
+    Ok(window.windowNumber())
 }
 
 pub fn focus_window(handle: RawWindowHandle) -> PlatformResult<()> {

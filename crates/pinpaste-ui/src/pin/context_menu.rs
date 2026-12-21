@@ -13,7 +13,7 @@ use crate::actions::{
 use crate::state::{AppServices, AppStore, PinManager};
 use crate::theme::ThemePalette;
 
-pub const PIN_MENU_WIDTH: f32 = 236.0;
+pub const PIN_MENU_WIDTH: f32 = 296.0;
 pub const PIN_MENU_HEIGHT_IMAGE: f32 = 492.0;
 pub const PIN_MENU_HEIGHT_NON_IMAGE: f32 = 240.0;
 

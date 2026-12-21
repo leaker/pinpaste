@@ -89,8 +89,13 @@ fn main() {
         pinpaste_ui::register_embedded_fonts(cx);
         register_default_keybindings(cx);
 
-        let out_dir = PathBuf::from("/tmp/pinpaste_visual_audit");
-        let _ = std::fs::remove_dir_all(&out_dir);
+        let out_dir = if std::env::var_os("PINPASTE_AUDIT_LOCALES").is_some() {
+            PathBuf::from("target/locale-audit")
+        } else {
+            let path = PathBuf::from("/tmp/pinpaste_visual_audit");
+            let _ = std::fs::remove_dir_all(&path);
+            path
+        };
         std::fs::create_dir_all(&out_dir).expect("create audit dir");
 
         let temp_root =
@@ -178,6 +183,55 @@ async fn capture_all(
         });
         r.ok_or("unable to query settings window frame")?
     };
+
+    if std::env::var_os("PINPASTE_AUDIT_LOCALES").is_some() {
+        #[cfg(not(target_os = "macos"))]
+        return Err("Window-only locale audit requires macOS".into());
+        #[cfg(target_os = "macos")]
+        {
+            let mut number = None;
+            gpui_compat::apply_native_window_op_async(settings_handle.into(), cx, |raw| {
+                number = pinpaste_platform::macos::native_window_number(raw).ok();
+            });
+            let id = number
+                .filter(|n| *n > 0)
+                .ok_or("missing settings window number")?;
+            for desc in pinpaste_core::i18n::available_locales() {
+                cx.update(|cx| {
+                    config_store.update(cx, |store, cx| {
+                        store.config.general.locale = Locale::from_code(desc.code);
+                        store.strings = Strings::for_locale(&store.config.general.locale);
+                        cx.notify();
+                    })
+                });
+                for (name, tab, open) in [
+                    ("general", SettingsTab::General, false),
+                    ("pin", SettingsTab::Pin, false),
+                    ("menu", SettingsTab::General, true),
+                ] {
+                    let _ = cx.update_window(settings_handle.into(), |view, _, cx| {
+                        let v = view
+                            .downcast::<pinpaste_ui::settings::SettingsWindowView>()
+                            .unwrap();
+                        v.update(cx, |s, cx| {
+                            s.set_active_tab(tab, cx);
+                            s.set_locale_menu_open(open, cx);
+                        });
+                    });
+                    sleep_ms(cx, 220).await;
+                    let status = std::process::Command::new("/usr/sbin/screencapture")
+                        .args(["-x", "-o", "-t", "png", &format!("-l{id}")])
+                        .arg(out_dir.join(format!("{}-{name}.png", desc.code)))
+                        .status()
+                        .map_err(|e| e.to_string())?;
+                    if !status.success() {
+                        return Err(format!("Failed to capture settings for {}", desc.code));
+                    }
+                }
+            }
+            return Ok(());
+        }
+    }
 
     for (name, tab) in [
         ("01_settings_general_dark_zh.png", SettingsTab::General),

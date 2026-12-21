@@ -44,6 +44,48 @@ pub const AVAILABLE_LOCALES: &[LocaleDescriptor] = &[
         english_name: "Japanese",
         toml_source: include_str!("../../../assets/locales/ja-JP.toml"),
     },
+    LocaleDescriptor {
+        code: "ko-KR",
+        native_name: "한국어",
+        english_name: "Korean",
+        toml_source: include_str!("../../../assets/locales/ko-KR.toml"),
+    },
+    LocaleDescriptor {
+        code: "de-DE",
+        native_name: "Deutsch",
+        english_name: "German",
+        toml_source: include_str!("../../../assets/locales/de-DE.toml"),
+    },
+    LocaleDescriptor {
+        code: "es-ES",
+        native_name: "Español",
+        english_name: "Spanish",
+        toml_source: include_str!("../../../assets/locales/es-ES.toml"),
+    },
+    LocaleDescriptor {
+        code: "fr-FR",
+        native_name: "Français",
+        english_name: "French",
+        toml_source: include_str!("../../../assets/locales/fr-FR.toml"),
+    },
+    LocaleDescriptor {
+        code: "it-IT",
+        native_name: "Italiano",
+        english_name: "Italian",
+        toml_source: include_str!("../../../assets/locales/it-IT.toml"),
+    },
+    LocaleDescriptor {
+        code: "pt-BR",
+        native_name: "Português (Brasil)",
+        english_name: "Brazilian Portuguese",
+        toml_source: include_str!("../../../assets/locales/pt-BR.toml"),
+    },
+    LocaleDescriptor {
+        code: "ru-RU",
+        native_name: "Русский",
+        english_name: "Russian",
+        toml_source: include_str!("../../../assets/locales/ru-RU.toml"),
+    },
 ];
 
 pub fn available_locales() -> &'static [LocaleDescriptor] {
@@ -369,6 +411,7 @@ pub struct SettingsStrings {
     pub active_group: String,
     pub auto_backup: String,
     pub pin_tips: String,
+    pub pin_ocr_tip: String,
     pub default_format: String,
     pub jpeg_quality: String,
     pub filename_preview: String,
@@ -478,6 +521,43 @@ mod tests {
     }
 
     #[test]
+    fn locale_matching_and_persistence() {
+        for (raw, expected) in [
+            ("zh-Hant-MO", "zh-TW"),
+            ("zh-Hans-TW", "zh-CN"),
+            ("zh-HK-u-nu-hanidec", "zh-TW"),
+            ("ko_KR.UTF-8", "ko-KR"),
+            ("de-AT", "de-DE"),
+            ("es-419", "es-ES"),
+            ("fr_CA", "fr-FR"),
+            ("it", "it-IT"),
+            ("pt-PT", "pt-BR"),
+            ("ru", "ru-RU"),
+        ] {
+            assert_eq!(resolve_locale(&Locale::system(), Some(raw)).code, expected);
+            assert_eq!(
+                resolve_locale(&Locale::from_code(raw), Some("en")).code,
+                expected
+            );
+        }
+        for desc in available_locales() {
+            let mut config = crate::config::AppConfig::default();
+            config.general.locale = Locale::from_code(desc.code);
+            let saved = toml::to_string(&config).unwrap();
+            let restored: crate::config::AppConfig = toml::from_str(&saved).unwrap();
+            assert_eq!(restored.general.locale.as_str(), desc.code);
+            let translated = Strings::for_locale(&restored.general.locale);
+            assert_eq!(
+                translated.tray.snip,
+                toml::from_str::<Strings>(desc.toml_source)
+                    .unwrap()
+                    .tray
+                    .snip
+            );
+        }
+    }
+
+    #[test]
     fn partial_locale_falls_back_to_english_cleanly() {
         let partial = r#"
 [settings]
@@ -503,7 +583,7 @@ tab_general = "Allgemein"
             "ja-JP"
         );
         assert_eq!(
-            resolve_locale(&Locale::system(), Some("fr-FR")).code,
+            resolve_locale(&Locale::system(), Some("sv-SE")).code,
             "en-US"
         );
     }

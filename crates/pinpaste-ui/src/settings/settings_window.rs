@@ -157,7 +157,7 @@ pub fn format_keystroke_for_hotkey(ks: &Keystroke) -> Option<String> {
     Some(parts.join("+"))
 }
 
-/// Native GPUI Preferences window allowing live bilingual editing, Dark/Light/System theme
+/// Native GPUI Preferences window allowing live language changes, Dark/Light/System theme
 /// switching, Launch-at-Login management, hotkey recording, native directory picking,
 /// permission checking, & atomic persistence of `config.toml`.
 pub struct SettingsWindowView {
@@ -170,6 +170,7 @@ pub struct SettingsWindowView {
     ax_perm: PermissionState,
     last_title: String,
     locale_menu_open: bool,
+    os_locale: Option<String>,
     ime_suppressed: bool,
     scrubber: ScrubberState<SettingsScrubberId>,
 }
@@ -199,6 +200,7 @@ impl SettingsWindowView {
             ax_perm,
             last_title: String::new(),
             locale_menu_open: false,
+            os_locale: pinpaste_platform::preferred_system_locale(),
             ime_suppressed: false,
             scrubber: ScrubberState::default(),
         }
@@ -336,7 +338,6 @@ impl SettingsWindowView {
     }
 
     fn update_config(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ConfigStore)) {
-        let os_locale = pinpaste_platform::preferred_system_locale();
         let (
             locale_changed,
             theme_changed,
@@ -363,8 +364,12 @@ impl SettingsWindowView {
             let hist_changed = store.config.snip.max_history_items != old_hist;
             let bk_turned_on = !old_backup && store.config.pin.auto_backup_pins;
             let sh_changed = store.config.pin.shadow_enabled != old_shadow;
-            store.strings =
-                Strings::for_locale_with_os(&store.config.general.locale, os_locale.as_deref());
+            if loc_changed {
+                store.strings = Strings::for_locale_with_os(
+                    &store.config.general.locale,
+                    self.os_locale.as_deref(),
+                );
+            }
             store.save();
             cx.notify();
             (
@@ -830,8 +835,9 @@ impl SettingsWindowView {
             SettingsTab::General => {
                 let locale = cfg.general.locale.clone();
                 let theme = cfg.general.theme;
-                let os_locale = pinpaste_platform::preferred_system_locale();
+                let os_locale = &self.os_locale;
                 let resolved_system = resolve_locale(&Locale::system(), os_locale.as_deref());
+                let selected_code = resolve_locale(&locale, os_locale.as_deref()).code;
                 let current_locale_label = if locale.is_system() {
                     format!("{} ({})", st.locale_system, resolved_system.native_name)
                 } else {
@@ -884,8 +890,8 @@ impl SettingsWindowView {
                         .absolute()
                         .right_0()
                         .top(px(34.0))
-                        .w(px(236.0))
-                        .max_h(px(240.0))
+                        .w(px(260.0))
+                        .max_h(px(390.0))
                         .overflow_y_scroll()
                         .p_1()
                         .rounded_lg()
@@ -901,6 +907,7 @@ impl SettingsWindowView {
                             div()
                                 .w_full()
                                 .h(px(28.0))
+                                .flex_shrink_0()
                                 .px_2p5()
                                 .rounded_sm()
                                 .cursor_pointer()
@@ -946,13 +953,13 @@ impl SettingsWindowView {
                         .child(div().h(px(1.0)).my_0p5().bg(palette.divider));
 
                     for desc in available_locales() {
-                        let target_locale = Locale::from_code(desc.code);
-                        let selected = !is_sys && locale == target_locale;
+                        let selected = !is_sys && selected_code == desc.code;
                         let code_str = desc.code;
                         list = list.child(
                             div()
                                 .w_full()
                                 .h(px(28.0))
+                                .flex_shrink_0()
                                 .px_2p5()
                                 .rounded_sm()
                                 .cursor_pointer()
@@ -1730,7 +1737,11 @@ impl SettingsWindowView {
                             .border_color(palette.divider)
                             .text_xs()
                             .text_color(palette.text_secondary)
-                            .child(st.pin_tips.clone()),
+                            .child(if cfg!(target_os = "macos") {
+                                st.pin_tips.replace("{ocr}", &st.pin_ocr_tip)
+                            } else {
+                                st.pin_tips.replace("{ocr}", "")
+                            }),
                     )
                     .into_any_element()
             }

@@ -86,12 +86,22 @@ impl Locale {
         }
         let lower = cleaned.to_ascii_lowercase();
         match lower.as_str() {
-            "zh" | "zh-cn" | "zh-sg" | "zh-hans" | "zh-hans-cn" | "zh-hans-sg" => {
-                return "zh-CN".into();
+            "zh" => return "zh-CN".into(),
+            tag if tag.starts_with("zh-") => {
+                let mut parts = tag.split('-').skip(1);
+                return match parts.next() {
+                    Some("hant" | "tw" | "hk" | "mo") => "zh-TW",
+                    _ => "zh-CN",
+                }
+                .into();
             }
-            "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant" | "zh-hant-tw" | "zh-hant-hk" => {
-                return "zh-TW".into();
-            }
+            "ko" => return "ko-KR".into(),
+            "de" => return "de-DE".into(),
+            "es" => return "es-ES".into(),
+            "fr" => return "fr-FR".into(),
+            "it" => return "it-IT".into(),
+            "pt" => return "pt-BR".into(),
+            "ru" => return "ru-RU".into(),
             "en" | "en-us" | "c" | "posix" => return "en-US".into(),
             "ja" | "ja-jp" => return "ja-JP".into(),
             _ => {}
