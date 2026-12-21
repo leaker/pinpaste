@@ -87,10 +87,16 @@ pub fn run_app() {
         }
         let platform = Arc::new(PlatformBundle::default_native());
 
-        let check_on_start = cfg!(target_os = "macos") && config.general.check_permissions_on_start;
+        #[cfg(target_os = "macos")]
+        let check_on_start = config.general.check_permissions_on_start;
 
         // Zero-polling event channel pushed directly by OS tray & hotkey callbacks.
         let (event_tx, event_rx) = async_channel::unbounded::<SystemEvent>();
+
+        #[cfg(not(target_os = "macos"))]
+        if let Err(err) = pinpaste_platform::reopen::listen(&paths, event_tx.clone()) {
+            tracing::warn!(%err, "cannot receive settings requests from subsequent launches");
+        }
 
         let tray_guard = if config.general.show_tray_icon {
             match TrayGuard::init_with_hotkeys(&strings, &config.hotkeys, event_tx.clone()) {

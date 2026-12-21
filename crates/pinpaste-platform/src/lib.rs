@@ -5,6 +5,8 @@ pub mod hotkey;
 pub mod inspector;
 pub mod ocr;
 pub mod permission;
+#[cfg(any(not(target_os = "macos"), test))]
+pub mod reopen;
 #[cfg(all(target_os = "macos", not(feature = "mas")))]
 pub mod sparkle;
 pub mod tray;

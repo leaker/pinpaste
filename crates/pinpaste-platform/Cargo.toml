@@ -43,6 +43,7 @@ objc2-core-graphics.workspace = true
 objc2-foundation.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+uds_windows = "1.2"
 windows-sys.workspace = true
 libloading = "0.8.9"
 base64 = "0.23"

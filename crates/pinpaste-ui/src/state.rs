@@ -126,21 +126,40 @@ impl AppStore {
             *requested = kind;
             return;
         }
-        let existing = cx.global::<AppStore>().permission_window;
-        if let Some(handle) = existing {
-            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
-            if let Ok(view) = handle.read(cx) {
-                if view.kind == kind {
-                    cx.activate(true);
-                    gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
-                        let _ = ext.focus_window(raw);
-                    });
-                    return;
+        cx.default_global::<OpeningWindows>().permission = Some(kind);
+        // Resolve the handle after any queued close. A later request may also
+        // change which guide should be displayed before this task runs.
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let focus = cx.update(|cx| {
+                let kind = cx.default_global::<OpeningWindows>().permission.take()?;
+                if let Some(handle) = cx.global::<Self>().permission_window
+                    && let Ok(view) = handle.read(cx)
+                {
+                    if view.kind == kind {
+                        cx.activate(true);
+                        return Some(handle);
+                    }
+                    gpui_compat::close_windows_deferred(vec![handle.into()], cx);
                 }
-                gpui_compat::close_windows_deferred(vec![handle.into()], cx);
+                Self::open_permission_guide(kind, cx);
+                None
+            });
+            let Some(handle) = focus else { return };
+            #[cfg(target_os = "linux")]
+            let _ = cx.update_window(handle.into(), |_, window, _| window.activate_window());
+            #[cfg(not(target_os = "linux"))]
+            {
+                let ext =
+                    cx.update(|cx| Arc::clone(&cx.global::<AppServices>().platform.window_ext));
+                gpui_compat::apply_native_window_op_async(handle.into(), cx, |raw| {
+                    let _ = ext.focus_window(raw);
+                });
             }
-        }
+        })
+        .detach();
+    }
 
+    fn open_permission_guide(kind: PermissionKind, cx: &mut App) {
         let strings = &cx.global::<AppStore>().config.read(cx).strings;
         let title = match kind {
             PermissionKind::ScreenRecording => strings.permission_dialog.title.clone(),
@@ -202,6 +221,9 @@ impl AppStore {
             let store = cx.global::<Self>();
             if store.settings_window.is_none()
                 && store.permission_window.is_none()
+                && !cx
+                    .try_global::<OpeningWindows>()
+                    .is_some_and(|pending| pending.settings || pending.permission.is_some())
                 && cx.global::<AppServices>().tray_guard.is_some()
             {
                 cx.set_activation_policy(gpui::ActivationPolicy::Accessory);

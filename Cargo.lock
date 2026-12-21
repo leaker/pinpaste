@@ -4652,6 +4652,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tray-icon",
+ "uds_windows",
  "ureq",
  "windows-sys 0.59.0",
  "xcap",

@@ -1953,6 +1953,24 @@ async fn run_all_passes(
         if own_windows().len() != 1 {
             return Err("S11: second open_or_focus_permission_dialog duplicated window".into());
         }
+        let previous = cx.update(|cx| {
+            let h = cx
+                .global::<AppStore>()
+                .permission_window
+                .expect("permission guide open");
+            gpui_compat::close_windows_deferred(vec![h.into()], cx);
+            AppStore::open_or_focus_permission_dialog(cx);
+            h
+        });
+        sleep_ms(cx, 350).await;
+        if !cx.update(|cx| {
+            cx.global::<AppStore>()
+                .permission_window
+                .is_some_and(|h| h != previous)
+        }) || own_windows().len() != 1
+        {
+            return Err("S11: permission guide did not reopen after deferred close".into());
+        }
         // This harness already captured the screen. The granted dialog should
         // dismiss itself even when no additional input is delivered.
         let after_perm_close = wait_for_window_count(cx, 0, 2000).await;

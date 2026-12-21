@@ -3,6 +3,8 @@ use pinpaste_core::snip::DetectedElement;
 
 use crate::PlatformResult;
 
+pub const TOAST_WINDOW_TITLE: &str = "PinPaste — Toast";
+
 pub trait WindowInspector: Send + Sync {
     /// Snapshot visible top-level windows in front-to-back Z-order (`0` = topmost),
     /// before the capture overlay opens. Backends use the PID to identify app windows.
@@ -45,7 +47,7 @@ impl WindowInspector for NativeWindowInspector {
 
         #[cfg(not(target_os = "macos"))]
         {
-            list_windows_via_xcap()
+            list_windows_via_xcap(_own_pid)
         }
     }
 
@@ -69,7 +71,7 @@ impl WindowInspector for NativeWindowInspector {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn list_windows_via_xcap() -> PlatformResult<Vec<DetectedElement>> {
+fn list_windows_via_xcap(own_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
     use pinpaste_core::geometry::{DisplayId, LogicalRect};
     use pinpaste_core::snip::DetectedKind;
 
@@ -114,6 +116,9 @@ fn list_windows_via_xcap() -> PlatformResult<Vec<DetectedElement>> {
         let bounds_logical = LogicalRect::new(x as f32, y as f32, w as f32, h as f32);
 
         let title = win.title().unwrap_or_default();
+        if pid == own_pid && title == TOAST_WINDOW_TITLE {
+            continue;
+        }
         let z_order = out.len() as i32;
 
         out.push(DetectedElement {

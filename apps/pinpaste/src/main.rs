@@ -18,6 +18,12 @@ fn main() {
         }
     };
     if !instance.is_single() {
+        #[cfg(not(target_os = "macos"))]
+        if let Ok(paths) = pinpaste_core::config::AppPaths::resolve()
+            && let Err(err) = pinpaste_platform::reopen::request(&paths)
+        {
+            tracing::warn!(%err, "cannot reopen settings in the running instance");
+        }
         tracing::info!("another PinPaste instance is already running; exiting");
         return;
     }

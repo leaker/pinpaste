@@ -337,7 +337,8 @@ impl ToastManager {
         }
 
         let options = toast_window_options(bounds, target_mon.as_ref());
-        let open_task = cx.open_window(options, move |_window, cx| {
+        let open_task = cx.open_window(options, move |window, cx| {
+            window.set_window_title(pinpaste_platform::inspector::TOAST_WINDOW_TITLE);
             cx.new(|cx| ToastWindowView::new(msg_entity, cx))
         });
 
