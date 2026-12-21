@@ -444,32 +444,53 @@ impl SettingsWindowView {
         }
     }
 
-    fn apply_hotkeys(&mut self, cx: &mut Context<Self>) {
-        let (cfg, strings, applied_msg, conflict_prefix) = {
-            let store = self.config.read(cx);
-            (
-                store.config.hotkeys.clone(),
-                store.strings.clone(),
-                store.strings.settings.hotkey_applied.clone(),
-                store.strings.settings.hotkey_conflict_prefix.clone(),
-            )
-        };
-        let conflicts = cx.update_global::<AppServices, _>(|svc, _| {
-            if let Some(ref mut tray) = svc.tray_guard {
-                let _ = tray.update_menu(&strings, &cfg);
-            }
-            if let Some(ref mut guard) = svc.hotkey_guard {
-                guard.apply_config(&cfg).unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        });
-        if conflicts.is_empty() {
-            self.hotkey_status = Some(applied_msg);
-        } else {
-            let names: Vec<_> = conflicts.iter().map(|c| c.binding.as_str()).collect();
-            self.hotkey_status = Some(format!("{conflict_prefix}{}", names.join(", ")));
+    fn change_hotkey(&mut self, target: HotkeyTarget, binding: String, cx: &mut Context<Self>) {
+        let mut next = self.config.read(cx).config.hotkeys.clone();
+        match target {
+            HotkeyTarget::Snip => next.snip = binding,
+            HotkeyTarget::PastePin => next.paste_pin = binding,
+            HotkeyTarget::ToggleAllPins => next.toggle_all_pins = binding,
+            HotkeyTarget::ToggleClickThrough => next.toggle_click_through = binding,
         }
+        self.apply_hotkeys(next, cx);
+    }
+
+    fn apply_hotkeys(&mut self, next: HotkeyConfig, cx: &mut Context<Self>) {
+        let store = self.config.read(cx);
+        let previous = store.config.hotkeys.clone();
+        let strings = store.strings.clone();
+        let result = cx.update_global::<AppServices, _>(|svc, _| {
+            let Some(guard) = svc.hotkey_guard.as_mut() else {
+                return Err("Global hotkey service unavailable".to_string());
+            };
+            let failure = match guard.apply_config(&next) {
+                Ok(conflicts) if conflicts.is_empty() => {
+                    if let Some(tray) = svc.tray_guard.as_mut()
+                        && let Err(err) = tray.update_menu(&strings, &next)
+                    {
+                        tracing::warn!(%err, "failed to refresh tray shortcuts");
+                    }
+                    return Ok(());
+                }
+                Ok(conflicts) => conflicts
+                    .into_iter()
+                    .map(|c| c.binding)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                Err(err) => err.to_string(),
+            };
+            if !matches!(guard.apply_config(&previous), Ok(conflicts) if conflicts.is_empty()) {
+                tracing::warn!("could not restore all previous shortcuts");
+            }
+            Err(failure)
+        });
+        self.hotkey_status = Some(match result {
+            Ok(()) => {
+                self.update_config(cx, |s| s.config.hotkeys = next);
+                strings.settings.hotkey_applied.clone()
+            }
+            Err(error) => format!("{}{error}", strings.settings.hotkey_conflict_prefix),
+        });
         cx.notify();
     }
 
@@ -523,13 +544,7 @@ impl SettingsWindowView {
             return;
         };
         self.recording_hotkey = None;
-        self.update_config(cx, |s| match target {
-            HotkeyTarget::Snip => s.config.hotkeys.snip = binding,
-            HotkeyTarget::PastePin => s.config.hotkeys.paste_pin = binding,
-            HotkeyTarget::ToggleAllPins => s.config.hotkeys.toggle_all_pins = binding,
-            HotkeyTarget::ToggleClickThrough => s.config.hotkeys.toggle_click_through = binding,
-        });
-        self.apply_hotkeys(cx);
+        self.change_hotkey(target, binding, cx);
         cx.stop_propagation();
     }
 
@@ -1727,7 +1742,6 @@ impl SettingsWindowView {
                      target: HotkeyTarget,
                      presets: &[&'static str],
                      current: &str,
-                     setter: fn(&mut ConfigStore, String),
                      cx: &mut Context<Self>| {
                         let is_recording = recording == Some(target);
                         let mut preset_bar = seg_group();
@@ -1739,10 +1753,7 @@ impl SettingsWindowView {
                                         MouseButton::Left,
                                         cx.listener(move |this, _, _, cx| {
                                             this.recording_hotkey = None;
-                                            this.update_config(cx, |s| {
-                                                setter(s, preset.to_string())
-                                            });
-                                            this.apply_hotkeys(cx);
+                                            this.change_hotkey(target, preset.to_string(), cx);
                                         }),
                                     )
                                     .child(preset),
@@ -1819,7 +1830,6 @@ impl SettingsWindowView {
                         HotkeyTarget::Snip,
                         &SNIP_HOTKEY_PRESETS,
                         &cfg.hotkeys.snip,
-                        |s, v| s.config.hotkeys.snip = v,
                         cx,
                     ))
                     .child(make_hotkey_row(
@@ -1827,7 +1837,6 @@ impl SettingsWindowView {
                         HotkeyTarget::PastePin,
                         &PIN_HOTKEY_PRESETS,
                         &cfg.hotkeys.paste_pin,
-                        |s, v| s.config.hotkeys.paste_pin = v,
                         cx,
                     ))
                     .child(make_hotkey_row(
@@ -1835,7 +1844,6 @@ impl SettingsWindowView {
                         HotkeyTarget::ToggleAllPins,
                         &TOGGLE_HOTKEY_PRESETS,
                         &cfg.hotkeys.toggle_all_pins,
-                        |s, v| s.config.hotkeys.toggle_all_pins = v,
                         cx,
                     ))
                     .child(make_hotkey_row(
@@ -1843,7 +1851,6 @@ impl SettingsWindowView {
                         HotkeyTarget::ToggleClickThrough,
                         &ESCAPE_HOTKEY_PRESETS,
                         &cfg.hotkeys.toggle_click_through,
-                        |s, v| s.config.hotkeys.toggle_click_through = v,
                         cx,
                     ))
                     .child(
@@ -1854,16 +1861,13 @@ impl SettingsWindowView {
                                     MouseButton::Left,
                                     cx.listener(|this, _, _, cx| {
                                         this.recording_hotkey = None;
-                                        this.update_config(cx, |s| {
-                                            let defaults = HotkeyConfig::default();
-                                            s.config.hotkeys.snip = defaults.snip;
-                                            s.config.hotkeys.paste_pin = defaults.paste_pin;
-                                            s.config.hotkeys.toggle_all_pins =
-                                                defaults.toggle_all_pins;
-                                            s.config.hotkeys.toggle_click_through =
-                                                defaults.toggle_click_through;
-                                        });
-                                        this.apply_hotkeys(cx);
+                                        let old = &this.config.read(cx).config.hotkeys;
+                                        let next = HotkeyConfig {
+                                            quick_snip_copy: old.quick_snip_copy.clone(),
+                                            replay_last_snip: old.replay_last_snip.clone(),
+                                            ..HotkeyConfig::default()
+                                        };
+                                        this.apply_hotkeys(next, cx);
                                     }),
                                 )
                                 .child(st.hotkey_reset.clone()),

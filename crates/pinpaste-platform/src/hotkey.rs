@@ -97,6 +97,13 @@ impl HotkeyGuard {
                 continue;
             }
             match HotKey::from_str(trimmed) {
+                Ok(hotkey) if self.registered.iter().any(|key| key.id() == hotkey.id()) => {
+                    conflicts.push(HotkeyConflict {
+                        action,
+                        binding: trimmed.to_string(),
+                        reason: "duplicate shortcut".into(),
+                    });
+                }
                 Ok(hotkey) => match self.manager.register(hotkey) {
                     Ok(()) => {
                         if let Ok(mut map) = self.id_map.write() {
