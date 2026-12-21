@@ -68,7 +68,7 @@ pub struct SnipOverlayView {
     was_editing_text: bool,
     caret_visible: bool,
     caret_blink_gen: u64,
-    ui_hit_test_gen: u64,
+    ui_hit_test_pending: bool,
     last_ui_hit_test: Instant,
     native_reticle_supported: bool,
     last_native_reticle: Option<CursorReticleSpec>,
@@ -155,7 +155,7 @@ impl SnipOverlayView {
             was_editing_text: false,
             caret_visible: true,
             caret_blink_gen: 0,
-            ui_hit_test_gen: 0,
+            ui_hit_test_pending: false,
             last_ui_hit_test: Instant::now() - Duration::from_secs(1),
             native_reticle_supported,
             last_native_reticle: None,
@@ -1283,10 +1283,9 @@ impl SnipOverlayView {
             }
         }
 
-        // Throttled background child UI element snapping (macOS AXUIElement targeting topmost PID).
         if cfg!(all(target_os = "macos", not(feature = "mas")))
             && should_probe_ui_element
-            && self.last_ui_hit_test.elapsed() >= Duration::from_millis(50)
+            && !self.ui_hit_test_pending
             && cx
                 .global::<AppStore>()
                 .config
@@ -1295,57 +1294,80 @@ impl SnipOverlayView {
                 .snip
                 .auto_detect_ui_elements
         {
-            self.last_ui_hit_test = Instant::now();
-            self.ui_hit_test_gen = self.ui_hit_test_gen.wrapping_add(1);
-            let gen_id = self.ui_hit_test_gen;
-            let inspector = Arc::clone(&cx.global::<AppServices>().platform.inspector);
-            let session_entity = self.session.clone();
-            let top_win = self.session.read(cx).topmost_window_at(global);
-            let target_pid = top_win.map(|(pid, _)| pid);
-            let parent_win_bounds = top_win.map(|(_, rect)| rect);
-            let own_pid = std::process::id();
-            // AX would hit our live overlay instead of the frozen app window.
-            if target_pid == Some(own_pid) {
-                return;
-            }
+            self.schedule_ui_hit_test(cx);
+        }
+    }
 
-            cx.spawn(async move |weak, cx| {
-                let hit = cx
-                    .background_executor()
-                    .spawn(
-                        async move { inspector.hit_test_ui_element(global, target_pid, own_pid) },
+    // Keep one AX query in flight per overlay. Read the latest position after the
+    // throttle delay so the final mouse move is processed even if input stops.
+    fn schedule_ui_hit_test(&mut self, cx: &mut Context<Self>) {
+        self.ui_hit_test_pending = true;
+        let delay = Duration::from_millis(50).saturating_sub(self.last_ui_hit_test.elapsed());
+        cx.spawn(async move |weak, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let Ok(Some((pos, parent, inspector))) = weak.update(cx, |this, cx| {
+                let session = this.session.read(cx);
+                let pos = session.cursor_pos;
+                let parent = session.topmost_window_at(pos);
+                if session.phase != SnipPhase::HoverDetect
+                    || !this.monitor.logical_bounds.contains(pos)
+                    || parent.is_some_and(|(pid, _)| pid == std::process::id())
+                {
+                    this.ui_hit_test_pending = false;
+                    return None;
+                }
+                this.last_ui_hit_test = Instant::now();
+                Some((
+                    pos,
+                    parent,
+                    Arc::clone(&cx.global::<AppServices>().platform.inspector),
+                ))
+            }) else {
+                return;
+            };
+            let hit = cx
+                .background_executor()
+                .spawn(async move {
+                    inspector.hit_test_ui_element(
+                        pos,
+                        parent.map(|(pid, _)| pid),
+                        std::process::id(),
                     )
-                    .await;
-                if let Some(el) = hit {
-                    let _ = weak.update(cx, |this, cx| {
-                        if this.ui_hit_test_gen != gen_id {
-                            return;
-                        }
-                        session_entity.update(cx, |s, cx| {
-                            // The pointer may have crossed into a foreground window
-                            // during the throttle interval, before another probe ran.
-                            if s.phase == SnipPhase::HoverDetect
-                                && s.topmost_window_at(s.cursor_pos) == top_win
-                            {
-                                let clamped = match parent_win_bounds {
-                                    Some(win) => el.bounds_logical.intersect(win),
-                                    None => Some(el.bounds_logical),
-                                };
-                                if let Some(rect) = clamped
-                                    && rect.width >= 12.0
-                                    && rect.height >= 12.0
-                                    && rect.contains(s.cursor_pos)
-                                {
-                                    s.active_hover_rect = Some(rect);
-                                    cx.notify();
-                                }
-                            }
-                        });
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.ui_hit_test_pending = false;
+                let session = this.session.read(cx);
+                if session.phase != SnipPhase::HoverDetect
+                    || !this.monitor.logical_bounds.contains(session.cursor_pos)
+                {
+                    return;
+                }
+                if session.cursor_pos != pos {
+                    this.schedule_ui_hit_test(cx);
+                    return;
+                }
+                let Some(el) = hit else { return };
+                let clamped = match parent {
+                    Some((_, win)) => el.bounds_logical.intersect(win),
+                    None => Some(el.bounds_logical),
+                };
+                if let Some(rect) = clamped
+                    && rect.width >= 12.
+                    && rect.height >= 12.
+                    && rect.contains(pos)
+                    && session.active_hover_rect != Some(rect)
+                {
+                    this.session.update(cx, |s, cx| {
+                        s.active_hover_rect = Some(rect);
+                        cx.notify();
                     });
                 }
-            })
-            .detach();
-        }
+            });
+        })
+        .detach();
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
