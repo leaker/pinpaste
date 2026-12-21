@@ -10,10 +10,10 @@ PinPaste is a lightweight, fully local, cross-platform screenshot, annotation, a
 - **Platform Priority**: First-class Windows and macOS support; best-effort Linux (X11 / Wayland).
 - **Architectural Choices**:
   1. **Per-Display Frozen Overlays**: Each connected monitor receives its own frameless fullscreen overlay window sharing a single reactive `Entity<SnipSession>`. This avoids macOS Spaces clipping and mixed-DPI scaling artifacts on Windows.
-  2. **Hybrid Live + Offscreen Rendering**: GPUI GPU canvases (`canvas` / `PathBuilder`) handle 60/120fps live annotation previews, while `pinpaste-render` (`tiny-skia` + `resvg` + `image`) performs pixel-accurate 1:1 HiDPI offscreen compositing, mosaic/blur filtering, and encoding.
+  2. **Hybrid Live + Offscreen Rendering**: GPUI canvases draw live vector previews. The offscreen renderer composites at output scale, applies mosaic and blur filters, and encodes the result. Text and path edges can differ between renderers.
   3. **Zero-Polling Event Bridge**: Global hotkeys (`global-hotkey`) and system tray callbacks (`tray-icon`) forward OS events from dedicated lightweight threads through an unbounded `async_channel` directly into GPUI's foreground executor.
   4. **Lightweight Rich HTML Pins**: Clipboard HTML is parsed into a compact rich-text AST and rendered natively in GPUI without embedding a WebView.
-  5. **Memory Discipline**: Raw fullscreen BGRA frames drop immediately on snip exit; history entries compress to PNG on disk behind an LRU index; pin state and per-tool annotation presets persist atomically to TOML.
+  5. **Memory Discipline**: Export keeps the source frames alive until compositing finishes. A bounded chronological index references PNG files. History navigation reapplies the saved selection and editable annotations to the current capture. It does not restore the old desktop pixels.
 
 ---
 
@@ -45,3 +45,25 @@ apps/pinpaste
 | Click-Through & Opacity | `WS_EX_LAYERED \| WS_EX_TRANSPARENT` | `setIgnoresMouseEvents` + `setAlphaValue` | X11 `XShape` / compositor-dependent |
 | Background Tray Agent | Hidden owner window | `LSUIElement=true` + `NSApplicationActivationPolicy::Accessory` | StatusNotifierItem |
 | Offline OCR | Extensible `OcrEngine` trait | Native Apple Vision (`VNRecognizeTextRequest`) | Extensible `OcrEngine` trait |
+
+---
+
+## 4. Drawing and persistence regression checks
+
+Run `just ci` first. To inspect the CPU cost of committing a previewed 4K blur stroke, run
+`cargo test -p pinpaste-render diagonal_blur_commit_keeps_sparse_tiles -- --nocapture`.
+The timer covers only the commit after draft rendering. The test checks tile counts
+instead of enforcing a machine-dependent time threshold. A second test compares
+promoted pixels with a fresh composite including the final release segment.
+
+On macOS with screen recording access, run the following in a clean desktop session.
+
+```sh
+PINPASTE_E2E_ISOLATED_CLIPBOARD=1 PINPASTE_E2E_FRAME_TIMINGS=1 just e2e
+just visual-audit
+```
+
+- The isolated clipboard keeps the system clipboard intact. GPUI receives injected events, bypassing system hotkey registration and hardware event delivery. Frame timings measure intervals between GPUI callbacks. Record display scale and refresh rate when comparing runs.
+- On a primary display at least 3,100 logical pixels wide, the input check compares all 1,602 coordinates per stroke. It injects 100 extra hover events that must never become stroke points. Narrower displays allow distance-based point filtering.
+- The visual audit captures desktop content under `/tmp/pinpaste_visual_audit/`. Inspect the two `18` images at the same scale and remove private captures after review. The automated comparison checks dimensions and one foreground overlap. Inspect text edges and filter boundaries separately, particularly across monitors with different scales.
+- A valid index must be written before removing evicted images. Only delete files explicitly referenced by the preceding records. Avoid inferring ownership from filename patterns after a failed read. Keep backup writes ordered even when encoding takes longer than the debounce interval.
