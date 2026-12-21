@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, BorrowAppContext, Context, CursorStyle, ExternalDragPayload, FileDragPaths,
-    FontWeight, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, div, img, px, rgb,
+    AppContext, Context, CursorStyle, ExternalDragPayload, FileDragPaths, FontWeight, Image,
+    ImageFormat, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, img, px, rgb,
 };
 use pinpaste_platform::permission::{PermissionKind, PermissionState};
 
@@ -146,14 +146,6 @@ impl PermissionDialogView {
     }
 
     fn close_self(window: &mut Window, cx: &mut gpui::App) {
-        cx.update_global::<AppStore, _>(|store, _| {
-            if store
-                .permission_window
-                .is_some_and(|current| current.window_id() == window.window_handle().window_id())
-            {
-                store.permission_window = None;
-            }
-        });
         gpui_compat::close_windows_deferred(vec![window.window_handle()], cx);
     }
 }
@@ -326,11 +318,14 @@ impl Render for PermissionDialogView {
                                         let _ = platform.window_ext.set_always_on_top(raw, true);
                                     },
                                 );
-                                let _ = cx
-                                    .global::<AppServices>()
-                                    .platform
-                                    .permissions
-                                    .request_or_open_settings(kind);
+                                let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
+                                // Native prompts can run a nested event loop. Release the GPUI
+                                // borrow before calling into AppKit.
+                                cx.spawn(async move |_| {
+                                    if let Err(err) = permissions.request_or_open_settings(kind) {
+                                        tracing::warn!(%err, ?kind, "failed to open permission settings");
+                                    }
+                                }).detach();
                             })
                             .child(dlg.open_settings),
                     ),

@@ -22,15 +22,18 @@ pub fn run_application(on_ready: impl FnOnce(&mut App) + 'static) {
     let app = app.with_windowing(gpui::WindowingRequest::Headless);
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
-        if cx
-            .try_global::<crate::state::AppStore>()
-            .is_some_and(|store| {
-                store.settings_window.is_some()
-                    || cx
-                        .global::<crate::state::AppServices>()
-                        .tray_guard
-                        .is_none()
-            })
+        let Some(store) = cx.try_global::<crate::state::AppStore>() else {
+            return;
+        };
+        if let Some(handle) = store.permission_window
+            && let Ok(view) = handle.read(cx)
+        {
+            crate::state::AppStore::show_permission_guide(view.kind, cx);
+        } else if store.settings_window.is_some()
+            || cx
+                .global::<crate::state::AppServices>()
+                .tray_guard
+                .is_none()
         {
             crate::state::AppStore::open_or_focus_settings(cx);
         }

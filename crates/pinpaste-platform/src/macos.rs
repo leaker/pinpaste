@@ -73,6 +73,8 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
+    static kAXTrustedCheckOptionPrompt: &'static CFString;
     fn AXUIElementCreateSystemWide() -> *const c_void;
     fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
     fn AXUIElementCopyElementAtPosition(
@@ -590,7 +592,8 @@ pub fn capture_display_bgra(display_id: CGDirectDisplayID) -> PlatformResult<Bgr
 // The snapshot precedes overlay creation. Preferences and visible pins are
 // part of the frozen desktop, even though they belong to the capture process.
 fn selectable_window_layer(layer: i32, pid: u32, own_pid: u32) -> bool {
-    layer == 0 || (pid == own_pid && layer == NS_FLOATING_WINDOW_LEVEL as i32)
+    // AppKit normal, floating and modal panel levels, plus PinPaste's own pins.
+    matches!(layer, 0 | 3 | 8) || (pid == own_pid && layer == NS_FLOATING_WINDOW_LEVEL as i32)
 }
 
 /// Fast single-call macOS window inspection (< 1ms) returning normal visible windows
@@ -886,9 +889,29 @@ fn open_system_url(url_str: &str) -> PlatformResult<()> {
     })
 }
 
+#[cfg(not(feature = "mas"))]
+fn request_accessibility_once() {
+    use objc2_core_foundation::CFBoolean;
+    static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    ensure_access(
+        || check_permission(PermissionKind::Accessibility) == PermissionState::Granted,
+        || {
+            // SAFETY: ApplicationServices exports the prompt key as a constant
+            // CFString. The options dictionary lives through the synchronous call.
+            let key = unsafe { kAXTrustedCheckOptionPrompt };
+            let options = CFDictionary::from_slices(&[key], &[CFBoolean::new(true)]);
+            unsafe { AXIsProcessTrustedWithOptions(std::ptr::from_ref(&*options).cast()) }
+        },
+        &REQUESTED,
+    );
+}
+
 pub fn open_permission_settings(kind: PermissionKind) -> PlatformResult<()> {
     let url = match kind {
         PermissionKind::ScreenRecording => {
+            if ensure_screen_capture_access() {
+                return Ok(());
+            }
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         }
         PermissionKind::Accessibility => {
@@ -898,6 +921,7 @@ pub fn open_permission_settings(kind: PermissionKind) -> PlatformResult<()> {
             }
             #[cfg(not(feature = "mas"))]
             {
+                request_accessibility_once();
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
             }
         }
@@ -1242,7 +1266,7 @@ pub fn hit_test_ui_element(
         if !valid_geom
             || cg_sz.width < 12.0
             || cg_sz.height < 12.0
-            || matches!(role.as_str(), "AXApplication" | "AXMenuBar")
+            || matches!(role.as_str(), "AXApplication" | "AXMenuBar" | "AXWindow")
         {
             return None;
         }
@@ -1366,6 +1390,8 @@ mod tests {
         let own = 42;
         assert!(selectable_window_layer(0, own, own));
         assert!(selectable_window_layer(0, 101, own));
+        assert!(selectable_window_layer(3, 101, own));
+        assert!(selectable_window_layer(8, 101, own));
         assert!(selectable_window_layer(
             NS_FLOATING_WINDOW_LEVEL as i32,
             own,

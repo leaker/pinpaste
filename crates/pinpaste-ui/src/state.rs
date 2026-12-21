@@ -167,6 +167,8 @@ impl AppStore {
                     Self::show_permission_guide(next, cx);
                     return;
                 }
+                #[cfg(target_os = "macos")]
+                cx.set_activation_policy(gpui::ActivationPolicy::Regular);
                 cx.activate(true);
                 if kind == PermissionKind::Accessibility {
                     let config = cx.global::<AppStore>().config.clone();
@@ -192,8 +194,16 @@ impl AppStore {
             cx.update_global::<Self, _>(|store, _| store.permission_window = None);
         } else if store.settings_window.is_some_and(|h| h.window_id() == id) {
             cx.update_global::<Self, _>(|store, _| store.settings_window = None);
-            #[cfg(target_os = "macos")]
-            if cx.global::<AppServices>().tray_guard.is_some() {
+        } else {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let store = cx.global::<Self>();
+            if store.settings_window.is_none()
+                && store.permission_window.is_none()
+                && cx.global::<AppServices>().tray_guard.is_some()
+            {
                 cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
             }
         }
@@ -686,13 +696,11 @@ impl SnipCoordinator {
         ToastManager::dismiss(cx);
 
         let platform = Arc::clone(&cx.global::<AppServices>().platform);
-        let detect_windows = cx
-            .global::<AppStore>()
-            .config
-            .read(cx)
-            .config
-            .snip
-            .auto_detect_windows;
+        let snip = &cx.global::<AppStore>().config.read(cx).config.snip;
+        // AX needs the underlying PID even when whole-window snapping is disabled.
+        let detect_windows = snip.auto_detect_windows
+            || (cfg!(all(target_os = "macos", not(feature = "mas")))
+                && snip.auto_detect_ui_elements);
         let initial_cursor = platform.cursor_position();
         let own_pid = std::process::id();
 
@@ -822,12 +830,13 @@ impl SnipCoordinator {
             })
             .unwrap_or(monitors_and_frames[0].0.id);
 
-        let (remember_style, saved_tool_styles, saved_custom_colors) = {
+        let (remember_style, saved_tool_styles, saved_custom_colors, snap_to_windows) = {
             let snip_cfg = &cx.global::<AppStore>().config.read(cx).config.snip;
             (
                 snip_cfg.remember_last_tool,
                 snip_cfg.tool_styles.clone(),
                 snip_cfg.tool_custom_colors.clone(),
+                snip_cfg.auto_detect_windows,
             )
         };
 
@@ -844,6 +853,7 @@ impl SnipCoordinator {
             };
             let mut s = SnipSession::new_with_tool_styles(session_id, displays, windows, styles)
                 .with_tool_custom_colors(custom);
+            s.snap_to_windows = snap_to_windows;
             if let Some(cursor) = initial_cursor {
                 s.update_hover(cursor);
             }

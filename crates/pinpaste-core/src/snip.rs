@@ -728,6 +728,8 @@ pub struct SnipSession {
     pub displays: HashMap<DisplayId, CapturedDisplay>,
     pub detected_windows: Vec<DetectedElement>,
     pub active_hover_rect: Option<LogicalRect>,
+    pub snap_to_windows: bool,
+    hovered_control: Option<HoveredControl>,
     pub selection: Option<LogicalRect>,
     pub drag_anchor: Option<LogicalPoint>,
     pub drag_mode: Option<SnipDragMode>,
@@ -755,6 +757,12 @@ pub struct SnipSession {
     /// even rapid freehand/mosaic/step strokes without cluttering the canvas with selection handles.
     pub last_authored_id: Option<AnnotationId>,
     pub annotations: AnnotationLayer,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HoveredControl {
+    parent: Option<(u32, LogicalRect)>,
+    rect: LogicalRect,
 }
 
 impl SnipSession {
@@ -787,6 +795,8 @@ impl SnipSession {
             displays,
             detected_windows,
             active_hover_rect: None,
+            snap_to_windows: true,
+            hovered_control: None,
             selection: None,
             drag_anchor: None,
             drag_mode: None,
@@ -1343,6 +1353,25 @@ impl SnipSession {
         self.text_draft = None;
     }
 
+    pub fn set_hovered_control(&mut self, bounds: Option<LogicalRect>) {
+        let parent = self.topmost_window_at(self.cursor_pos);
+        self.hovered_control = bounds.map(|rect| HoveredControl { parent, rect });
+        self.refresh_hover(parent);
+    }
+
+    fn refresh_hover(&mut self, parent: Option<(u32, LogicalRect)>) {
+        // Keep the last verified control during small moves, but never through
+        // a different foreground window, even if it belongs to the same app.
+        self.hovered_control = self
+            .hovered_control
+            .filter(|hit| hit.parent == parent && hit.rect.contains(self.cursor_pos));
+        self.active_hover_rect = self.hovered_control.map(|hit| hit.rect).or_else(|| {
+            parent
+                .filter(|_| self.snap_to_windows)
+                .map(|(_, bounds)| bounds)
+        });
+    }
+
     pub fn update_hover(&mut self, cursor: LogicalPoint) {
         self.update_hover_with_modifiers(cursor, false);
     }
@@ -1371,12 +1400,7 @@ impl SnipSession {
         if self.phase != SnipPhase::HoverDetect {
             return;
         }
-        self.active_hover_rect = self
-            .detected_windows
-            .iter()
-            .filter(|el| el.bounds_logical.contains(cursor))
-            .min_by_key(|el| el.z_order)
-            .map(|el| el.bounds_logical);
+        self.refresh_hover(self.topmost_window_at(cursor));
     }
 
     pub fn begin_drag(&mut self, start: LogicalPoint) {
@@ -2342,6 +2366,37 @@ pub struct SnipHistoryEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_snap_survives_small_moves_and_respects_window_occlusion() {
+        let window = |bounds_logical, z_order| DetectedElement {
+            bounds_logical,
+            z_order,
+            display_id: DisplayId(1),
+            kind: DetectedKind::Window {
+                pid: 42,
+                title: String::new(),
+            },
+        };
+        let back = LogicalRect::new(0., 0., 500., 500.);
+        let front = LogicalRect::new(50., 0., 100., 100.);
+        let control = LogicalRect::new(10., 10., 80., 30.);
+        let mut s = SnipSession::new(1, vec![], vec![window(back, 1), window(front, 0)]);
+        s.update_hover(LogicalPoint::new(20., 20.));
+        s.set_hovered_control(Some(control));
+        s.update_hover(LogicalPoint::new(21., 20.));
+        assert_eq!(s.active_hover_rect, Some(control));
+        s.update_hover(LogicalPoint::new(55., 20.));
+        assert_eq!(s.active_hover_rect, Some(front));
+        s.snap_to_windows = false;
+        s.update_hover(LogicalPoint::new(20., 20.));
+        assert_eq!(s.active_hover_rect, None);
+        assert_eq!(s.topmost_window_at(s.cursor_pos), Some((42, back)));
+        s.set_hovered_control(Some(control));
+        assert_eq!(s.active_hover_rect, Some(control));
+        s.set_hovered_control(None);
+        assert_eq!(s.active_hover_rect, None);
+    }
 
     #[test]
     fn hover_and_click_follow_front_window_across_overlap() {

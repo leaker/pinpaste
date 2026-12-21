@@ -139,7 +139,7 @@ impl SnipOverlayView {
             }
         })
         .detach();
-        Self {
+        let mut view = Self {
             monitor,
             source_frame: Arc::new(frame),
             frozen_image,
@@ -163,7 +163,15 @@ impl SnipOverlayView {
             last_hovered_corner_rotate: None,
             last_backdrop_state: None,
             last_focus_request: Instant::now() - Duration::from_secs(1),
+        };
+        if view
+            .monitor
+            .logical_bounds
+            .contains(view.session.read(cx).cursor_pos)
+        {
+            view.maybe_probe_control(cx);
         }
+        view
     }
 
     fn static_backdrop_state(&self, s: &SnipSession) -> (SnipPhase, bool) {
@@ -1283,8 +1291,13 @@ impl SnipOverlayView {
             }
         }
 
+        if should_probe_ui_element {
+            self.maybe_probe_control(cx);
+        }
+    }
+
+    fn maybe_probe_control(&mut self, cx: &mut Context<Self>) {
         if cfg!(all(target_os = "macos", not(feature = "mas")))
-            && should_probe_ui_element
             && !self.ui_hit_test_pending
             && cx
                 .global::<AppStore>()
@@ -1349,22 +1362,19 @@ impl SnipOverlayView {
                     this.schedule_ui_hit_test(cx);
                     return;
                 }
-                let Some(el) = hit else { return };
-                let clamped = match parent {
-                    Some((_, win)) => el.bounds_logical.intersect(win),
-                    None => Some(el.bounds_logical),
-                };
-                if let Some(rect) = clamped
-                    && rect.width >= 12.
-                    && rect.height >= 12.
-                    && rect.contains(pos)
-                    && session.active_hover_rect != Some(rect)
-                {
-                    this.session.update(cx, |s, cx| {
-                        s.active_hover_rect = Some(rect);
+                let control = hit
+                    .and_then(|el| match parent {
+                        Some((_, win)) => el.bounds_logical.intersect(win),
+                        None => Some(el.bounds_logical),
+                    })
+                    .filter(|rect| rect.width >= 12. && rect.height >= 12. && rect.contains(pos));
+                this.session.update(cx, |s, cx| {
+                    let previous = s.active_hover_rect;
+                    s.set_hovered_control(control);
+                    if previous != s.active_hover_rect {
                         cx.notify();
-                    });
-                }
+                    }
+                });
             });
         })
         .detach();
