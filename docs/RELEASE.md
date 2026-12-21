@@ -129,3 +129,22 @@ layouts may install automatically. The Windows installer and DEB require an
 explicit click. Never promise that authentication dialogs will be suppressed.
 Test cancellation during transfer, deferring while capturing, retry after
 a bad patch, wrong-version acknowledgement, and launching the backup.
+
+## Store preparation without submission
+
+1. Run `python3 packaging/store/listing-bundle.py` to package the reviewed
+   English and Simplified Chinese fields, reviewer notes and native Mac
+   screenshots into `target/review`. The exporter checks field lengths and
+   screenshot dimensions. Capture native Windows screenshots separately.
+2. For the Mac App Store, rebuild with `bash packaging/store/mac-local.sh`.
+   Set `PINPASTE_MAS_PROFILE` to the Mac App Store provisioning profile for
+   `dev.pinpaste.app` or use `~/.local/share/pinpaste-signing/PinPaste.provisionprofile`.
+   Run `bash packaging/store/sign-mas.sh`. Only a matching distribution identity
+   and a Mac installer identity for the same team can be used. This produces a
+   local signed installer in `target/store`, checks the embedded profile and
+   the installed payload, and never contacts App Store Connect to submit a build.
+3. For Microsoft Store, the Windows packaging workflow exercises MakeAppx,
+   SignTool and extraction with a temporary test identity and certificate.
+   No rehearsal certificate is added to trusted roots or published.
+   Reserve the product in Partner Center before building actual store packages.
+   Test those packages with Windows App Certification Kit before submission.
