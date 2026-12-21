@@ -31,3 +31,4 @@ for asset in assets:
 PY
 openssl pkeyutl -sign -rawin -inkey "$key" -in "$manifest" -out "$manifest.sig"
 openssl pkeyutl -verify -rawin -pubin -inkey <(openssl pkey -in "$key" -pubout) -sigfile "$manifest.sig" -in "$manifest"
+python3 -B packaging/site/stage_latest.py "$manifest"

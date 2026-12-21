@@ -27,6 +27,7 @@ FEATURE_ICONS = {
     "blur": "mosaic",
 }
 REPO = "https://github.com/leaker/pinpaste"
+LATEST = f"{REPO}/releases/latest/download"
 
 
 def asset(path):
@@ -61,7 +62,6 @@ def downloads(t, packages):
         f'<a class="primary" href="{url}">{label}</a>' for label, url in stores.items()
     ]
     if packages:
-        base = "/download"
         links.append('<div class="packages">')
         for os_id, title in [("macos", "macOS"), ("windows", "Windows"), ("linux", "Linux")]:
             links.append(f'<article><h3>{title}</h3>')
@@ -86,13 +86,13 @@ def downloads(t, packages):
                             f' data-description="{title} · {cpu} · {label}"'
                         )
                     links.append(
-                        f'<a download href="{base}/{name}"{recommended} aria-label="{title} {cpu} {label}">'
+                        f'<a download href="{LATEST}/{name}"{recommended} aria-label="{title} {cpu} {label}">'
                         f'{label}</a>'
                     )
             if os_id == "windows":
                 links.append(f'<p>{t["unsigned"]}</p>')
             links.append("</article>")
-        links.append(f'</div><a href="{base}/SHA256SUMS.txt">SHA-256</a>')
+        links.append(f'</div><a href="{LATEST}/SHA256SUMS-latest.txt">SHA-256</a>')
     return "".join(links) or f"<p>{t['soon']}</p>"
 
 
@@ -318,6 +318,13 @@ def main():
     (OUT / "robots.txt").write_text(
         f"User-agent: *\nAllow: /\nSitemap: {BASE}/sitemap.xml\n"
     )
+    # Keep previously shared links working through static asset redirects.
+    if packages:
+        (OUT / "_redirects").write_text(
+            "".join(f"/download/{name} {LATEST}/{name} 302\n"
+                    for name in map(download_name, packages))
+            + f"/download/SHA256SUMS.txt {LATEST}/SHA256SUMS-latest.txt 302\n"
+        )
     (OUT / "_headers").write_text(
         "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n"
     )

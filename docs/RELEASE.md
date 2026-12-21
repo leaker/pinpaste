@@ -177,14 +177,15 @@ and hashes go into the pages.
 
 ## Permanent website download links
 
-The localized site uses stable paths such as `/download/PinPaste-macos-arm64.dmg`.
-Publish all 14 packages, checksums, and both signed manifest files in the draft
-before marking a stable release Latest. The Worker verifies the latest manifest
-and refreshes the selection on demand every five minutes per edge location.
-A normal version bump requires no website build or deployment.
+The site points directly to GitHub Releases using
+`https://github.com/leaker/pinpaste/releases/latest/download/PinPaste-macos-arm64.dmg`.
+The signing script also stages 14 fixed-name copies and
+`SHA256SUMS-latest.txt` in the release directory. Keep the versioned files
+for existing updaters. Upload **both sets** with the signed manifest and
+checksums to the draft. Verify the GitHub digests before marking it Latest.
 
-If verification fails, the Worker uses the last verified selection for up to
-24 hours, then the signed baseline under `packaging/site/published/`. Keep that
-release available. Refresh the baseline when deploying other site changes.
-Changes to filenames, package formats or signing keys require a coordinated
-Worker update. Run `npm run build && npm test` before deploying.
+To regenerate the copies from a signed release, run
+`python3 -B packaging/site/stage_latest.py path/to/build-manifest.json`.
+Check the copies with `shasum -a 256 -c SHA256SUMS-latest.txt` in that directory.
+Normal releases require no website deployment. The site build also generates
+static redirects for the former `/download/` links.

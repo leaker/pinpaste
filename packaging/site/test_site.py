@@ -86,14 +86,14 @@ class LocaleParityTests(unittest.TestCase):
                 self.assertNotIn(f"v{manifest_version}", body)
                 html = render.downloads(text, packages)
                 self.assertEqual(html.count('data-package="'), 6)
-                self.assertIn('href="/download/PinPaste-macos-arm64.dmg"', html)
-                self.assertIn('href="/download/pinpaste_amd64.deb"', html)
-                self.assertIn('href="/download/SHA256SUMS.txt"', html)
+                self.assertIn('href="https://github.com/leaker/pinpaste/releases/latest/download/PinPaste-macos-arm64.dmg"', html)
+                self.assertIn('href="https://github.com/leaker/pinpaste/releases/latest/download/pinpaste_amd64.deb"', html)
+                self.assertIn('href="https://github.com/leaker/pinpaste/releases/latest/download/SHA256SUMS-latest.txt"', html)
                 self.assertNotIn("/releases/download/", html)
                 self.assertNotIn("<small>", html)
                 for item in packages:
                     name = render.download_name(item)
-                    href = f"/download/{name}"
+                    href = f"{render.LATEST}/{name}"
                     self.assertNotIn("--", name)
                     self.assertNotIn("__", name)
                     self.assertNotIn(manifest_version, name)
@@ -111,8 +111,8 @@ class LocaleParityTests(unittest.TestCase):
             mpath = make_synthetic_manifest(pathlib.Path(tmp), version="1.0.1")
             _, bumped = build_site.load_and_validate_manifest(mpath, expected_workspace_version="1.0.1")
             en_html = render.downloads(render.catalog()["en"], bumped)
-            self.assertIn('href="/download/PinPaste-macos-arm64.dmg"', en_html)
-            self.assertIn('href="/download/pinpaste_amd64.deb"', en_html)
+            self.assertIn('href="https://github.com/leaker/pinpaste/releases/latest/download/PinPaste-macos-arm64.dmg"', en_html)
+            self.assertIn('href="https://github.com/leaker/pinpaste/releases/latest/download/pinpaste_amd64.deb"', en_html)
             self.assertNotIn("1.0.1", en_html)
 
         # Normal build decouples published manifest version from workspace version while verifying signature.
