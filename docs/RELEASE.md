@@ -24,6 +24,29 @@ requires a separate decision after reviewing the candidate builds.
   The script validates the executable architecture. Complete Windows certification
   and signing checks before submission.
 
+## Local Apple signing
+
+After regenerating the candidates with `bash packaging/store/mac-local.sh`,
+run `bash packaging/macos/sign-direct.sh`. The script selects the only
+Developer ID Application identity or accepts `PINPASTE_SIGN_IDENTITY` if there
+are several. It checks access to the notarization service using the local
+`pinpaste-notary` Keychain profile (override with `PINPASTE_NOTARY_PROFILE`).
+Keep credentials in Keychain. The script signs and timestamps both direct
+applications and their helpers in a new directory under `target/notary`.
+It never submits a bundle. These ZIPs are for notarization only.
+
+Verify the runtime signature policy with the directory printed by that script.
+
+```sh
+PINPASTE_SIGNED_DIR="$signed_dir" PINPASTE_CANDIDATES_DIR="$PWD/target/candidates" \
+  cargo test -p pinpaste-platform developer_id_update_policy -- --ignored
+```
+
+Before distribution, obtain notarization approval, staple the ticket to each
+app, validate it with Gatekeeper, then package the stapled applications as
+described below. The Mac App Store uses its own application record, provisioning
+profile, Apple Distribution identity and Mac installer identity.
+
 ## Approved artwork
 
 Use the frame and pointer in `assets/icons/`. The default is charcoal with a
@@ -77,7 +100,7 @@ Run the local archive and replacement rehearsals with the following command.
 It also queries the public GitHub Releases endpoint without installing anything.
 
 ```sh
-PINPASTE_RELEASE_DIR="$PWD/target/manifest" cargo test -p pinpaste-platform updates:: -- --include-ignored --nocapture
+PINPASTE_RELEASE_DIR="$PWD/target/manifest" cargo test -p pinpaste-platform updates:: -- --include-ignored --skip developer_id_update_policy --nocapture
 ```
 
 ## Update rehearsal and deltas
