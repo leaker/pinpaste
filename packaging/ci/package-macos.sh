@@ -134,11 +134,18 @@ if [[ ! -f "$APP_ICNS" ]]; then
   fi
 fi
 
-# Synchronize bundle short version with workspace Cargo.toml version and validate Info.plist.
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$APP_PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile PinPaste.icns" "$APP_PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string PinPaste.icns" "$APP_PLIST"
+# Preserve the seal and notarization of a supplied Developer ID application.
+if codesign -dv --verbose=4 "$APP_SRC" 2>&1 | grep '^Authority=Developer ID Application:' >/dev/null; then
+  [[ "$(plutil -extract CFBundleShortVersionString raw "$APP_PLIST")" == "$VERSION" ]]
+  spctl --assess --type execute "$STAGE_APP"
+else
+  # Synchronize bundle short version with workspace Cargo.toml version and validate Info.plist.
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$APP_PLIST"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile PinPaste.icns" "$APP_PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string PinPaste.icns" "$APP_PLIST"
+  codesign --force --deep --sign - "$STAGE_APP"
+fi
 plutil -lint "$APP_PLIST" >/dev/null
 
 ACTUAL_ARCHS="$(lipo -archs "$APP_BIN")"
@@ -147,7 +154,6 @@ if [[ "$ACTUAL_ARCHS" != "$EXPECTED_MACHO_ARCH" ]]; then
   exit 1
 fi
 
-codesign --force --deep --sign - "$STAGE_APP"
 codesign --verify --deep --strict "$STAGE_APP"
 
 mkdir -p "$OUT_DIR"

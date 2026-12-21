@@ -105,6 +105,10 @@ jobs:
             --out-dir "dist/${{ matrix.id }}" \
             --locked "${{ inputs.locked }}"
 
+      - name: Exercise Linux archive layout, restart and rollback
+        if: matrix.os == 'linux'
+        run: bash packaging/ci/test-update-linux.sh dist/${{ matrix.id }}/*.tar.gz
+
       - name: Build and package Windows deliverables
         if: matrix.os == 'windows'
         shell: pwsh
@@ -114,6 +118,12 @@ jobs:
             -RustTarget "${{ matrix.rust_target }}" `
             -OutDir "dist/${{ matrix.id }}" `
             -Locked "${{ inputs.locked }}"
+
+      - name: Exercise portable and Inno Setup update helpers
+        if: matrix.os == 'windows'
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./packaging/ci/test-update-windows.ps1 -Arch "${{ matrix.arch }}" -RustTarget "${{ matrix.rust_target }}"
 
       - name: Build and package macOS deliverables
         if: matrix.os == 'macos'
