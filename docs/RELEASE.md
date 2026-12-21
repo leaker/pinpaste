@@ -148,3 +148,31 @@ a bad patch, wrong-version acknowledgement, and launching the backup.
    No rehearsal certificate is added to trusted roots or published.
    Reserve the product in Partner Center before building actual store packages.
    Test those packages with Windows App Certification Kit before submission.
+
+## Static website checks
+
+The checked-in homepage intentionally has no binary links. Run these offline
+checks before staging a preview. The screenshots are local assets.
+
+```sh
+python3 -B -m unittest discover -s packaging/site
+python3 -B packaging/site/verify_site.py
+```
+
+After approval, use the signed manifest for the exact released files. Generate
+a separate site directory so the source homepage stays in pre-release mode.
+Use a fresh directory each time to avoid carrying over stale assets.
+
+```sh
+set -eu
+manifest=target/manifest/build-manifest.json
+stage=$(mktemp -d "$PWD/target/site-release-XXXXXXXX")
+cp -R site/. "$stage/"
+python3 -B packaging/site/build_site.py --mode release --manifest "$manifest" \
+  --require-signature --verify-files --output "$stage/index.html"
+python3 -B packaging/site/verify_site.py "$stage" --mode release --manifest "$manifest"
+```
+
+These commands do not deploy anything. Before enabling the site, verify
+the public release URLs serve the approved files. Keep the store installer,
+provisioning profile, signing keys and rehearsal packages out of the site.
