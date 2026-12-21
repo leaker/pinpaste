@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="940">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#4f96c5"/><stop offset=".6" stop-color="#ffd7a1"/></linearGradient><linearGradient id="base" x2="1" y2=".4"><stop stop-color="#cbe4f0"/><stop offset="1" stop-color="#fdf5da"/></linearGradient></defs>
+<path fill="url(#base)" d="M0 0H1400V940H0Z"/>
+<g transform="translate(200 180)" font-family="Helvetica Neue,Arial,sans-serif">
+<rect width="1000" height="480" rx="15" fill="#fff"/>
+<svg x="0" width="488" height="480" overflow="hidden">
+<rect width="488" height="480" fill="url(#sky)"/>
+<circle cx="343" cy="127" r="65" fill="#fff2c7"/>
+<path fill="#6f9cbd" d="M-5 304L134 181L178 201L245 111L363 228L409 192L490 265V430H0"/>
+<path fill="#fffdf3" d="M178 201L245 111L325 190L273 164L264 182L236 149L212 192L203 179Z"/>
+<path fill="#346580" d="M-5 211L156 256L203 298L492 204V486H0"/>
+<path fill="#163e50" d="M-5 320L201 339L367 274L490 257V490H0"/>
+<path fill="#72c8ce" d="M-5 350H490V485H0"/>
+<path fill="#32758a" d="M-5 350L246 351L102 361L206 367L-5 376ZM492 350L299 351L405 359L356 364L490 369Z"/>
+<path fill="#fff8df" d="M300 392L321 360V392ZM325 369L339 392H325ZM293 396H345L336 402H298Z"/>
+<path fill="#0e3440" d="M-5 368L189 431L274 480H0"/>
+<g fill="#fff"><text x="30" y="48" font-size="15" letter-spacing="4" font-weight="bold">ALPINE   /   07</text></g>
+</svg>
+<g transform="translate(534 0)" fill="#153b4c">
+<text y="65" font-size="15" font-weight="bold" letter-spacing="3" fill="#148279">RAIL PASS    /    02 MAY</text>
+<text y="130" font-size="46" font-weight="bold">Zurich → Luzern</text>
+<path d="M0 168H422M0 302H422" stroke="#cedde3" stroke-width="2"/>
+<g font-size="16" fill="#537281"><text y="212">Departure</text><text x="165" y="212">Platform</text><text x="320" y="212">Seat</text><text y="350">Passenger</text><text x="245" y="350">Booking code</text></g>
+<g font-weight="bold"><g font-size="34"><text y="260">09:35</text><text x="165" y="260">08</text><text x="320" y="260">12A</text></g>
+<g font-size="25"><text y="393">Alex Morgan</text><text x="245" y="393">TP 048 792</text></g></g>
+</g></g></svg>
