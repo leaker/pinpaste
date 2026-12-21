@@ -1658,7 +1658,10 @@ async fn run_all_passes(
 
         // S10: Native GPUI Preferences Window singleton lifecycle + atomic config persistence
         println!("[Pass {pass}] S10: Preferences Window singleton open -> focus -> save -> close");
-        cx.update(AppStore::open_or_focus_settings);
+        cx.update(|cx| {
+            AppStore::open_or_focus_settings(cx);
+            AppStore::open_or_focus_settings(cx);
+        });
         let settings_wins = wait_for_window_count(cx, 1, 2000).await;
         if settings_wins.len() != 1 {
             return Err(format!(
@@ -1916,7 +1919,10 @@ async fn run_all_passes(
         }
 
         // Permission dialog singleton open -> focus -> close
-        cx.update(AppStore::open_or_focus_permission_dialog);
+        cx.update(|cx| {
+            AppStore::open_or_focus_permission_dialog(cx);
+            AppStore::open_or_focus_permission_dialog(cx);
+        });
         let perm_wins = wait_for_window_count(cx, 1, 1500).await;
         if perm_wins.len() != 1 {
             return Err(format!(

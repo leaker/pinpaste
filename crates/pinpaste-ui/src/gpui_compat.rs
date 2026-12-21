@@ -18,7 +18,13 @@ pub fn run_application(on_ready: impl FnOnce(&mut App) + 'static) {
     app.on_reopen(|cx| {
         if cx
             .try_global::<crate::state::AppStore>()
-            .is_some_and(|store| store.settings_window.is_some())
+            .is_some_and(|store| {
+                store.settings_window.is_some()
+                    || cx
+                        .global::<crate::state::AppServices>()
+                        .tray_guard
+                        .is_none()
+            })
         {
             crate::state::AppStore::open_or_focus_settings(cx);
         }
@@ -106,7 +112,11 @@ pub fn pin_window_options(bounds: LogicalRect, monitor: Option<&MonitorInfo>) ->
     }
 }
 
-pub fn settings_window_options(title: String, cx: &App) -> WindowOptions {
+fn centered_dialog(
+    width: f32,
+    height: f32,
+    cx: &App,
+) -> (Option<GpuiDisplayId>, Bounds<gpui::Pixels>) {
     #[cfg(target_os = "macos")]
     let display_id = Some(GpuiDisplayId::new(
         pinpaste_platform::macos::display_under_cursor() as u64,
@@ -117,8 +127,13 @@ pub fn settings_window_options(title: String, cx: &App) -> WindowOptions {
     let titlebar = px(pinpaste_platform::macos::settings_titlebar_height());
     #[cfg(not(target_os = "macos"))]
     let titlebar = px(0.);
-    let mut bounds = Bounds::centered(display_id, size(px(760.), px(580.) + titlebar), cx);
+    let mut bounds = Bounds::centered(display_id, size(px(width), px(height) + titlebar), cx);
     bounds.size.height -= titlebar;
+    (display_id, bounds)
+}
+
+pub fn settings_window_options(title: String, cx: &App) -> WindowOptions {
+    let (display_id, bounds) = centered_dialog(760., 580., cx);
     WindowOptions {
         display_id,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -139,9 +154,10 @@ pub fn settings_window_options(title: String, cx: &App) -> WindowOptions {
     }
 }
 
-pub fn permission_dialog_window_options(title: String) -> WindowOptions {
-    let bounds = Bounds::new(point(px(320.0), px(220.0)), size(px(560.0), px(316.0)));
+pub fn permission_dialog_window_options(title: String, cx: &App) -> WindowOptions {
+    let (display_id, bounds) = centered_dialog(560., 316., cx);
     WindowOptions {
+        display_id,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(title.into()),

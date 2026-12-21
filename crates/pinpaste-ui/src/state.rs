@@ -65,6 +65,14 @@ pub struct AppStore {
 
 impl Global for AppStore {}
 
+// GPUI creates windows asynchronously. Coalesce requests until their handles exist.
+#[derive(Default)]
+struct OpeningWindows {
+    settings: bool,
+    permission: Option<PermissionKind>,
+}
+impl Global for OpeningWindows {}
+
 impl AppStore {
     /// Enable uncoalesced high-frequency mouse sampling strictly while Snip or any Pin annotation
     /// canvas is active, and restore OS default event coalescing whenever idle in the background.
@@ -114,6 +122,10 @@ impl AppStore {
     }
 
     pub(crate) fn show_permission_guide(kind: PermissionKind, cx: &mut App) {
+        if let Some(requested) = &mut cx.default_global::<OpeningWindows>().permission {
+            *requested = kind;
+            return;
+        }
         let existing = cx.global::<AppStore>().permission_window;
         if let Some(handle) = existing {
             let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
@@ -134,29 +146,38 @@ impl AppStore {
             PermissionKind::ScreenRecording => strings.permission_dialog.title.clone(),
             PermissionKind::Accessibility => strings.settings.perm_accessibility.clone(),
         };
-        let options = permission_dialog_window_options(title);
+        cx.default_global::<OpeningWindows>().permission = Some(kind);
+        let options = permission_dialog_window_options(title, cx);
         let open_task = cx.open_window(options, move |_window, cx| {
             cx.new(|cx| PermissionDialogView::new(kind, cx))
         });
 
         cx.spawn(async move |cx: &mut AsyncApp| {
-            if let Ok(handle) = open_task.await {
-                cx.update(|cx| {
-                    cx.activate(true);
-                    cx.update_global::<AppStore, _>(|store, _| {
-                        store.permission_window = Some(handle);
-                    });
-                    if kind == PermissionKind::Accessibility {
-                        let config = cx.global::<AppStore>().config.clone();
-                        config.update(cx, |store, _| {
-                            if !store.config.general.accessibility_guide_seen {
-                                store.config.general.accessibility_guide_seen = true;
-                                store.save();
-                            }
-                        });
-                    }
+            let result = open_task.await;
+            cx.update(|cx| {
+                let requested = cx.default_global::<OpeningWindows>().permission.take();
+                let Ok(handle) = result else { return };
+                if handle.read(cx).is_err() {
+                    return;
+                }
+                cx.update_global::<AppStore, _>(|store, _| {
+                    store.permission_window = Some(handle);
                 });
-            }
+                if let Some(next) = requested.filter(|next| *next != kind) {
+                    Self::show_permission_guide(next, cx);
+                    return;
+                }
+                cx.activate(true);
+                if kind == PermissionKind::Accessibility {
+                    let config = cx.global::<AppStore>().config.clone();
+                    config.update(cx, |store, _| {
+                        if !store.config.general.accessibility_guide_seen {
+                            store.config.general.accessibility_guide_seen = true;
+                            store.save();
+                        }
+                    });
+                }
+            });
         })
         .detach();
     }
@@ -164,29 +185,31 @@ impl AppStore {
     // Both the native close control and the in-window button end up here.
     // Minimizing or switching apps must leave the Dock entry intact.
     pub(crate) fn on_window_closed(cx: &mut App, id: gpui::WindowId) {
-        if cx
-            .try_global::<Self>()
-            .and_then(|store| store.settings_window)
-            .is_some_and(|handle| handle.window_id() == id)
-        {
+        let Some(store) = cx.try_global::<Self>() else {
+            return;
+        };
+        if store.permission_window.is_some_and(|h| h.window_id() == id) {
+            cx.update_global::<Self, _>(|store, _| store.permission_window = None);
+        } else if store.settings_window.is_some_and(|h| h.window_id() == id) {
             cx.update_global::<Self, _>(|store, _| store.settings_window = None);
             #[cfg(target_os = "macos")]
-            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+            if cx.global::<AppServices>().tray_guard.is_some() {
+                cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+            }
         }
     }
 
     pub fn open_or_focus_settings(cx: &mut App) {
-        let existing = cx.global::<AppStore>().settings_window;
-        if let Some(handle) = existing {
+        if let Some(handle) = cx.global::<AppStore>().settings_window {
             let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
-            let still_open = cx.update_window(handle.into(), |_, _, _| ()).is_ok();
-            if still_open {
-                cx.activate(true);
-                gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
-                    let _ = ext.focus_window(raw);
-                });
-                return;
-            }
+            cx.activate(true);
+            gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
+                let _ = ext.focus_window(raw);
+            });
+            return;
+        }
+        if std::mem::replace(&mut cx.default_global::<OpeningWindows>().settings, true) {
+            return;
         }
 
         let config_entity = cx.global::<AppStore>().config.clone();
@@ -204,19 +227,20 @@ impl AppStore {
         });
 
         cx.spawn(async move |cx: &mut AsyncApp| {
-            if let Ok(handle) = open_task.await {
-                cx.update(|cx| {
-                    if handle.read(cx).is_err() {
-                        return;
-                    }
-                    cx.update_global::<AppStore, _>(|store, _| {
-                        store.settings_window = Some(handle);
-                    });
-                    #[cfg(target_os = "macos")]
-                    cx.set_activation_policy(gpui::ActivationPolicy::Regular);
-                    cx.activate(true);
+            let result = open_task.await;
+            cx.update(|cx| {
+                cx.default_global::<OpeningWindows>().settings = false;
+                let Ok(handle) = result else { return };
+                if handle.read(cx).is_err() {
+                    return;
+                }
+                cx.update_global::<AppStore, _>(|store, _| {
+                    store.settings_window = Some(handle);
                 });
-            }
+                #[cfg(target_os = "macos")]
+                cx.set_activation_policy(gpui::ActivationPolicy::Regular);
+                cx.activate(true);
+            });
         })
         .detach();
     }

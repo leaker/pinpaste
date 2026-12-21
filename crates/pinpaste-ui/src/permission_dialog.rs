@@ -161,6 +161,7 @@ impl PermissionDialogView {
 impl Render for PermissionDialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kind = self.kind;
+        let was_denied = self.status == PermissionState::Denied;
         if self.permission_watch.is_none() {
             let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
             self.permission_watch = Some(cx.spawn_in(window, async move |_, cx| {
@@ -188,7 +189,7 @@ impl Render for PermissionDialogView {
                         let _ = settings.update(cx, |view, _, cx| view.refresh_permissions(cx));
                     }
                     Self::close_self(window, cx);
-                    if kind == PermissionKind::ScreenRecording {
+                    if was_denied && kind == PermissionKind::ScreenRecording {
                         AppStore::offer_accessibility_guide(cx);
                     }
                 });

@@ -167,16 +167,13 @@ pub fn run_app() {
                     if !granted {
                         AppStore::open_or_focus_permission_dialog(cx);
                     } else {
-                        if !has_tray {
-                            AppStore::open_or_focus_settings(cx);
-                        }
                         AppStore::offer_accessibility_guide(cx);
                     }
                 });
             })
             .detach();
         }
-        if !check_on_start && !has_tray {
+        if !has_tray {
             // Safeguard: when launched without a system tray icon (`show_tray_icon = false`),
             // surface Preferences immediately so the user is never locked out of settings or Quit!
             AppStore::open_or_focus_settings(cx);
