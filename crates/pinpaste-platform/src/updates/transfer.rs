@@ -19,7 +19,7 @@ impl Transfer {
     pub fn percent(&self) -> u64 {
         self.percent.load(Relaxed)
     }
-    fn check(&self) -> Result<()> {
+    pub(super) fn check(&self) -> Result<()> {
         ensure!(!self.cancelled(), "cancelled");
         Ok(())
     }
