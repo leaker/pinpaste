@@ -7,6 +7,9 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+mas = ["pinpaste-core/mas"]
+
 [dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 libc = "0.2"

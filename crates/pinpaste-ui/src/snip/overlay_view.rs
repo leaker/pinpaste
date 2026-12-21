@@ -1284,7 +1284,8 @@ impl SnipOverlayView {
         }
 
         // Throttled background child UI element snapping (macOS AXUIElement targeting topmost PID).
-        if should_probe_ui_element
+        if !cfg!(feature = "mas")
+            && should_probe_ui_element
             && self.last_ui_hit_test.elapsed() >= Duration::from_millis(50)
             && cx
                 .global::<AppStore>()

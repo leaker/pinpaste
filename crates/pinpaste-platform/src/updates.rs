@@ -35,6 +35,11 @@ impl Channel {
         *CHANNEL.get_or_init(Self::detect_once)
     }
     fn detect_once() -> Self {
+        // A Store build must remain Store-managed even when launched from a test
+        // harness without a sandbox, receipt or Resources directory.
+        if cfg!(all(target_os = "macos", feature = "mas")) {
+            return Self::Store;
+        }
         let Ok(exe) = std::env::current_exe() else {
             return Self::Unsupported;
         };
@@ -389,6 +394,17 @@ mod tests {
         u.version.patch -= 1;
         u.digest = "0".repeat(64);
         assert!(verify(&u).is_err());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "mas"))]
+    #[test]
+    fn store_binary_blocks_direct_checks_without_bundle_markers() {
+        assert_eq!(Channel::detect(), Channel::Store);
+        assert!(!Channel::detect().can_auto_install());
+        assert_eq!(
+            check().unwrap_err().to_string(),
+            "external updates disabled"
+        );
     }
 
     #[test]

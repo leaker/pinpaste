@@ -150,6 +150,25 @@ impl ClipboardService for ClipboardRsService {
             // than Finder's generic file-type icon TIFF, and copying non-image files/folders
             // does not pin a file icon).
             let mut has_non_image_local_files = false;
+            #[cfg(all(target_os = "macos", feature = "mas"))]
+            {
+                let pb_paths: Vec<PathBuf> = crate::macos::read_pasteboard_file_urls()
+                    .into_iter()
+                    .filter(|p| std::fs::File::open(p).is_ok())
+                    .collect();
+                let image_paths: Vec<PathBuf> = pb_paths
+                    .iter()
+                    .filter(|p| is_supported_image_file(p))
+                    .cloned()
+                    .collect();
+                if !image_paths.is_empty() {
+                    return Ok(Some(ClipboardPayload::ImageFiles(image_paths)));
+                }
+                if !pb_paths.is_empty() {
+                    has_non_image_local_files = true;
+                }
+            }
+            #[cfg(not(all(target_os = "macos", feature = "mas")))]
             if ctx.has(ContentFormat::Files)
                 && let Ok(files) = ctx.get_files()
             {

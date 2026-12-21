@@ -176,6 +176,15 @@ pub struct SettingsWindowView {
 
 impl SettingsWindowView {
     pub fn new(config: Entity<ConfigStore>, cx: &mut Context<Self>) -> Self {
+        #[cfg(all(target_os = "macos", feature = "mas"))]
+        {
+            let actual_login = autostart::is_launch_at_login_enabled();
+            if config.read(cx).config.general.launch_at_login != actual_login {
+                config.update(cx, |store, _| {
+                    store.config.general.launch_at_login = actual_login;
+                });
+            }
+        }
         cx.observe(&config, |_, _, cx| cx.notify()).detach();
         let perms = Arc::clone(&cx.global::<AppServices>().platform.permissions);
         let screen_perm = perms.check(PermissionKind::ScreenRecording);
@@ -568,15 +577,53 @@ impl SettingsWindowView {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(dir) = paths.into_iter().next()
             {
+                let bookmark =
+                    pinpaste_platform::create_directory_bookmark(&dir).unwrap_or_default();
                 let dir_display = dir.display().to_string();
                 let _ = weak.update(cx, |this, cx| {
-                    this.update_config(cx, |s| s.config.output.quick_save_dir = dir);
+                    this.update_config(cx, |s| {
+                        s.config.output.quick_save_dir = dir;
+                        s.config.output.quick_save_bookmark = bookmark;
+                    });
                     let title = this.config.read(cx).strings.toast.save_dir_updated.clone();
                     ToastManager::success(title, Some(dir_display), cx);
                 });
             }
         })
         .detach();
+    }
+
+    fn open_quick_save_dir(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "mas")]
+        {
+            let (save_dir, bookmark) = {
+                let out = &self.config.read(cx).config.output;
+                (out.quick_save_dir.clone(), out.quick_save_bookmark.clone())
+            };
+            if !bookmark.is_empty()
+                && let Some(access) =
+                    pinpaste_platform::access_bookmarked_directory(&save_dir, &bookmark)
+            {
+                let target = access.path().to_path_buf();
+                let refreshed = access.refreshed_bookmark().map(str::to_owned);
+                let ok = std::fs::create_dir_all(&target).is_ok() || target.exists();
+                if ok {
+                    cx.reveal_path(&target);
+                    drop(access);
+                    if let Some(bm) = refreshed {
+                        self.update_config(cx, |s| s.config.output.quick_save_bookmark = bm);
+                    }
+                    return;
+                }
+            }
+            if pinpaste_platform::is_mas_sandbox() {
+                self.pick_quick_save_dir(cx);
+                return;
+            }
+        }
+        let save_dir = self.config.read(cx).config.output.quick_save_dir.clone();
+        let _ = std::fs::create_dir_all(&save_dir);
+        cx.reveal_path(&save_dir);
     }
 
     /// Standard constrained settings row: flexible wrapping left label (`min_w_0`) + non-shrinking
@@ -1203,14 +1250,16 @@ impl SettingsWindowView {
                         palette,
                         cx,
                     ))
-                    .child(self.render_permission_row(
-                        st.perm_accessibility.clone(),
-                        self.ax_perm,
-                        PermissionKind::Accessibility,
-                        st,
-                        palette,
-                        cx,
-                    ))
+                    .when(!cfg!(feature = "mas"), |el| {
+                        el.child(self.render_permission_row(
+                            st.perm_accessibility.clone(),
+                            self.ax_perm,
+                            PermissionKind::Accessibility,
+                            st,
+                            palette,
+                            cx,
+                        ))
+                    })
                     .into_any_element()
             }
 
@@ -1372,20 +1421,22 @@ impl SettingsWindowView {
                         },
                         cx,
                     ))
-                    .child(self.render_toggle_row(
-                        st.auto_detect_ui_elements.clone(),
-                        cfg.snip.auto_detect_ui_elements,
-                        st.on.clone(),
-                        st.off.clone(),
-                        palette,
-                        |this, cx| {
-                            this.update_config(cx, |s| {
-                                s.config.snip.auto_detect_ui_elements =
-                                    !s.config.snip.auto_detect_ui_elements;
-                            });
-                        },
-                        cx,
-                    ))
+                    .when(!cfg!(feature = "mas"), |el| {
+                        el.child(self.render_toggle_row(
+                            st.auto_detect_ui_elements.clone(),
+                            cfg.snip.auto_detect_ui_elements,
+                            st.on.clone(),
+                            st.off.clone(),
+                            palette,
+                            |this, cx| {
+                                this.update_config(cx, |s| {
+                                    s.config.snip.auto_detect_ui_elements =
+                                        !s.config.snip.auto_detect_ui_elements;
+                                });
+                            },
+                            cx,
+                        ))
+                    })
                     .child(self.render_toggle_row(
                         st.show_magnifier.clone(),
                         cfg.snip.show_magnifier,
@@ -1692,7 +1743,18 @@ impl SettingsWindowView {
                     pinpaste_platform::local_utc_offset_secs(),
                     None,
                 );
-                let save_dir_clone = cfg.output.quick_save_dir.clone();
+                let save_dir_display = if pinpaste_platform::is_mas_sandbox()
+                    && cfg.output.quick_save_bookmark.is_empty()
+                    && cfg
+                        .output
+                        .quick_save_dir
+                        .to_string_lossy()
+                        .contains("/Library/Containers/")
+                {
+                    "~/Pictures/PinPaste".to_string()
+                } else {
+                    cfg.output.quick_save_dir.display().to_string()
+                };
 
                 let fmt_btn =
                     |target: OutputImageFormat, label: &'static str, cx: &mut Context<Self>| {
@@ -1856,12 +1918,9 @@ impl SettingsWindowView {
                                                 action_btn(false)
                                                     .on_mouse_down(
                                                         MouseButton::Left,
-                                                        move |_, _, cx| {
-                                                            let _ = std::fs::create_dir_all(
-                                                                &save_dir_clone,
-                                                            );
-                                                            cx.reveal_path(&save_dir_clone);
-                                                        },
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.open_quick_save_dir(cx);
+                                                        }),
                                                     )
                                                     .child(st.open_dir.clone()),
                                             ),
@@ -1873,7 +1932,7 @@ impl SettingsWindowView {
                                     .min_w_0()
                                     .text_xs()
                                     .text_color(palette.text_secondary)
-                                    .child(cfg.output.quick_save_dir.display().to_string()),
+                                    .child(save_dir_display),
                             ),
                     )
                     .child(

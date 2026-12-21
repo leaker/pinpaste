@@ -1,9 +1,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+#[cfg(feature = "mas")]
+use std::path::{Path, PathBuf};
+#[cfg(not(feature = "mas"))]
 use std::process::Command;
 
 use objc2::rc::{Retained, autoreleasepool};
+#[cfg(feature = "mas")]
+use objc2::runtime::Bool;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{
@@ -11,8 +16,10 @@ use objc2_app_kit::{
     NSEvent, NSImage, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
     NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
 };
+#[cfg(not(feature = "mas"))]
+use objc2_core_foundation::CGSize;
 use objc2_core_foundation::{
-    CFData, CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect, CGSize,
+    CFData, CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect,
 };
 #[allow(deprecated)]
 use objc2_core_graphics::CGWindowListCreateImage;
@@ -61,6 +68,7 @@ unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
 }
 
+#[cfg(not(feature = "mas"))]
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
@@ -81,10 +89,16 @@ unsafe extern "C" {
     fn AXValueGetValue(value: *const c_void, value_type: u32, value_ptr: *mut c_void) -> bool;
 }
 
+#[cfg(feature = "mas")]
+#[link(name = "ServiceManagement", kind = "framework")]
+unsafe extern "C" {}
+
 #[link(name = "Vision", kind = "framework")]
 unsafe extern "C" {}
 
+#[cfg(not(feature = "mas"))]
 const K_AX_VALUE_CGPOINT_TYPE: u32 = 1;
+#[cfg(not(feature = "mas"))]
 const K_AX_VALUE_CGSIZE_TYPE: u32 = 2;
 
 /// Return local timezone offset in seconds east of UTC (e.g. `+28800` for UTC+8, `+32400` for UTC+9).
@@ -767,17 +781,57 @@ pub fn list_onscreen_windows_for_pid(pid: u32) -> Vec<LogicalRect> {
 }
 
 pub fn check_permission(kind: PermissionKind) -> PermissionState {
-    let granted = match kind {
-        // SAFETY: CoreGraphics C query has no preconditions.
-        PermissionKind::ScreenRecording => unsafe { CGPreflightScreenCaptureAccess() },
-        // SAFETY: ApplicationServices C query has no preconditions.
-        PermissionKind::Accessibility => unsafe { AXIsProcessTrusted() },
-    };
-    if granted {
-        PermissionState::Granted
-    } else {
-        PermissionState::Denied
+    match kind {
+        PermissionKind::ScreenRecording => {
+            // SAFETY: CoreGraphics C query has no preconditions.
+            if unsafe { CGPreflightScreenCaptureAccess() } {
+                PermissionState::Granted
+            } else {
+                PermissionState::Denied
+            }
+        }
+        PermissionKind::Accessibility => {
+            #[cfg(feature = "mas")]
+            {
+                PermissionState::NotRequired
+            }
+            #[cfg(not(feature = "mas"))]
+            {
+                // SAFETY: ApplicationServices C query has no preconditions.
+                if unsafe { AXIsProcessTrusted() } {
+                    PermissionState::Granted
+                } else {
+                    PermissionState::Denied
+                }
+            }
+        }
     }
+}
+
+fn open_system_url(url_str: &str) -> PlatformResult<()> {
+    autoreleasepool(|_| {
+        let url_cls = AnyClass::get(c"NSURL")
+            .ok_or_else(|| PlatformError::Permission("NSURL class unavailable".into()))?;
+        let ws_cls = AnyClass::get(c"NSWorkspace")
+            .ok_or_else(|| PlatformError::Permission("NSWorkspace class unavailable".into()))?;
+        let ns_str = NSString::from_str(url_str);
+        // SAFETY: `URLWithString:`, `sharedWorkspace`, and `openURL:` are standard Foundation/AppKit selectors.
+        unsafe {
+            let ns_url: Option<Retained<AnyObject>> = msg_send![url_cls, URLWithString: &*ns_str];
+            let ns_url = ns_url.ok_or_else(|| {
+                PlatformError::Permission(format!("invalid system settings URL: {url_str}"))
+            })?;
+            let ws: Retained<AnyObject> = msg_send![ws_cls, sharedWorkspace];
+            let ok: bool = msg_send![&ws, openURL: &*ns_url];
+            if ok {
+                Ok(())
+            } else {
+                Err(PlatformError::Permission(format!(
+                    "NSWorkspace openURL failed for {url_str}"
+                )))
+            }
+        }
+    })
 }
 
 pub fn open_permission_settings(kind: PermissionKind) -> PlatformResult<()> {
@@ -786,14 +840,248 @@ pub fn open_permission_settings(kind: PermissionKind) -> PlatformResult<()> {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         }
         PermissionKind::Accessibility => {
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            #[cfg(feature = "mas")]
+            {
+                return Ok(());
+            }
+            #[cfg(not(feature = "mas"))]
+            {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
         }
     };
-    Command::new("open")
-        .arg(url)
-        .spawn()
-        .map_err(|e| PlatformError::Permission(e.to_string()))?;
-    Ok(())
+    #[cfg(feature = "mas")]
+    {
+        open_system_url(url)
+    }
+    #[cfg(not(feature = "mas"))]
+    {
+        if open_system_url(url).is_ok() {
+            return Ok(());
+        }
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| PlatformError::Permission(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "mas")]
+pub fn set_smappservice_login_item(enabled: bool) -> PlatformResult<()> {
+    autoreleasepool(|_| {
+        let cls = AnyClass::get(c"SMAppService")
+            .ok_or_else(|| PlatformError::Permission("SMAppService unavailable".into()))?;
+        // SAFETY: `SMAppService.mainAppService` (`macos(13.0)`) matches `LSMinimumSystemVersion = 13.0`.
+        unsafe {
+            let svc: Retained<AnyObject> = msg_send![cls, mainAppService];
+            let status: isize = msg_send![&svc, status];
+            let mut err_ptr: *mut AnyObject = std::ptr::null_mut();
+            let ok: bool = if enabled {
+                // SMAppServiceStatusEnabled == 1
+                if status == 1 {
+                    return Ok(());
+                }
+                msg_send![&svc, registerAndReturnError: &mut err_ptr]
+            } else {
+                // SMAppServiceStatusNotRegistered == 0, SMAppServiceStatusNotFound == 3
+                if status == 0 || status == 3 {
+                    return Ok(());
+                }
+                msg_send![&svc, unregisterAndReturnError: &mut err_ptr]
+            };
+            if ok {
+                Ok(())
+            } else {
+                let msg = if !err_ptr.is_null() {
+                    let desc: Retained<NSString> = msg_send![err_ptr, localizedDescription];
+                    desc.to_string()
+                } else {
+                    "SMAppService login item operation failed".into()
+                };
+                Err(PlatformError::Permission(msg))
+            }
+        }
+    })
+}
+
+#[cfg(feature = "mas")]
+pub fn is_smappservice_login_item_enabled() -> bool {
+    autoreleasepool(|_| {
+        let Some(cls) = AnyClass::get(c"SMAppService") else {
+            return false;
+        };
+        // SAFETY: `mainAppService` and `status` are read-only macOS 13+ selectors on `SMAppService`.
+        unsafe {
+            let svc: Retained<AnyObject> = msg_send![cls, mainAppService];
+            let status: isize = msg_send![&svc, status];
+            // SMAppServiceStatusEnabled == 1
+            status == 1
+        }
+    })
+}
+
+#[cfg(feature = "mas")]
+const NSURL_BOOKMARK_CREATION_WITH_SECURITY_SCOPE: usize = 1 << 11;
+#[cfg(feature = "mas")]
+const NSURL_BOOKMARK_RESOLUTION_WITH_SECURITY_SCOPE: usize = 1 << 10;
+
+#[cfg(feature = "mas")]
+pub struct MacScopedDirectoryAccess {
+    pub path: PathBuf,
+    pub refreshed_bookmark: Option<String>,
+    scoped_url: Retained<AnyObject>,
+    accessing: bool,
+}
+
+#[cfg(feature = "mas")]
+impl Drop for MacScopedDirectoryAccess {
+    fn drop(&mut self) {
+        if self.accessing {
+            // SAFETY: Balances a `true` return from `startAccessingSecurityScopedResource`.
+            unsafe {
+                let _: () = msg_send![&self.scoped_url, stopAccessingSecurityScopedResource];
+            }
+            self.accessing = false;
+        }
+    }
+}
+
+#[cfg(feature = "mas")]
+unsafe fn bookmark_hex_from_nsurl(url: &AnyObject) -> Option<String> {
+    let mut err_ptr: *mut AnyObject = std::ptr::null_mut();
+    let null_obj: *const AnyObject = std::ptr::null();
+    // SAFETY: Caller supplies a valid `NSURL` instance; nil optional args are permitted by Foundation.
+    let data: Option<Retained<NSData>> = unsafe {
+        msg_send![
+            url,
+            bookmarkDataWithOptions: NSURL_BOOKMARK_CREATION_WITH_SECURITY_SCOPE,
+            includingResourceValuesForKeys: null_obj,
+            relativeToURL: null_obj,
+            error: &mut err_ptr
+        ]
+    };
+    let bytes = data?.to_vec();
+    (!bytes.is_empty()).then(|| hex::encode(bytes))
+}
+
+#[cfg(feature = "mas")]
+pub fn create_security_scoped_bookmark(dir: &Path) -> Option<String> {
+    let path_str = dir.to_str()?;
+    autoreleasepool(|_| {
+        let url_cls = AnyClass::get(c"NSURL")?;
+        let ns_path = NSString::from_str(path_str);
+        // SAFETY: Standard Foundation `fileURLWithPath:isDirectory:` and security-scoped bookmark creation.
+        unsafe {
+            let url: Option<Retained<AnyObject>> =
+                msg_send![url_cls, fileURLWithPath: &*ns_path, isDirectory: true];
+            let url = url?;
+            bookmark_hex_from_nsurl(&url)
+        }
+    })
+}
+
+#[cfg(feature = "mas")]
+pub fn access_security_scoped_bookmark(
+    fallback_dir: &Path,
+    bookmark_hex: &str,
+) -> Option<MacScopedDirectoryAccess> {
+    let trimmed = bookmark_hex.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw = hex::decode(trimmed).ok()?;
+    if raw.is_empty() {
+        return None;
+    }
+    autoreleasepool(|_| {
+        let url_cls = AnyClass::get(c"NSURL")?;
+        let ns_data = NSData::with_bytes(&raw);
+        let null_obj: *const AnyObject = std::ptr::null();
+        let mut is_stale = Bool::NO;
+        let mut err_ptr: *mut AnyObject = std::ptr::null_mut();
+        // SAFETY: Standard Foundation `URLByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:`.
+        unsafe {
+            let url: Option<Retained<AnyObject>> = msg_send![
+                url_cls,
+                URLByResolvingBookmarkData: &*ns_data,
+                options: NSURL_BOOKMARK_RESOLUTION_WITH_SECURITY_SCOPE,
+                relativeToURL: null_obj,
+                bookmarkDataIsStale: &mut is_stale,
+                error: &mut err_ptr
+            ];
+            let url = url?;
+            let accessing: bool = msg_send![&url, startAccessingSecurityScopedResource];
+            let ns_path: Option<Retained<NSString>> = msg_send![&url, path];
+            let resolved = PathBuf::from(ns_path?.to_string());
+            let refreshed_bookmark = if is_stale.as_bool() && accessing {
+                bookmark_hex_from_nsurl(&url)
+            } else {
+                None
+            };
+            let target = if fallback_dir.starts_with(&resolved) {
+                fallback_dir.to_path_buf()
+            } else {
+                resolved
+            };
+            Some(MacScopedDirectoryAccess {
+                path: target,
+                refreshed_bookmark,
+                scoped_url: url,
+                accessing,
+            })
+        }
+    })
+}
+
+#[cfg(feature = "mas")]
+pub fn read_pasteboard_file_urls() -> Vec<PathBuf> {
+    autoreleasepool(|_| {
+        let (Some(pb_cls), Some(url_cls), Some(arr_cls)) = (
+            AnyClass::get(c"NSPasteboard"),
+            AnyClass::get(c"NSURL"),
+            AnyClass::get(c"NSArray"),
+        ) else {
+            return Vec::new();
+        };
+        // SAFETY: Reading `NSURL` objects via `readObjectsForClasses:options:` instructs macOS
+        // Powerbox (`pboard`) to extend sandbox read access for user-copied Finder files.
+        unsafe {
+            let pb: Retained<AnyObject> = msg_send![pb_cls, generalPasteboard];
+            let url_cls_obj: *const AnyObject = (url_cls as *const AnyClass).cast();
+            let classes: Retained<AnyObject> = msg_send![arr_cls, arrayWithObject: url_cls_obj];
+            let null_opts: *const AnyObject = std::ptr::null();
+            let objects: Option<Retained<NSArray<AnyObject>>> =
+                msg_send![&pb, readObjectsForClasses: &*classes, options: null_opts];
+            let Some(urls) = objects else {
+                return Vec::new();
+            };
+            let mut paths = Vec::new();
+            for obj in urls.iter() {
+                let is_file: bool = msg_send![&*obj, isFileURL];
+                if !is_file {
+                    continue;
+                }
+                let ns_path: Option<Retained<NSString>> = msg_send![&*obj, path];
+                if let Some(p) = ns_path {
+                    let s = p.to_string();
+                    if !s.is_empty() {
+                        paths.push(PathBuf::from(s));
+                    }
+                }
+            }
+            paths
+        }
+    })
+}
+
+#[cfg(feature = "mas")]
+pub fn hit_test_ui_element(
+    _pos: LogicalPoint,
+    _target_pid: Option<u32>,
+    _exclude_pid: u32,
+) -> Option<DetectedElement> {
+    None
 }
 
 /// Hit-test the deepest UI control (button, text field, toolbar, card, etc.) under `pos`
@@ -801,6 +1089,7 @@ pub fn open_permission_settings(kind: PermissionKind) -> PlatformResult<()> {
 /// Queries `target_pid` directly via `AXUIElementCreateApplication` when provided so PinPaste's
 /// own fullscreen `NS_SCREEN_SAVER_WINDOW_LEVEL` snip overlay never intercepts the hit test.
 /// Returns `None` instantly if Accessibility permission is not granted.
+#[cfg(not(feature = "mas"))]
 pub fn hit_test_ui_element(
     pos: LogicalPoint,
     target_pid: Option<u32>,
@@ -1056,5 +1345,24 @@ mod tests {
         ];
         let res = recognize_text_png(&png).expect("Vision OCR should succeed on 16x16 PNG");
         assert!(res.is_empty());
+    }
+
+    #[cfg(feature = "mas")]
+    #[test]
+    fn mas_build_disables_accessibility_and_roundtrips_directory_bookmark() {
+        assert_eq!(
+            check_permission(PermissionKind::Accessibility),
+            PermissionState::NotRequired
+        );
+        assert!(hit_test_ui_element(LogicalPoint::new(10.0, 10.0), None, 0).is_none());
+
+        let tmp = std::env::temp_dir().join(format!("pinpaste_mas_bm_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        if let Some(bm) = create_security_scoped_bookmark(&tmp) {
+            let access = access_security_scoped_bookmark(&tmp, &bm)
+                .expect("valid directory bookmark should resolve");
+            assert!(access.path.exists());
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

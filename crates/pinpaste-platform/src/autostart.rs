@@ -1,14 +1,20 @@
 use std::path::Path;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(all(target_os = "macos", not(feature = "mas")), target_os = "linux"))]
 use std::path::PathBuf;
 
-use crate::{PlatformError, PlatformResult};
+#[cfg(not(all(target_os = "macos", feature = "mas")))]
+use crate::PlatformError;
+use crate::PlatformResult;
 
 pub const MACOS_LAUNCH_AGENT_LABEL: &str = "dev.pinpaste.PinPaste";
 
 /// Enable or disable launching PinPaste automatically when the user logs in.
 pub fn set_launch_at_login(enabled: bool) -> PlatformResult<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "mas"))]
+    {
+        crate::macos::set_smappservice_login_item(enabled)
+    }
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
     {
         set_macos_launch_agent(enabled)
     }
@@ -32,7 +38,11 @@ pub fn set_launch_at_login(enabled: bool) -> PlatformResult<()> {
 
 /// Query whether PinPaste is currently registered to launch at login on this OS.
 pub fn is_launch_at_login_enabled() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "mas"))]
+    {
+        crate::macos::is_smappservice_login_item_enabled()
+    }
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
     {
         macos_launch_agent_path().is_some_and(|p| p.exists())
     }
@@ -116,7 +126,7 @@ pub fn render_linux_desktop_entry(exe_path: &Path) -> String {
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
 fn macos_launch_agent_path() -> Option<PathBuf> {
     let base = directories::BaseDirs::new()?;
     Some(
@@ -127,7 +137,7 @@ fn macos_launch_agent_path() -> Option<PathBuf> {
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
 fn set_macos_launch_agent(enabled: bool) -> PlatformResult<()> {
     let plist_path = macos_launch_agent_path().ok_or_else(|| {
         PlatformError::Permission("unable to resolve ~/Library/LaunchAgents".into())

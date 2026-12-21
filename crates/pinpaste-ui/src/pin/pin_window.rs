@@ -15,7 +15,6 @@ use pinpaste_core::annotation::{
 use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{
     OutputImageFormat, PinDoubleClickAction, format_output_filename_with_offset,
-    write_unique_output,
 };
 use pinpaste_core::geometry::{LogicalPoint, LogicalRect, Vec2};
 use pinpaste_core::pin::{ImageStorage, PinContent, PinItem};
@@ -1482,37 +1481,52 @@ impl PinWindowView {
         let activity = crate::updates::activity();
         cx.spawn(async move |weak, cx| {
             let _activity = activity;
-            let res = cx
+            let prep_cfg = output_cfg.clone();
+            let encoded = cx
                 .background_executor()
                 .spawn(async move {
                     let frame = composited_export_frame(&pin)
                         .ok_or_else(|| "missing image frame".to_string())?;
                     let bytes =
-                        encode_frame(&frame, output_cfg.default_format, output_cfg.jpeg_quality)
+                        encode_frame(&frame, prep_cfg.default_format, prep_cfg.jpeg_quality)
                             .map_err(|e| e.to_string())?;
                     let filename = format_output_filename_with_offset(
-                        &output_cfg.filename_template,
-                        output_cfg.default_format,
+                        &prep_cfg.filename_template,
+                        prep_cfg.default_format,
                         pinpaste_platform::local_utc_offset_secs(),
                         Some("Pin_"),
                     );
-                    let path = write_unique_output(&output_cfg.quick_save_dir, &filename, &bytes)
-                        .map_err(|e| e.to_string())?;
-                    let saved_name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(&filename)
-                        .to_string();
-                    tracing::info!(?path, "saved pinned image");
-                    Ok::<String, String>(saved_name)
+                    Ok::<(String, Vec<u8>), String>((filename, bytes))
                 })
                 .await;
 
-            if res.is_ok() {
+            let res = match encoded {
+                Ok((filename, bytes)) => {
+                    match crate::state::execute_quick_save(output_cfg, filename.clone(), bytes, cx)
+                        .await
+                    {
+                        Ok(Some(path)) => {
+                            let saved_name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&filename)
+                                .to_string();
+                            tracing::info!(?path, "saved pinned image");
+                            Ok(Some(saved_name))
+                        }
+                        Ok(None) => Ok(None),
+                        Err(err) => Err(err),
+                    }
+                }
+                Err(err) => Err(err),
+            };
+
+            if matches!(res, Ok(Some(_))) {
                 let _ = weak.update(cx, |this, cx| this.show_hud(saved_msg, cx));
             }
             cx.update(|cx| match res {
-                Ok(name) => ToastManager::success(toast_strings.pin_saved, Some(name), cx),
+                Ok(Some(name)) => ToastManager::success(toast_strings.pin_saved, Some(name), cx),
+                Ok(None) => {}
                 Err(err) => {
                     tracing::error!(%err, "failed to save pinned image");
                     ToastManager::error(toast_strings.snip_save_failed, Some(err), cx);
@@ -1536,14 +1550,14 @@ impl PinWindowView {
                 cfg_store.strings.toast.clone(),
             )
         };
-        let _ = std::fs::create_dir_all(&output_cfg.quick_save_dir);
+        let initial_dir = crate::state::safe_save_as_initial_dir(&output_cfg);
         let suggested = format_output_filename_with_offset(
             &output_cfg.filename_template,
             output_cfg.default_format,
             pinpaste_platform::local_utc_offset_secs(),
             Some("Pin_"),
         );
-        let rx = cx.prompt_for_new_path(&output_cfg.quick_save_dir, Some(&suggested));
+        let rx = cx.prompt_for_new_path(&initial_dir, Some(&suggested));
         cx.spawn(async move |weak, cx| {
             if let Ok(Ok(Some(chosen_path))) = rx.await {
                 let fmt = format_from_path(&chosen_path, output_cfg.default_format);

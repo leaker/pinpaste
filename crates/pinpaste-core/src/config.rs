@@ -393,7 +393,7 @@ impl Default for SnipConfig {
     fn default() -> Self {
         Self {
             auto_detect_windows: true,
-            auto_detect_ui_elements: true,
+            auto_detect_ui_elements: !cfg!(feature = "mas"),
             capture_cursor: false,
             mask_opacity: 0.45,
             border_color: Rgba8::rgb(244, 244, 245),
@@ -475,6 +475,10 @@ impl Default for PinConfig {
 #[serde(default)]
 pub struct OutputConfig {
     pub quick_save_dir: PathBuf,
+    /// Hex-encoded macOS Security-Scoped Bookmark (`NSURLBookmarkCreationWithSecurityScope`)
+    /// persisted for Mac App Store sandboxed Quick Save access across app restarts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quick_save_bookmark: String,
     pub filename_template: String,
     pub default_format: OutputImageFormat,
     pub jpeg_quality: u8,
@@ -488,6 +492,7 @@ impl Default for OutputConfig {
             .unwrap_or_else(|| PathBuf::from("."));
         Self {
             quick_save_dir: default_dir.join("PinPaste"),
+            quick_save_bookmark: String::new(),
             filename_template: "PinPaste_{yyyyMMdd}_{HHmmss}.png".into(),
             default_format: OutputImageFormat::Png,
             jpeg_quality: 92,
@@ -667,6 +672,10 @@ impl AppConfig {
             }
             cfg.schema_version = CONFIG_SCHEMA_VERSION;
             let _ = cfg.save_atomic(path);
+        }
+        #[cfg(feature = "mas")]
+        {
+            cfg.snip.auto_detect_ui_elements = false;
         }
         Ok(cfg)
     }
@@ -914,5 +923,19 @@ color = { r = 34, g = 197, b = 94, a = 255 }
         let hi = migrated.snip.style_for_tool(AnnotationTool::Highlighter);
         assert_eq!(hi.color, Rgba8::rgb(234, 179, 8));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quick_save_bookmark_omits_when_empty_and_roundtrips_when_set() {
+        let mut cfg = AppConfig::default();
+        let default_toml = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!default_toml.contains("quick_save_bookmark"));
+        assert_eq!(cfg.snip.auto_detect_ui_elements, !cfg!(feature = "mas"));
+
+        cfg.output.quick_save_bookmark = "626f6f6b6d61726b".into();
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        assert!(encoded.contains("quick_save_bookmark"));
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.output.quick_save_bookmark, "626f6f6b6d61726b");
     }
 }

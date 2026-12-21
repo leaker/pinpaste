@@ -159,3 +159,62 @@ pub fn configure_background_agent_policy() {
     #[cfg(target_os = "windows")]
     windows::configure_dpi_awareness();
 }
+
+/// Apply sandbox policy to every Mac App Store build, even without launch environment hints.
+pub fn is_mas_sandbox() -> bool {
+    cfg!(all(target_os = "macos", feature = "mas"))
+}
+
+/// Create a persistent security-scoped bookmark (hex-encoded) for a user-selected directory
+/// in Mac App Store builds. Returns `None` on non-MAS builds.
+pub fn create_directory_bookmark(dir: &std::path::Path) -> Option<String> {
+    #[cfg(all(target_os = "macos", feature = "mas"))]
+    {
+        macos::create_security_scoped_bookmark(dir)
+    }
+    #[cfg(not(all(target_os = "macos", feature = "mas")))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// RAII guard keeping a resolved macOS Security-Scoped Bookmark active while reading/writing
+/// inside a user-authorized directory.
+pub struct ScopedDirectoryAccess {
+    path: std::path::PathBuf,
+    refreshed_bookmark: Option<String>,
+    #[cfg(all(target_os = "macos", feature = "mas"))]
+    _inner: macos::MacScopedDirectoryAccess,
+}
+
+impl ScopedDirectoryAccess {
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub fn refreshed_bookmark(&self) -> Option<&str> {
+        self.refreshed_bookmark.as_deref()
+    }
+}
+
+/// Resolve and activate a previously persisted security-scoped directory bookmark.
+pub fn access_bookmarked_directory(
+    fallback_dir: &std::path::Path,
+    bookmark_hex: &str,
+) -> Option<ScopedDirectoryAccess> {
+    #[cfg(all(target_os = "macos", feature = "mas"))]
+    {
+        let inner = macos::access_security_scoped_bookmark(fallback_dir, bookmark_hex)?;
+        Some(ScopedDirectoryAccess {
+            path: inner.path.clone(),
+            refreshed_bookmark: inner.refreshed_bookmark.clone(),
+            _inner: inner,
+        })
+    }
+    #[cfg(not(all(target_os = "macos", feature = "mas")))]
+    {
+        let _ = (fallback_dir, bookmark_hex);
+        None
+    }
+}

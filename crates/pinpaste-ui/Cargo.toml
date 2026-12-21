@@ -7,6 +7,9 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+mas = ["pinpaste-core/mas", "pinpaste-platform/mas"]
+
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true

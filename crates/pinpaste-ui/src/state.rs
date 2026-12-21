@@ -241,6 +241,186 @@ pub enum SnipCommitMode {
     OcrToClipboard,
 }
 
+pub(crate) enum QuickSaveTryOutcome {
+    Saved {
+        path: PathBuf,
+        refreshed_bookmark: Option<String>,
+    },
+    #[cfg_attr(not(feature = "mas"), allow(dead_code))]
+    NeedsFolderAuthorization,
+}
+
+pub(crate) fn try_write_quick_save_file(
+    output_cfg: &pinpaste_core::config::OutputConfig,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<QuickSaveTryOutcome, std::io::Error> {
+    #[cfg(feature = "mas")]
+    {
+        if !output_cfg.quick_save_bookmark.is_empty() {
+            if let Some(access) = pinpaste_platform::access_bookmarked_directory(
+                &output_cfg.quick_save_dir,
+                &output_cfg.quick_save_bookmark,
+            ) {
+                match write_unique_output(access.path(), filename, bytes) {
+                    Ok(path) => {
+                        return Ok(QuickSaveTryOutcome::Saved {
+                            path,
+                            refreshed_bookmark: access.refreshed_bookmark().map(str::to_owned),
+                        });
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                        return Ok(QuickSaveTryOutcome::NeedsFolderAuthorization);
+                    }
+                    Err(err) => return Err(err),
+                }
+            } else if pinpaste_platform::is_mas_sandbox() {
+                return Ok(QuickSaveTryOutcome::NeedsFolderAuthorization);
+            }
+        }
+        if pinpaste_platform::is_mas_sandbox() {
+            return Ok(QuickSaveTryOutcome::NeedsFolderAuthorization);
+        }
+        match write_unique_output(&output_cfg.quick_save_dir, filename, bytes) {
+            Ok(path) => Ok(QuickSaveTryOutcome::Saved {
+                path,
+                refreshed_bookmark: None,
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                Ok(QuickSaveTryOutcome::NeedsFolderAuthorization)
+            }
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(feature = "mas"))]
+    {
+        write_unique_output(&output_cfg.quick_save_dir, filename, bytes).map(|path| {
+            QuickSaveTryOutcome::Saved {
+                path,
+                refreshed_bookmark: None,
+            }
+        })
+    }
+}
+
+pub(crate) fn safe_save_as_initial_dir(
+    output_cfg: &pinpaste_core::config::OutputConfig,
+) -> PathBuf {
+    #[cfg(feature = "mas")]
+    {
+        if !output_cfg.quick_save_bookmark.is_empty()
+            && let Some(access) = pinpaste_platform::access_bookmarked_directory(
+                &output_cfg.quick_save_dir,
+                &output_cfg.quick_save_bookmark,
+            )
+        {
+            let _ = std::fs::create_dir_all(access.path());
+            return access.path().to_path_buf();
+        }
+        if pinpaste_platform::is_mas_sandbox() {
+            return output_cfg
+                .quick_save_dir
+                .parent()
+                .filter(|p| p.exists())
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("."));
+        }
+    }
+    let _ = std::fs::create_dir_all(&output_cfg.quick_save_dir);
+    output_cfg.quick_save_dir.clone()
+}
+
+/// Write `bytes` to the configured Quick Save directory, prompting once via macOS Powerbox
+/// (`NSOpenPanel`) and persisting a Security-Scoped Bookmark when running in the MAS App Sandbox
+/// without prior folder authorization. Returns `Ok(None)` if the user cancels the folder prompt.
+pub(crate) async fn execute_quick_save(
+    output_cfg: pinpaste_core::config::OutputConfig,
+    filename: String,
+    bytes: Vec<u8>,
+    cx: &mut AsyncApp,
+) -> Result<Option<PathBuf>, String> {
+    // Move the encoded frame through the worker. A second full-size allocation
+    // on the GPUI thread would stall large captures even on direct installs.
+    let (first_attempt, output_cfg, filename, bytes) = cx
+        .background_executor()
+        .spawn(async move {
+            let result = try_write_quick_save_file(&output_cfg, &filename, &bytes);
+            (result, output_cfg, filename, bytes)
+        })
+        .await;
+    let first_attempt = first_attempt.map_err(|e| e.to_string())?;
+
+    match first_attempt {
+        QuickSaveTryOutcome::Saved {
+            path,
+            refreshed_bookmark,
+        } => {
+            if let Some(bm) = refreshed_bookmark {
+                cx.update(|cx| {
+                    let config_entity = cx.global::<AppStore>().config.clone();
+                    config_entity.update(cx, |store, _| {
+                        if store.config.output.quick_save_dir == output_cfg.quick_save_dir
+                            && store.config.output.quick_save_bookmark
+                                == output_cfg.quick_save_bookmark
+                        {
+                            store.config.output.quick_save_bookmark = bm;
+                            store.save();
+                        }
+                    });
+                });
+            }
+            Ok(Some(path))
+        }
+        QuickSaveTryOutcome::NeedsFolderAuthorization => {
+            let rx = cx.update(|cx| {
+                let prompt = cx
+                    .global::<AppStore>()
+                    .config
+                    .read(cx)
+                    .strings
+                    .settings
+                    .quick_save_dir
+                    .clone();
+                cx.activate(true);
+                cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some(prompt.into()),
+                })
+            });
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return Ok(None);
+            };
+            let Some(chosen_dir) = paths.into_iter().next() else {
+                return Ok(None);
+            };
+            let dir_for_write = chosen_dir.clone();
+            let (saved_path, bookmark) = cx
+                .background_executor()
+                .spawn(async move {
+                    let bm = pinpaste_platform::create_directory_bookmark(&dir_for_write)
+                        .unwrap_or_default();
+                    let path = write_unique_output(&dir_for_write, &filename, &bytes)
+                        .map_err(|e| e.to_string())?;
+                    Ok::<(PathBuf, String), String>((path, bm))
+                })
+                .await?;
+            cx.update(|cx| {
+                let config_entity = cx.global::<AppStore>().config.clone();
+                config_entity.update(cx, |store, cx| {
+                    store.config.output.quick_save_dir = chosen_dir;
+                    store.config.output.quick_save_bookmark = bookmark;
+                    store.save();
+                    cx.notify();
+                });
+            });
+            Ok(Some(saved_path))
+        }
+    }
+}
+
 /// Coordinates per-display frozen overlay windows sharing a single `Entity<SnipSession>`.
 #[derive(Default)]
 pub struct SnipCoordinator {
@@ -895,34 +1075,33 @@ impl SnipCoordinator {
                             }
                         }
                         SnipCommitMode::QuickSave => {
-                            let write_res = cx.background_executor().spawn(async move {
-                                let filename = format_output_filename_with_offset(
-                                    &output_cfg.filename_template,
-                                    output_cfg.default_format,
-                                    pinpaste_platform::local_utc_offset_secs(),
-                                    None,
-                                );
-                                let bytes = if output_cfg.default_format == OutputImageFormat::Png {
-                                    png
-                                } else {
-                                    save_bytes
-                                };
-                                write_unique_output(&output_cfg.quick_save_dir, &filename, &bytes)
-                            }).await;
+                            let filename = format_output_filename_with_offset(
+                                &output_cfg.filename_template,
+                                output_cfg.default_format,
+                                pinpaste_platform::local_utc_offset_secs(),
+                                None,
+                            );
+                            let bytes = if output_cfg.default_format == OutputImageFormat::Png {
+                                png
+                            } else {
+                                save_bytes
+                            };
+                            let write_res = execute_quick_save(output_cfg, filename, bytes, cx).await;
                             cx.update(|cx| match write_res {
-                                Ok(path) => {
+                                Ok(Some(path)) => {
                                     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("image");
                                     tracing::info!(?path, "saved snipped image");
                                     ToastManager::success(toast_strings.snip_saved, Some(name.to_owned()), cx);
                                 }
+                                Ok(None) => {}
                                 Err(err) => {
                                     tracing::error!(%err, "failed to save snipped image");
-                                    ToastManager::error(toast_strings.snip_save_failed, Some(err.to_string()), cx);
+                                    ToastManager::error(toast_strings.snip_save_failed, Some(err), cx);
                                 }
                             });
                         }
                         SnipCommitMode::SaveAs => {
-                            let _ = std::fs::create_dir_all(&output_cfg.quick_save_dir);
+                            let initial_dir = safe_save_as_initial_dir(&output_cfg);
                             let suggested = format_output_filename_with_offset(
                                 &output_cfg.filename_template,
                                 output_cfg.default_format,
@@ -932,7 +1111,7 @@ impl SnipCoordinator {
                             let rx = cx.update(|cx| {
                                 cx.activate(true);
                                 cx.prompt_for_new_path(
-                                    &output_cfg.quick_save_dir,
+                                    &initial_dir,
                                     Some(&suggested),
                                 )
                             });
@@ -1415,6 +1594,53 @@ impl PinManager {
                                     source_text: source_text.clone(),
                                 }
                             }
+                            #[cfg(feature = "mas")]
+                            PinContent::ImageFile {
+                                source: ImageStorage::InMemory(frame),
+                                width,
+                                height,
+                                source_scale,
+                                ..
+                            } => {
+                                let img_path = pins_cache_dir
+                                    .join(format!("pin_{}_{}.png", item.created_at_ms, item.id.0));
+                                if !img_path.exists() {
+                                    let tmp = img_path.with_extension("png.tmp");
+                                    let result = encode_frame(frame, OutputImageFormat::Png, 92)
+                                        .map_err(std::io::Error::other)
+                                        .and_then(|png| std::fs::write(&tmp, png))
+                                        .and_then(|()| std::fs::rename(&tmp, &img_path));
+                                    if let Err(err) = result {
+                                        let _ = std::fs::remove_file(tmp);
+                                        tracing::warn!(%err, "keeping previous pin backup after cache write failure");
+                                        return;
+                                    }
+                                }
+                                referenced_cache_files.insert(img_path.clone());
+                                PersistedPinPayload::CachedImage {
+                                    path: img_path,
+                                    width: *width,
+                                    height: *height,
+                                    source_scale: *source_scale,
+                                }
+                            }
+                            #[cfg(feature = "mas")]
+                            PinContent::ImageFile {
+                                source: ImageStorage::DiskBacked { cache_path },
+                                width,
+                                height,
+                                source_scale,
+                                ..
+                            } => {
+                                referenced_cache_files.insert(cache_path.clone());
+                                PersistedPinPayload::CachedImage {
+                                    path: cache_path.clone(),
+                                    width: *width,
+                                    height: *height,
+                                    source_scale: *source_scale,
+                                }
+                            }
+                            #[cfg(not(feature = "mas"))]
                             PinContent::ImageFile {
                                 path, source_scale, ..
                             } => PersistedPinPayload::ImageFile {
@@ -2527,4 +2753,27 @@ fn unix_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(all(test, target_os = "macos", feature = "mas"))]
+mod sandbox_save_tests {
+    use super::*;
+
+    #[test]
+    fn quick_save_requires_user_selection_before_writing() {
+        let dir = std::env::temp_dir();
+        let mut output = pinpaste_core::config::OutputConfig {
+            quick_save_dir: dir.clone(),
+            ..Default::default()
+        };
+        let name = format!("pinpaste-no-consent-{}.png", std::process::id());
+        for bookmark in ["", "invalid"] {
+            output.quick_save_bookmark = bookmark.into();
+            assert!(matches!(
+                try_write_quick_save_file(&output, &name, b"test").unwrap(),
+                QuickSaveTryOutcome::NeedsFolderAuthorization
+            ));
+            assert!(!dir.join(&name).exists());
+        }
+    }
 }

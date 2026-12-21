@@ -7,6 +7,9 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+mas = ["pinpaste-core/mas", "pinpaste-platform/mas", "pinpaste-ui/mas"]
+
 [dependencies]
 anyhow.workspace = true
 pinpaste-core.workspace = true
