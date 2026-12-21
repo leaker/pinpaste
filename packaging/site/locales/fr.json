@@ -27,6 +27,8 @@
   "blurText": "Utilisez la mosaïque ou le flou pour les détails superflus. Pour les données privées comme les noms et numéros de réservation, couvrez-les avec une forme opaque.",
   "ocr": "Copiez le texte d’une image",
   "ocrText": "Sur Mac, appuyez sur O sur une sélection ou une épingle pour copier le texte. Apple Vision lit localement l’anglais, le japonais, ainsi que le chinois simplifié et traditionnel.",
+  "performance": "Un tracé réactif avec Rust",
+  "performanceText": "Sur une grande capture, déplacer le pinceau de quelques pixels ne devrait pas obliger à recalculer toute l’image. Développé en Rust avec GPUI, PinPaste ne met à jour que les zones modifiées de l’aperçu de la mosaïque pour limiter le décalage avec le curseur.",
   "platform": "Pour macOS, Windows et Linux sur x64 et ARM64.",
   "soon": "Les installateurs ne sont pas encore disponibles. Vous pouvez déjà essayer PinPaste en le compilant depuis les sources.",
   "build": "Compiler depuis les sources",

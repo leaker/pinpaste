@@ -27,6 +27,8 @@
   "blurText": "Mosaik oder Weichzeichner für störende Details nutzen. Sensible Daten wie Namen und Buchungscodes vollständig mit einer deckenden Form abdecken.",
   "ocr": "Text aus Bildern kopieren",
   "ocrText": "Auf dem Mac auf einer Auswahl oder einem Pin O drücken, um den Text zu kopieren. Apple Vision erkennt Englisch, Japanisch sowie vereinfachtes und traditionelles Chinesisch lokal auf dem Gerät.",
+  "performance": "Flüssig zeichnen mit Rust",
+  "performanceText": "Wenn du den Mosaikpinsel auf einem großen Screenshot bewegst, aktualisiert PinPaste nur die geänderten Kacheln der Vorschau. So muss die mit Rust und GPUI entwickelte App nicht bei jeder Bewegung das ganze Bild neu berechnen.",
   "platform": "Für macOS, Windows und Linux auf x64 und ARM64.",
   "soon": "Installationsdateien gibt es noch nicht. Sie können PinPaste aber schon selbst aus dem Quellcode erstellen.",
   "build": "Aus dem Quellcode erstellen",

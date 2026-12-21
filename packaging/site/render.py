@@ -145,7 +145,7 @@ Linux    ~/.config/pinpaste/</pre>"""
             ("mac-snip-mosaic", "blur"),
         ]
     )
-    return f"""<div class="hero"><div><div class="tag">{t["free"]} · Apache-2.0</div>
+    return f"""<div class="hero"><div><div class="tag">Rust · {t["free"]} · Apache-2.0</div>
     <h1><span>{t["hero1"]}</span> <span>{t["hero2"]}</span></h1>
     <p>{t["intro"]}</p><div class="actions"><a class="primary" href="#get">{t["get"]} ↓</a>
     <a href="{REPO}">{t["source"]} ↗</a></div></div>
@@ -160,7 +160,7 @@ Linux    ~/.config/pinpaste/</pre>"""
     <button aria-label="{t["close"]}" autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
     </form></dialog></section>
     <section id="shortcuts" class="pair"><div><h2>{t["shortcuts"]}</h2><p>{t["keyNote"]}</p>
-    {section("ocr")}</div>{hotkeys}</section>
+    {section("ocr")}{section("performance")}</div>{hotkeys}</section>
     <section id="downloads"><div id="get"><h2>{t["get"]}</h2><p>{t["platform"]}</p>{downloads(t, packages)}
     <a href="/{lang}/support/">{t["guide"]} →</a></div>
     <details id="source"><summary>{t["build"]}</summary>
