@@ -10,7 +10,7 @@ use gpui::{
 use pinpaste_core::annotation::{AnnotationLayer, AnnotationStyle};
 use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{
-    AppConfig, AppPaths, OutputImageFormat, format_output_filename_with_offset, unique_output_path,
+    AppConfig, AppPaths, OutputImageFormat, format_output_filename_with_offset, write_unique_output,
 };
 use pinpaste_core::geometry::{DisplayId, LogicalPoint, LogicalRect, MonitorInfo};
 use pinpaste_core::history::SnipHistoryStore;
@@ -810,7 +810,7 @@ impl SnipCoordinator {
                         output_cfg.jpeg_quality,
                     )?
                 } else {
-                    png.clone()
+                    Vec::new()
                 };
 
                 // Persist compressed PNG into history dir asynchronously.
@@ -882,38 +882,31 @@ impl SnipCoordinator {
                             }
                         }
                         SnipCommitMode::QuickSave => {
-                            let _ = std::fs::create_dir_all(&output_cfg.quick_save_dir);
-                            let filename = format_output_filename_with_offset(
-                                &output_cfg.filename_template,
-                                output_cfg.default_format,
-                                pinpaste_platform::local_utc_offset_secs(),
-                                None,
-                            );
-                            let path = unique_output_path(&output_cfg.quick_save_dir, &filename);
-                            let saved_name = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or(&filename)
-                                .to_string();
-                            if let Err(err) = std::fs::write(&path, &save_bytes) {
-                                tracing::error!(%err, ?path, "failed to save snipped image");
-                                cx.update(|cx| {
-                                    ToastManager::error(
-                                        toast_strings.snip_save_failed.clone(),
-                                        Some(err.to_string()),
-                                        cx,
-                                    );
-                                });
-                            } else {
-                                tracing::info!(?path, "saved snipped image");
-                                cx.update(|cx| {
-                                    ToastManager::success(
-                                        toast_strings.snip_saved.clone(),
-                                        Some(saved_name),
-                                        cx,
-                                    );
-                                });
-                            }
+                            let write_res = cx.background_executor().spawn(async move {
+                                let filename = format_output_filename_with_offset(
+                                    &output_cfg.filename_template,
+                                    output_cfg.default_format,
+                                    pinpaste_platform::local_utc_offset_secs(),
+                                    None,
+                                );
+                                let bytes = if output_cfg.default_format == OutputImageFormat::Png {
+                                    png
+                                } else {
+                                    save_bytes
+                                };
+                                write_unique_output(&output_cfg.quick_save_dir, &filename, &bytes)
+                            }).await;
+                            cx.update(|cx| match write_res {
+                                Ok(path) => {
+                                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("image");
+                                    tracing::info!(?path, "saved snipped image");
+                                    ToastManager::success(toast_strings.snip_saved, Some(name.to_owned()), cx);
+                                }
+                                Err(err) => {
+                                    tracing::error!(%err, "failed to save snipped image");
+                                    ToastManager::error(toast_strings.snip_save_failed, Some(err.to_string()), cx);
+                                }
+                            });
                         }
                         SnipCommitMode::SaveAs => {
                             let _ = std::fs::create_dir_all(&output_cfg.quick_save_dir);
@@ -941,8 +934,11 @@ impl SnipCoordinator {
                                 let write_res = cx
                                     .background_executor()
                                     .spawn(async move {
-                                        let bytes = encode_frame(&composited, fmt, quality)
-                                            .map_err(|e| e.to_string())?;
+                                        let bytes = if fmt == OutputImageFormat::Png {
+                                            png
+                                        } else {
+                                            encode_frame(&composited, fmt, quality).map_err(|e| e.to_string())?
+                                        };
                                         std::fs::write(&chosen_path, bytes)
                                             .map_err(|e| e.to_string())?;
                                         tracing::info!(?chosen_path, "saved image via save-as dialog");

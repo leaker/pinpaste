@@ -250,29 +250,44 @@ pub fn format_output_filename(
     format_output_filename_with_offset(template, format, 0, prefix_override)
 }
 
-/// Resolve a non-colliding file path inside `dir` (appending `_1`, `_2`, ... if the file already exists).
-pub fn unique_output_path(dir: &Path, filename: &str) -> PathBuf {
+/// Reserve the name and write the file in one operation, including concurrent saves.
+pub fn write_unique_output(dir: &Path, filename: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::{ErrorKind, Write};
+
     let initial = dir.join(filename);
-    if !initial.exists() {
-        return initial;
+    if let Some(parent) = initial.parent() {
+        fs::create_dir_all(parent)?;
     }
-    let path = Path::new(filename);
-    let base_dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(|| dir.to_path_buf(), |p| dir.join(p));
-    let stem = path
+    let stem = initial
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("PinPaste");
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("png");
-    for idx in 1..10_000 {
-        let candidate = base_dir.join(format!("{stem}_{idx}.{ext}"));
-        if !candidate.exists() {
-            return candidate;
+    let ext = initial
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("png");
+    for index in 0..10_000 {
+        let path = if index == 0 {
+            initial.clone()
+        } else {
+            initial.with_file_name(format!("{stem}_{index}.{ext}"))
+        };
+        let mut file = match fs::File::create_new(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        };
+        if let Err(err) = file.write_all(bytes) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(err);
         }
+        return Ok(path);
     }
-    initial
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "no available output name",
+    ))
 }
 
 /// Howard Hinnant's exact civil-from-days algorithm converting UTC Unix seconds into
@@ -660,6 +675,25 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_saves_preserve_every_file() {
+        let dir = std::env::temp_dir().join(format!("pinpaste_output_{}", std::process::id()));
+        let workers: Vec<_> = (0..8u8)
+            .map(|i| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let path = write_unique_output(&dir, "date/same.png", &[i]).unwrap();
+                    (path, i)
+                })
+            })
+            .collect();
+        let results: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+        for (path, byte) in results {
+            assert_eq!(fs::read(path).unwrap(), [byte]);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn roundtrips_default_config_toml() {

@@ -14,7 +14,8 @@ use pinpaste_core::annotation::{
 };
 use pinpaste_core::color::{ColorFormat, Rgba8};
 use pinpaste_core::config::{
-    OutputImageFormat, PinDoubleClickAction, format_output_filename_with_offset, unique_output_path,
+    OutputImageFormat, PinDoubleClickAction, format_output_filename_with_offset,
+    write_unique_output,
 };
 use pinpaste_core::geometry::{LogicalPoint, LogicalRect, Vec2};
 use pinpaste_core::pin::{ImageStorage, PinContent, PinItem};
@@ -1470,9 +1471,7 @@ impl PinWindowView {
                 cfg_store.strings.toast.clone(),
             )
         };
-        self.show_hud(saved_msg, cx);
-
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
@@ -1481,25 +1480,27 @@ impl PinWindowView {
                     let bytes =
                         encode_frame(&frame, output_cfg.default_format, output_cfg.jpeg_quality)
                             .map_err(|e| e.to_string())?;
-                    let _ = std::fs::create_dir_all(&output_cfg.quick_save_dir);
                     let filename = format_output_filename_with_offset(
                         &output_cfg.filename_template,
                         output_cfg.default_format,
                         pinpaste_platform::local_utc_offset_secs(),
                         Some("Pin_"),
                     );
-                    let path = unique_output_path(&output_cfg.quick_save_dir, &filename);
+                    let path = write_unique_output(&output_cfg.quick_save_dir, &filename, &bytes)
+                        .map_err(|e| e.to_string())?;
                     let saved_name = path
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or(&filename)
                         .to_string();
-                    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
                     tracing::info!(?path, "saved pinned image");
                     Ok::<String, String>(saved_name)
                 })
                 .await;
 
+            if res.is_ok() {
+                let _ = weak.update(cx, |this, cx| this.show_hud(saved_msg, cx));
+            }
             cx.update(|cx| match res {
                 Ok(name) => ToastManager::success(toast_strings.pin_saved, Some(name), cx),
                 Err(err) => {
