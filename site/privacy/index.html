@@ -430,7 +430,7 @@
         <p>PinPaste 仅在您本机保存以下应用数据：</p>
         <ul>
           <li><strong>偏好配置（<code>config.toml</code>）</strong>：语言、主题、热键、标注工具默认样式与保存目录设置。Mac App Store 版还会在本机保存您授权的目录书签。<br />
-            macOS（直装版）：<code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code>（Mac App Store 沙盒版位于应用专属容器 <code>~/Library/Containers/dev.pinpaste.app/Data/Library/Application Support/</code>）<br />
+            macOS（直装版）：<code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code>（Mac App Store 沙盒版位于应用专属容器 <code>~/Library/Containers/top.pinpaste.app/Data/Library/Application Support/</code>）<br />
             Windows：<code>%APPDATA%\pinpaste\PinPaste\config\config.toml</code><br />
             Linux：<code>${XDG_CONFIG_HOME:-~/.config}/pinpaste/config.toml</code></li>
           <li><strong>本地贴图备份与截图历史</strong>：截图历史默认最多 20 条，贴图可自动备份。索引文件（<code>pins_backup.toml</code>、<code>history/index.toml</code>）与缓存图片仅存储在上述平台对应的本机缓存目录中。</li>
@@ -544,7 +544,7 @@
         <p>PinPaste stores only the following files locally on your computer:</p>
         <ul>
           <li><strong>Configuration (<code>config.toml</code>)</strong>: Language, theme, hotkeys, per-tool annotation styles, and output preferences. The Mac App Store build also keeps a local bookmark for the folder you authorize.<br />
-            macOS (direct build): <code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code> (Mac App Store sandboxed builds store data inside your app container under <code>~/Library/Containers/dev.pinpaste.app/Data/Library/Application Support/</code>)<br />
+            macOS (direct build): <code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code> (Mac App Store sandboxed builds store data inside your app container under <code>~/Library/Containers/top.pinpaste.app/Data/Library/Application Support/</code>)<br />
             Windows: <code>%APPDATA%\pinpaste\PinPaste\config\config.toml</code><br />
             Linux: <code>${XDG_CONFIG_HOME:-~/.config}/pinpaste/config.toml</code></li>
           <li><strong>Pin Backups &amp; Screenshot History</strong>: History keeps up to 20 entries by default. Pin backup is optional. Manifests (<code>pins_backup.toml</code>, <code>history/index.toml</code>) and cached PNGs are saved exclusively in your local cache folder.</li>

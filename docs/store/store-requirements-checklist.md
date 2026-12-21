@@ -40,7 +40,7 @@ The dedicated `mas` feature selects the sandbox implementation. See [Mac build n
 
 | Status | Requirement | Current State | Required Action |
 | :--- | :--- | :--- | :--- |
-| `[x]` | **Bundle identifier** | The registered identifier and Mac App Store profile use `dev.pinpaste.app`. | Use the same identifier for the app record. |
+| `[x]` | **Bundle identifier** | The registered identifier and Mac App Store profile use `top.pinpaste.app`. | Use the same identifier for the app record. |
 | `[x]` | **LSApplicationCategoryType** | Utilities in Info.plist. | Check the App Store category. |
 | `[ ]` | **ITSAppUsesNonExemptEncryption** | No export compliance response is embedded. | Confirm the response against the final binary and dependencies in App Store Connect. |
 | `[x]` | **App Icon Key (`CFBundleIconFile`)** | `Info.plist` sets `<key>CFBundleIconFile</key><string>PinPaste.icns</string>` and `assets/icons/PinPaste.icns` exists. | Verify `just bundle` copies `PinPaste.icns` into `Contents/Resources/` and optionally compile `Assets.car` (`CFBundleIconName`) for modern macOS icon validation. |
