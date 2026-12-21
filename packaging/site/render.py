@@ -149,7 +149,11 @@ Linux    ~/.config/pinpaste/</pre>"""
     <h1><span>{t["hero1"]}</span> <span>{t["hero2"]}</span></h1>
     <p>{t["intro"]}</p><div class="actions"><a class="primary" href="#get">{t["get"]} ↓</a>
     <a href="{REPO}">{t["source"]} ↗</a></div></div>
-    <img src="{media["alpine"]}" width="680" height="520" fetchpriority="high" alt=""></div>
+    <div class="hero-preview" aria-hidden="true">
+    <img src="{media["alpine"]}" width="680" height="540" fetchpriority="high" alt="">
+    <img class="toolbar-main" src="{media["primary"]}" width="636" height="38" alt="">
+    <img class="toolbar-style" src="{media["toolbar"][lang]}" width="544" height="70" alt="">
+    </div></div>
     <div class="strip"><a href="#snip"><kbd>F1</kbd>{t["capture"]}</a>
     <a href="#pin"><kbd>F3</kbd>{t["paste"]}</a>
     <a href="#shortcuts">{t["shortcuts"]} ↓</a></div>
@@ -190,7 +194,22 @@ def main():
     (OUT / "static").mkdir(parents=True)
     for icon in ["favicon.ico", "icon.svg", "apple-touch-icon.png"]:
         shutil.copyfile(source / icon, OUT / icon)
-    media = {"alpine": asset(HERE / "alpine.svg")}
+    toolbar = HERE / "toolbar"
+    styles = {}
+    for path in toolbar.glob("??-??.png"):
+        code = {"zh-CN": "zh", "zh-TW": "zh-tw", "pt-BR": "pt-br"}.get(
+            path.stem, path.stem.split("-")[0]
+        )
+        if code in styles:
+            raise ValueError(f"Duplicate toolbar locale: {code}")
+        styles[code] = asset(path)
+    if styles.keys() != LANGS.keys():
+        raise ValueError(f"Missing or unexpected toolbar locales: {styles.keys() ^ LANGS.keys()}")
+    media = {
+        "alpine": asset(HERE / "alpine.svg"),
+        "primary": asset(toolbar / "primary.png"),
+        "toolbar": styles,
+    }
     for key, name in FEATURE_ICONS.items():
         media[key] = asset(HERE / "features" / f"{key}.svg")
         svg = (ROOT / "crates/pinpaste-ui/src/icons" / f"{name}.svg").read_text()

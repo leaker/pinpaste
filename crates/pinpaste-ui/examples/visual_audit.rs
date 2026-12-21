@@ -1,5 +1,8 @@
 //! Visual QA audit harness: renders EVERY PinPaste UI screen on the real GPUI GPU pipeline
 //! and captures cropped PNG screenshots to `/tmp/pinpaste_visual_audit/` for pixel inspection.
+//! On macOS, run `PINPASTE_AUDIT_TOOLBAR=1 cargo run -p pinpaste-ui --example visual_audit`
+//! to capture the website toolbar rows in target/site-audit. Inspect the crops before copying
+//! primary.png and the locale PNGs to packaging/site/toolbar when the toolbar layout changes.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -89,7 +92,9 @@ fn main() {
         pinpaste_ui::register_embedded_fonts(cx);
         register_default_keybindings(cx);
 
-        let out_dir = if std::env::var_os("PINPASTE_AUDIT_LOCALES").is_some() {
+        let out_dir = if std::env::var_os("PINPASTE_AUDIT_TOOLBAR").is_some() {
+            PathBuf::from("target/site-audit")
+        } else if std::env::var_os("PINPASTE_AUDIT_LOCALES").is_some() {
             PathBuf::from("target/locale-audit")
         } else {
             let path = PathBuf::from("/tmp/pinpaste_visual_audit");
@@ -159,6 +164,94 @@ fn main() {
     });
 }
 
+/// Render the actual annotation controls against a synthetic frame, without capturing the desktop.
+#[cfg(target_os = "macos")]
+async fn capture_site_toolbar(cx: &mut AsyncApp, out_dir: &std::path::Path) -> Result<(), String> {
+    use pinpaste_core::geometry::{DisplayId, MonitorInfo, PhysicalRect};
+    use pinpaste_core::snip::{CapturedDisplay, SnipSession};
+    let monitor = MonitorInfo {
+        id: DisplayId(1),
+        name: "Preview".into(),
+        is_primary: true,
+        logical_bounds: LogicalRect::new(0., 0., 760., 300.),
+        physical_bounds: PhysicalRect::new(0, 0, 760, 300),
+        scale_factor: 1.,
+    };
+    let frame = BgraFrame::from_rgba(760, 300, &[25, 49, 70, 255].repeat(760 * 300));
+    let mut session = SnipSession::new(
+        1,
+        vec![CapturedDisplay {
+            monitor: monitor.clone(),
+            frame: frame.clone(),
+            mosaic_cache: None,
+            blur_cache: None,
+        }],
+        vec![],
+    );
+    session.begin_drag(LogicalPoint::new(80., 20.));
+    session.update_drag(LogicalPoint::new(680., 158.));
+    session.finish_drag();
+    session.set_active_tool(Some(AnnotationTool::Arrow));
+    session.begin_drag(LogicalPoint::new(350., 88.));
+    session.update_drag(LogicalPoint::new(420., 48.));
+    session.finish_drag();
+    session.annotations.selected_id = None;
+    let mut options = gpui_compat::snip_overlay_window_options(&monitor, false);
+    options.display_id = None;
+    options.show = true;
+    // Keep pointer hover states out of the toolbar on the primary screen.
+    if let Some(gpui::WindowBounds::Windowed(bounds)) = &mut options.window_bounds {
+        bounds.origin.y = gpui::px(310.);
+    }
+    let task = cx.update(|cx| {
+        let session = cx.new(|_| session);
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| SnipOverlayView::new(monitor, frame, session, window, cx))
+        })
+    });
+    let handle = task.await.map_err(|e| e.to_string())?;
+    sleep_ms(cx, 450).await;
+    let mut number = None;
+    gpui_compat::apply_native_window_op_async(handle.into(), cx, |raw| {
+        number = pinpaste_platform::macos::native_window_number(raw).ok();
+    });
+    let id = number.filter(|n| *n > 0).ok_or("missing toolbar window")?;
+    let config = cx.update(|cx| cx.global::<AppStore>().config.clone());
+    let path = out_dir.join("toolbar.png");
+    for desc in pinpaste_core::i18n::available_locales() {
+        cx.update(|cx| {
+            config.update(cx, |store, cx| {
+                store.config.general.locale = Locale::from_code(desc.code);
+                store.strings = Strings::for_locale(&store.config.general.locale);
+                cx.notify();
+            })
+        });
+        sleep_ms(cx, 180).await;
+        let status = std::process::Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-o", "-t", "png", &format!("-l{id}")])
+            .arg(&path)
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("Could not capture toolbar".into());
+        }
+        let shot = image::open(&path).map_err(|e| e.to_string())?;
+        let scale = shot.width() / 760;
+        if scale == 0 || shot.width() != 760 * scale || shot.height() != 300 * scale {
+            return Err("Unexpected window size".into());
+        }
+        // Two separate rows allow the website to retain the transparent gap and shadows.
+        let save_row = |name: &str, x: u32, y: u32, w: u32, h: u32| {
+            shot.crop_imm(x * scale, y * scale, w * scale, h * scale)
+                .save(out_dir.join(format!("{name}.png")))
+                .map_err(|e| e.to_string())
+        };
+        save_row("primary", 62, 166, 636, 38)?;
+        save_row(desc.code, 108, 208, 544, 70)?;
+    }
+    Ok(())
+}
+
 async fn capture_all(
     cx: &mut AsyncApp,
     platform: &Arc<PlatformBundle>,
@@ -167,6 +260,12 @@ async fn capture_all(
     pins: &gpui::Entity<PinManager>,
     out_dir: &std::path::Path,
 ) -> Result<(), String> {
+    if std::env::var_os("PINPASTE_AUDIT_TOOLBAR").is_some() {
+        #[cfg(not(target_os = "macos"))]
+        return Err("Toolbar capture requires macOS".into());
+        #[cfg(target_os = "macos")]
+        return capture_site_toolbar(cx, out_dir).await;
+    }
     // 1. Settings window across ALL 5 tabs in Dark + zh-CN, then Light + en-US
     cx.update(AppStore::open_or_focus_settings);
     sleep_ms(cx, 350).await;

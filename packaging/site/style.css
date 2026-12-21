@@ -360,8 +360,27 @@ p {
   width: 100%;
   height: auto;
 }
-.hero img {
+.hero-preview {
+  width: 100%;
+  position: relative;
   filter: drop-shadow(0 24px 24px #0d34701a);
+}
+/* Position the two native captures in the 680 × 540 illustration. */
+.hero-preview :is(.toolbar-main, .toolbar-style) {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  box-shadow: 0 4px 12px #09112233;
+}
+.hero-preview .toolbar-main {
+  top: calc(414 / 540 * 100%);
+  width: calc(636 / 680 * 100%);
+  border-radius: 1.26% / 21%;
+}
+.hero-preview .toolbar-style {
+  top: calc(456 / 540 * 100%);
+  width: 80%;
+  border-radius: 1.47% / 11.43%;
 }
 .actions,
 footer {
@@ -651,7 +670,7 @@ main details p {
   .hero p {
     margin-inline: auto;
   }
-  .hero img {
+  .hero-preview {
     max-width: 640px;
   }
   .hero h1,
