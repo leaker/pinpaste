@@ -142,7 +142,7 @@ button,
 button {
   min-width: 44px;
 }
-svg {
+header svg {
   width: 20px;
   height: 20px;
   flex: none;
@@ -462,7 +462,6 @@ section {
 .cards article {
   display: flex;
   flex-direction: column;
-  position: relative;
   padding: clamp(18px, 2.2vw, 32px);
   border-radius: 18px;
   border: 1px solid var(--line);
@@ -477,31 +476,8 @@ section {
   height: auto;
   border-radius: 12px;
 }
-.cards article:is(:hover, :focus-within) {
-  border-color: var(--blue);
-  box-shadow: var(--shadow);
-}
-.cards :is(a, button) {
-  display: flex;
-  width: 100%;
-  gap: 14px;
-  align-items: center;
-  text-align: start;
-  color: var(--fg);
-  font: inherit;
-  letter-spacing: inherit;
-  text-decoration: none;
-  border: 0;
-  background: none;
-  cursor: zoom-in;
-}
-.cards :is(a, button)::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 18px;
-}
-.cards svg:first-child {
+.cards h3 svg {
+  flex: none;
   width: 44px;
   height: 44px;
   padding: 10px;
@@ -509,11 +485,10 @@ section {
   color: var(--blue);
   border-radius: 12px;
 }
-.cards svg:last-child {
-  margin-inline-start: auto;
-  color: var(--muted);
-}
 .cards h3 {
+  display: flex;
+  align-items: center;
+  gap: 14px;
   font-size: clamp(1.18rem, 2vw, 1.45rem);
 }
 .pair {
@@ -790,39 +765,4 @@ main details p {
 
 article {
   scroll-margin-top: 2rem;
-}
-dialog {
-  padding: 0;
-  background: var(--card);
-  color: var(--fg);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  width: min(94vw, 1290px);
-  max-width: none;
-  max-height: 94vh;
-  max-height: 94dvh;
-}
-dialog::backdrop {
-  background: #041127cf;
-}
-dialog form {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 10px 6px 20px;
-}
-dialog img {
-  display: block;
-  width: 100%;
-  object-fit: contain;
-  height: auto;
-  max-height: 74vh;
-  max-height: 74dvh;
-}
-body:has(dialog[open]) {
-  overflow: hidden;
-}
-html {
-  scrollbar-gutter: stable;
 }

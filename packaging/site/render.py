@@ -20,6 +20,12 @@ PAGES = {
     "support/": ("faq", "start"),
     "privacy/": ("privacy", "localText"),
 }
+FEATURE_ICONS = {
+    "snip": "crop",
+    "pin": "pin",
+    "mark": "step_number",
+    "blur": "mosaic",
+}
 REPO = "https://github.com/leaker/pinpaste"
 
 
@@ -133,26 +139,11 @@ Linux    ~/.config/pinpaste/</pre>"""
             ],
         )
 
-    first = "mac-snip-annotate-" + ("zh" if lang.startswith("zh") else "en")
-    icons = {
-        "snip": "M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M7 8h10v8H7Z",
-        "pin": "M14 3l7 7m-8-6-4 6-4 1 8 8 1-4 6-4M9 15l-6 6",
-        "mark": "M4 5l2-1v6m-2 0h4M4 16c0-3 5-3 4 0l-4 4h4m4-13h9m-9 10h9",
-        "blur": "M3 3h6v6H3ZM9 9h6v6H9Zm6-6h6v6h-6ZM3 15h6v6H3Zm12 0h6v6h-6Z",
-    }
     cards = "".join(
-        f'<article id="{key}"><h3><a href="{media[name]}">'
-        f'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="{icons[key]}"/></svg>'
-        f'{t[key]}<svg aria-hidden="true" viewBox="0 0 24 24">'
-        '<path d="M15 3h6v6m0-6-7 7M9 21H3v-6m0 6 7-7"/></svg></a></h3>'
+        f'<article id="{key}"><h3>{media[key + "_icon"]}{t[key]}</h3>'
         f'<p>{t[key + "Text"]}</p>'
         f'<img src="{media[key]}" width="600" height="300" loading="lazy" alt=""></article>'
-        for name, key in [
-            (first, "snip"),
-            ("mac-pins-workspace", "pin"),
-            ("mac-snip-steps", "mark"),
-            ("mac-snip-mosaic", "blur"),
-        ]
+        for key in FEATURE_ICONS
     )
     return f"""<div class="hero"><div><div class="tag">{t["builtWith"]} · {t["free"]} · Apache-2.0</div>
     <h1><span>{t["hero1"]}</span> <span>{t["hero2"]}</span></h1>
@@ -162,12 +153,8 @@ Linux    ~/.config/pinpaste/</pre>"""
     <div class="strip"><a href="#snip"><kbd>F1</kbd>{t["capture"]}</a>
     <a href="#pin"><kbd>F3</kbd>{t["paste"]}</a>
     <a href="#shortcuts">{t["shortcuts"]} ↓</a></div>
-    <section id="features"><div id="screenshots"><h2>{t["gallery"]}</h2><p>{t["galleryNote"]}</p></div>
-    <div class="cards">{cards}</div>
-    <dialog closedby="any" aria-labelledby="preview-title">
-    <form method="dialog"><strong id="preview-title"></strong>
-    <button aria-label="{t["close"]}" autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
-    </form></dialog></section>
+    <section id="features"><div id="screenshots"><h2>{t["gallery"]}</h2></div>
+    <div class="cards">{cards}</div></section>
     <section id="shortcuts" class="pair"><div><h2>{t["shortcuts"]}</h2><p>{t["keyNote"]}</p>
     {section("ocr")}</div>{hotkeys}</section>
     <section id="downloads"><div id="get"><h2>{t["get"]}</h2><p>{t["platform"]}</p>{downloads(t, packages)}
@@ -204,12 +191,12 @@ def main():
     for icon in ["favicon.ico", "icon.svg", "apple-touch-icon.png"]:
         shutil.copyfile(source / icon, OUT / icon)
     media = {"alpine": asset(HERE / "alpine.svg")}
-    for illustration in (HERE / "features").glob("*.svg"):
-        media[illustration.stem] = asset(illustration)
-    for original, path in release.APPROVED_MAC_SCREENSHOTS:
-        if (ROOT / original).read_bytes() != (source / path).read_bytes():
-            raise ValueError(path)
-        media[Path(path).stem] = asset((source / path).with_suffix(".webp"))
+    for key, name in FEATURE_ICONS.items():
+        media[key] = asset(HERE / "features" / f"{key}.svg")
+        svg = (ROOT / "crates/pinpaste-ui/src/icons" / f"{name}.svg").read_text()
+        media[key + "_icon"] = svg.replace("#FFFFFF", "currentColor").replace(
+            "<svg ", '<svg aria-hidden="true" '
+        )
     css, js = asset(HERE / "style.css"), asset(HERE / "choice.js")
     template = Template((HERE / "page.html").read_text())
     urls = []

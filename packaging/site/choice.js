@@ -1,26 +1,4 @@
 (() => {
-  const preview = document.querySelector("#features dialog");
-  if (preview?.showModal) {
-    for (const link of document.querySelectorAll(".cards a")) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.setAttribute("aria-haspopup", "dialog");
-      button.append(...link.childNodes);
-      link.replaceWith(button);
-      button.onclick = () => {
-        preview.querySelector("strong").textContent = button.textContent;
-        preview.querySelector("img")?.remove();
-        const full = new Image(1290, 850);
-        full.alt = button.textContent;
-        full.src = link.href;
-        preview.append(full);
-        preview.showModal();
-      };
-    }
-    preview.onclick = (event) => {
-      if (event.target === preview) preview.close();
-    };
-  }
   const menu = document.querySelector("details.languages");
   const links = new Map(
     [...menu.querySelectorAll("a")].map((a) => [a.hreflang, a]),

@@ -93,12 +93,35 @@ test("all published pages link back to every translation and have canonical URLs
     }
 });
 
-test("localized section links and screenshot fallbacks work without JavaScript", () => {
+test("localized sections link correctly and feature cards use static illustrations and app icons", () => {
   for (const code of Object.keys(languages)) {
     const home = fs.readFileSync(`dist/${code}/index.html`, "utf8");
-    const images = [
-      ...home.matchAll(/<article [^>]*><h3><a href="([^"]+\.webp)"/g),
-    ];
+    assert.doesNotMatch(home, /<dialog|mac-snip-|mac-pins-/);
+    const cards = [...home.matchAll(/<article id="(\w+)">(.*?)<\/article>/gs)];
+    const icons = {
+      snip: "crop",
+      pin: "pin",
+      mark: "step_number",
+      blur: "mosaic",
+    };
+    assert.deepEqual(
+      cards.map(([, key]) => key),
+      Object.keys(icons),
+    );
+    for (const [, key, card] of cards) {
+      assert.doesNotMatch(card, /<(?:a|button)\b/);
+      const svg = fs.readFileSync(
+        `crates/pinpaste-ui/src/icons/${icons[key]}.svg`,
+        "utf8",
+      );
+      assert.ok(
+        card.includes(
+          svg
+            .replaceAll("#FFFFFF", "currentColor")
+            .replace("<svg ", '<svg aria-hidden="true" '),
+        ),
+      );
+    }
     const illustrations = [
       ...home.matchAll(/<article id="(\w+)">.*?<img src="([^"]+\.svg)"/g),
     ];
@@ -106,8 +129,6 @@ test("localized section links and screenshot fallbacks work without JavaScript",
     for (const [, feature, src] of illustrations) {
       assert.ok(src.startsWith(`/static/${feature}.`), src);
     }
-    assert.equal(images.length, 4, code);
-    assert.equal(new Set(images.map(([, href]) => href)).size, 4);
     for (const page of ["", "support/", "privacy/"]) {
       const html = fs.readFileSync(`dist/${code}/${page}index.html`, "utf8");
       const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(
