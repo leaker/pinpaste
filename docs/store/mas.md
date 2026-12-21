@@ -42,3 +42,22 @@ Passing `--features mas` to `-p pinpaste` propagates `mas` through `pinpaste-ui`
 - **Apple signing** — Use the registered identifier `top.pinpaste.app` and run `bash packaging/store/sign-mas.sh` with the matching provisioning profile. Confirm the signed package in App Store Connect before submission.
 - **Live Public URLs & Store Media**: Recheck `https://pinpaste.top/en/privacy/` and `https://pinpaste.top/en/support/` over HTTPS (HTTP 200) and verify 16:10 non-alpha macOS screenshots (`en-US`, `zh-Hans`).
 - **ScreenCaptureKit Follow-Up**: `capture_display_bgra` currently retains `CGWindowListCreateImage` (`LSMinimumSystemVersion = 13.0`); migrate to `ScreenCaptureKit` before adopting the macOS 15 SDK exclusively.
+
+## App Store Connect 1.0.0
+
+Run Fastlane with `LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8` and the API key configured
+in the ignored `fastlane/.env`. The initial release lane is `fastlane mac release`.
+For the first submission, enter the review contact in App Store Connect or set
+`ASC_REVIEW_SOURCE` to an authorized iOS bundle identifier on the same team
+to copy only the contact fields. No demo credentials are needed.
+
+- Require a readable embedded provisioning profile inside the installed app.
+  A private source profile copied with mode 0600 caused Apple validation error
+  90255. Keep the source private and check the expanded signed payload.
+- Use `fastlane mac upload_state` while Apple processes a delivered PKG.
+  Do not upload the same build again during processing.
+- Use `fastlane mac audit` to read back the price, regions and screenshot counts.
+- Complete and publish App Privacy answers and any pending compliance forms
+  in the web console. After a blocked submission, run `fastlane mac submit`
+  without rebuilding or replacing metadata. Use `fastlane mac check_record`
+  to verify the associated build, review state and automatic release setting.

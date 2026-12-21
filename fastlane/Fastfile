@@ -9,10 +9,179 @@ platform :mac do
     )
   end
 
-  lane :check_record do
+  private_lane :record do
     connect
     app = Spaceship::ConnectAPI::App.find("top.pinpaste.app")
     UI.user_error!("Missing App Store Connect record for top.pinpaste.app") unless app
-    UI.success("Found PinPaste App Store Connect record")
+    UI.message("App: #{app.name} / #{app.id} / #{app.primary_locale}")
+    app
+  end
+
+  lane :check_record do
+    app = record
+    app.get_app_store_versions(includes: "build").each do |v|
+      UI.message("Version: #{v.version_string} #{v.platform} #{v.app_store_state} #{v.release_type} build=#{v.build&.version}")
+    end
+    app.get_builds.each { |b| UI.message("Build: #{b.version} #{b.processing_state}") }
+  end
+
+  lane :upload_pkg do |options|
+    app = record
+    UI.user_error!("Unexpected app name") unless app.name == "PinPaste: Screenshot & Pin"
+    upload_to_app_store(
+      app_identifier: app.bundle_id, platform: "osx",
+      pkg: File.expand_path(options[:pkg], Dir.pwd),
+      skip_metadata: true, skip_screenshots: true, skip_app_version_update: true,
+      run_precheck_before_submit: false, force: true
+    )
+  end
+
+  lane :stage_listing do
+    sh("python3", "-B", "../packaging/store/listing-bundle.py")
+    sh("unzip", "-oq", "../target/review/PinPaste-1.0.0-listings.zip", "mac/*", "-d", "../target/mas-release")
+  end
+
+  lane :listing do
+    stage_listing
+    app = record
+    root = File.expand_path("../target/mas-release", __dir__)
+    meta = File.join(root, "metadata")
+    shots = File.join(root, "screenshots")
+    %w[en-US zh-Hans].each do |lang|
+      src = File.join(root, "mac", lang)
+      dst = File.join(meta, lang)
+      FileUtils.mkdir_p(dst)
+      FileUtils.mkdir_p(File.join(shots, lang))
+      Dir[File.join(src, "screenshots", "*.png")].sort.each do |path|
+        FileUtils.cp(path, File.join(shots, lang, "Mac-" + File.basename(path)))
+      end
+      name = lang == "en-US" ? "PinPaste: Screenshot & Pin" : "PinPaste 截图与贴图"
+      File.write(File.join(dst, "name.txt"), name)
+      %w[subtitle description keywords promotional-text].each do |key|
+        FileUtils.cp(File.join(src, key + ".txt"), File.join(dst, key.tr("-", "_") + ".txt"))
+      end
+      urls = File.readlines(File.join(src, "urls.txt"), chomp: true)
+      %w[marketing_url privacy_url support_url].each_with_index do |key, idx|
+        File.write(File.join(dst, key + ".txt"), urls.fetch(idx))
+      end
+    end
+    upload_to_app_store(
+      app_identifier: app.bundle_id, platform: "osx", app_version: "1.0.0",
+      skip_binary_upload: true, force: true, run_precheck_before_submit: false,
+      metadata_path: meta, screenshots_path: shots,
+      primary_category: "UTILITIES", copyright: "2026 PinPaste contributors",
+      price_tier: 0, price_base_territory: "USA",
+      initial_availability_territories: Spaceship::ConnectAPI::Territory.all.map(&:id)
+    )
+  end
+
+  lane :prepare_review do
+    stage_listing
+    app = record
+    version = app.get_edit_app_store_version(platform: "MAC_OS")
+    UI.user_error!("Unexpected app version") unless version&.version_string == "1.0.0"
+    app.update(attributes: { content_rights_declaration: "DOES_NOT_USE_THIRD_PARTY_CONTENT" })
+    rating = app.fetch_edit_app_info.fetch_age_rating_declaration
+    attributes = {}
+    %w[advertising age_assurance dating_and_relationships gambling health_or_wellness_topics
+       loot_box messaging_and_chat parental_controls shared_location social_media
+       social_media_age_restricted unrestricted_web_access user_generated_content].each { |k| attributes[k] = false }
+    %w[alcohol_tobacco_or_drug_use_or_references contests gambling_simulated guns_or_other_weapons
+       horror_or_fear_themes mature_or_suggestive_themes medical_or_treatment_information
+       profanity_or_crude_humor sexual_content_graphic_and_nudity sexual_content_or_nudity
+       violence_cartoon_or_fantasy violence_realistic_prolonged_graphic_or_sadistic
+       violence_realistic age_rating_override_v2].each { |k| attributes[k] = "NONE" }
+    rating.update(attributes: attributes)
+    UI.message("Rating: #{app.fetch_edit_app_info.app_store_age_rating}")
+    begin
+      detail = version.fetch_app_store_review_detail
+    rescue RuntimeError => error
+      raise unless error.message == "No data"
+      detail = nil
+    end
+    data = { demo_account_required: false, notes: File.read(File.expand_path("../target/mas-release/mac/review-notes.txt", __dir__)) }
+    fields = %i[contact_first_name contact_last_name contact_phone contact_email]
+    if fields.any? { |key| detail&.public_send(key).to_s.empty? } && ENV["ASC_REVIEW_SOURCE"]
+      source = Spaceship::ConnectAPI::App.find(ENV.fetch("ASC_REVIEW_SOURCE"))
+      previous = source.get_live_app_store_version(platform: "IOS")&.fetch_app_store_review_detail
+      UI.user_error!("No complete review contact") unless fields.all? { |key| !previous&.public_send(key).to_s.empty? }
+      fields.each { |key| data[key] = previous.public_send(key) }
+    end
+    detail ? detail.update(attributes: data) : version.create_app_store_review_detail(attributes: data)
+    saved = version.fetch_app_store_review_detail
+    UI.message("Review contact complete: #{fields.all? { |key| !saved.public_send(key).to_s.empty? }}")
+  end
+
+  lane :upload_state do
+    app = record
+    response = Spaceship::ConnectAPI.client.tunes_request_client.raw_request(:get, "v1/apps/#{app.id}/buildUploads")
+    data = response.body
+    data = JSON.parse(data) if data.is_a?(String)
+    data.fetch("data").each { |row| UI.message("Upload state: #{row["attributes"]["state"]}") }
+  end
+
+  lane :audit do
+    app = record
+    version = app.get_latest_app_store_version(platform: "MAC_OS")
+    UI.message("Version: #{version.version_string} #{version.app_store_state} #{version.release_type}")
+    app.get_builds.each { |b| UI.message("Build: #{b.version} #{b.processing_state}") }
+    version.get_app_store_version_localizations.each do |locale|
+      counts = locale.get_app_screenshot_sets.map { |set| [set.screenshot_display_type, set.app_screenshots.size] }
+      UI.message("Screenshots: #{locale.locale} #{counts}")
+    end
+    prices = app.fetch_app_price_schedule.get_manual_prices
+    UI.message("Prices: #{prices.map { |p| p.app_price_point.customer_price }.uniq}")
+    client = Spaceship::ConnectAPI.client
+    availability = client.get_app_availability_v2(app_id: app.id)
+    rows = client.get_app_territory_availabilities(app_availability_id: availability.id).all_pages.flat_map(&:to_models)
+    UI.message("Available territories: #{rows.count(&:available)}")
+  end
+
+  # Initial Mac App Store release only. Resume at submit after web-only forms.
+  lane :release do
+    app = record
+    if app.get_builds.empty?
+      sh("bash", "../packaging/store/mac-local.sh")
+      sh("bash", "../packaging/store/sign-mas.sh")
+      upload_pkg(pkg: File.expand_path("../target/store/PinPaste-1.0.0-Mac-App-Store.pkg", __dir__))
+    end
+    listing
+    prepare_review
+    wait_for_mac
+    submit
+  end
+
+  lane :wait_for_mac do
+    require "fastlane_core/build_watcher"
+    app = record
+    build = FastlaneCore::BuildWatcher.wait_for_build_processing_to_be_complete(
+      app_id: app.id, platform: "osx", app_version: "1.0.0", build_version: "1",
+      poll_interval: 30, timeout_duration: 1800, return_spaceship_testflight_build: false
+    )
+    UI.user_error!("Build failed processing") unless build.processing_state == "VALID"
+  end
+
+  lane :submit do
+    # Preserve App Store Connect error codes omitted by deliver.
+    Spaceship::ConnectAPI::APIClient.prepend(Module.new do
+      def format_errors(response)
+        errors = response.body.fetch("errors", [])
+        codes = errors.flat_map do |err|
+          (err.dig("meta", "associatedErrors") || {}).values.flatten.map { |e| e["code"] }
+        end
+        [super, *codes].join("\n")
+      end
+    end)
+    app = record
+    version = app.get_edit_app_store_version(platform: "MAC_OS")
+    UI.user_error!("Check version and automatic release") unless version&.version_string == "1.0.0" && version.release_type == "AFTER_APPROVAL"
+    upload_to_app_store(
+      app_identifier: app.bundle_id, platform: "osx", app_version: "1.0.0", build_number: "1",
+      skip_binary_upload: true, skip_metadata: true, skip_screenshots: true,
+      skip_app_version_update: true, submit_for_review: true, force: true,
+      submission_information: { export_compliance_uses_encryption: false },
+      run_precheck_before_submit: false
+    )
+    check_record
   end
 end

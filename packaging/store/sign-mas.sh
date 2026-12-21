@@ -13,7 +13,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 app="$tmp/PinPaste.app"
 ditto "$src" "$app"
-cp "$profile" "$app/Contents/embedded.provisionprofile"
+install -m 0644 "$profile" "$app/Contents/embedded.provisionprofile"
 security cms -D -i "$app/Contents/embedded.provisionprofile" > "$tmp/profile.plist"
 python3 - "$tmp" "$version" <<'PY'
 from pathlib import Path
@@ -57,6 +57,12 @@ pkgutil --expand-full "$tmp/$pkg" "$tmp/expanded"
 extracted=$(find "$tmp/expanded" -name PinPaste.app -type d -print -quit)
 [[ -n "$extracted" ]]
 codesign --verify --deep --strict "$extracted"
+# App Store validation 90255: the installed payload is owned by root.
+unreadable=$(find "$extracted" \( -type f ! -perm -004 -o -type d ! -perm -005 \) -print -quit)
+if [[ -n "$unreadable" ]]; then
+    echo "Installed bundle not readable by standard users: $unreadable" >&2
+    exit 1
+fi
 cmp "$profile" "$extracted/Contents/embedded.provisionprofile"
 cmp "$app/Contents/MacOS/pinpaste" "$extracted/Contents/MacOS/pinpaste"
 mkdir -p target/store
