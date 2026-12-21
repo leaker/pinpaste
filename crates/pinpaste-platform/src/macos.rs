@@ -83,6 +83,7 @@ unsafe extern "C" {
         y: f32,
         element: *mut *const c_void,
     ) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: *const c_void, timeout: f32) -> i32;
     fn AXUIElementGetPid(element: *const c_void, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValue(
         element: *const c_void,
@@ -610,6 +611,13 @@ fn selectable_window_layer(layer: i32, pid: u32, own_pid: u32) -> bool {
 /// Fast single-call macOS window inspection (< 1ms) returning normal visible windows
 /// strictly ordered front-to-back (`z_order = 0` is the frontmost window).
 pub fn list_visible_windows(own_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
+    snapshot_windows(own_pid, false)
+}
+
+pub(crate) fn snapshot_windows(
+    own_pid: u32,
+    _controls: bool,
+) -> PlatformResult<Vec<DetectedElement>> {
     let Some(cf_array) = CGWindowListCopyWindowInfo(
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
         0,
@@ -670,11 +678,34 @@ pub fn list_visible_windows(own_pid: u32) -> PlatformResult<Vec<DetectedElement>
             y: bounds.origin.y + bounds.size.height * 0.5,
         };
         let display_id = display_id_at_cg_point(center);
-        // WindowServer can report the Dock as a transparent display-sized
-        // surface with alpha 1. Treating that as a target masks every app.
-        if matches!(layer, 20 | 24 | 25) && bounds == CGDisplayBounds(display_id) {
+        #[cfg(not(feature = "mas"))]
+        let pid = if _controls && layer == 24 && title == "Menubar" {
+            // The Window Server paints the strip, but the active app owns the menus.
+            objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .menuBarOwningApplication()
+                .map(|app| app.processIdentifier())
+                .filter(|owner| *owner > 0)
+                .unwrap_or(pid)
+        } else {
+            pid
+        };
+        // The Dock often owns a transparent display-sized surface with alpha 1.
+        // Only its AX list is a valid snap target.
+        let bounds = if matches!(layer, 20 | 24 | 25) && bounds == CGDisplayBounds(display_id) {
+            #[cfg(not(feature = "mas"))]
+            if _controls && layer == 20 && title == "Dock" {
+                let Some(rect) = dock_list_bounds(pid, bounds) else {
+                    continue;
+                };
+                rect
+            } else {
+                continue;
+            }
+            #[cfg(feature = "mas")]
             continue;
-        }
+        } else {
+            bounds
+        };
         let z_order = out.len() as i32;
 
         out.push(DetectedElement {
@@ -1180,6 +1211,102 @@ pub fn hit_test_ui_element(
     None
 }
 
+#[cfg(not(feature = "mas"))]
+unsafe fn ax_geometry(element: *const c_void) -> Option<CGRect> {
+    // SAFETY: caller keeps the AX element alive. Release both copied attributes.
+    unsafe {
+        let pos_key = CFString::from_str("AXPosition");
+        let size_key = CFString::from_str("AXSize");
+
+        let mut pos_val: *const c_void = std::ptr::null();
+        let mut size_val: *const c_void = std::ptr::null();
+
+        let pos_ok = AXUIElementCopyAttributeValue(
+            element,
+            (&*pos_key as *const CFString).cast(),
+            &mut pos_val,
+        ) == 0
+            && !pos_val.is_null();
+        let size_ok = AXUIElementCopyAttributeValue(
+            element,
+            (&*size_key as *const CFString).cast(),
+            &mut size_val,
+        ) == 0
+            && !size_val.is_null();
+
+        let mut cg_pt = CGPoint::new(0.0, 0.0);
+        let mut cg_sz = CGSize::new(0.0, 0.0);
+        let valid_geom = pos_ok
+            && size_ok
+            && AXValueGetValue(
+                pos_val,
+                K_AX_VALUE_CGPOINT_TYPE,
+                (&mut cg_pt as *mut CGPoint).cast(),
+            )
+            && AXValueGetValue(
+                size_val,
+                K_AX_VALUE_CGSIZE_TYPE,
+                (&mut cg_sz as *mut CGSize).cast(),
+            );
+
+        if !pos_val.is_null() {
+            CFRelease(pos_val);
+        }
+        if !size_val.is_null() {
+            CFRelease(size_val);
+        }
+        valid_geom.then_some(CGRect {
+            origin: cg_pt,
+            size: cg_sz,
+        })
+    }
+}
+
+#[cfg(not(feature = "mas"))]
+fn dock_list_bounds(pid: i32, screen: CGRect) -> Option<CGRect> {
+    // SAFETY: the array owns its first child until the geometry has been copied.
+    // Limit IPC on the capture worker when the Dock isn't responding.
+    unsafe {
+        if !AXIsProcessTrusted() {
+            return None;
+        }
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return None;
+        }
+        let mut children = std::ptr::null();
+        let key = CFString::from_str("AXChildren");
+        let ok = AXUIElementSetMessagingTimeout(app, 0.025) == 0
+            && AXUIElementCopyAttributeValue(app, (&*key as *const CFString).cast(), &mut children)
+                == 0;
+        let children = children.cast::<objc2_core_foundation::CFArray>();
+        CFRelease(app);
+        if children.is_null() {
+            return None;
+        }
+        let rect = if ok && (*children).count() > 0 {
+            let list = (*children).value_at_index(0);
+            if !list.is_null() && AXUIElementSetMessagingTimeout(list, 0.005) == 0 {
+                ax_geometry(list)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        CFRelease(children.cast());
+        rect.filter(|r| {
+            r.size.width >= 16.
+                && r.size.height >= 16.
+                && r.size != screen.size
+                && r.origin.x >= screen.origin.x
+                && r.origin.y >= screen.origin.y
+                && r.origin.x + r.size.width <= screen.origin.x + screen.size.width
+                && r.origin.y + r.size.height <= screen.origin.y + screen.size.height
+        })
+    }
+}
+
 /// Hit-test the deepest UI control (button, text field, toolbar, card, etc.) under `pos`
 /// using macOS Accessibility (`AXUIElementCopyElementAtPosition`).
 /// Queries `target_pid` directly via `AXUIElementCreateApplication` when provided so PinPaste's
@@ -1225,42 +1352,9 @@ pub fn hit_test_ui_element(
             return None;
         }
 
-        let pos_key = CFString::from_str("AXPosition");
-        let size_key = CFString::from_str("AXSize");
+        let geometry = ax_geometry(element);
         let role_key = CFString::from_str("AXRole");
-
-        let mut pos_val: *const c_void = std::ptr::null();
-        let mut size_val: *const c_void = std::ptr::null();
         let mut role_val: *const c_void = std::ptr::null();
-
-        let pos_ok = AXUIElementCopyAttributeValue(
-            element,
-            (&*pos_key as *const CFString).cast(),
-            &mut pos_val,
-        ) == 0
-            && !pos_val.is_null();
-        let size_ok = AXUIElementCopyAttributeValue(
-            element,
-            (&*size_key as *const CFString).cast(),
-            &mut size_val,
-        ) == 0
-            && !size_val.is_null();
-
-        let mut cg_pt = CGPoint::new(0.0, 0.0);
-        let mut cg_sz = CGSize::new(0.0, 0.0);
-        let valid_geom = pos_ok
-            && size_ok
-            && AXValueGetValue(
-                pos_val,
-                K_AX_VALUE_CGPOINT_TYPE,
-                (&mut cg_pt as *mut CGPoint).cast(),
-            )
-            && AXValueGetValue(
-                size_val,
-                K_AX_VALUE_CGSIZE_TYPE,
-                (&mut cg_sz as *mut CGSize).cast(),
-            );
-
         let role = if AXUIElementCopyAttributeValue(
             element,
             (&*role_key as *const CFString).cast(),
@@ -1275,16 +1369,13 @@ pub fn hit_test_ui_element(
             "AXElement".to_string()
         };
 
-        if !pos_val.is_null() {
-            CFRelease(pos_val);
-        }
-        if !size_val.is_null() {
-            CFRelease(size_val);
-        }
         CFRelease(element);
 
-        if !valid_geom
-            || cg_sz.width < 12.0
+        let CGRect {
+            origin: cg_pt,
+            size: cg_sz,
+        } = geometry?;
+        if cg_sz.width < 12.0
             || cg_sz.height < 12.0
             || matches!(role.as_str(), "AXApplication" | "AXMenuBar" | "AXWindow")
         {
@@ -1431,6 +1522,32 @@ mod tests {
             assert!(selectable_window_layer(layer, 101, own));
         }
         assert!(!selectable_window_layer(1000, 101, own));
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    #[ignore = "requires Accessibility access and visible Dock and menu bar"]
+    fn live_system_snap_targets() {
+        let own = std::process::id();
+        let mut samples = Vec::new();
+        for _ in 0..10 {
+            let start = std::time::Instant::now();
+            let windows = snapshot_windows(own, true).unwrap();
+            samples.push(start.elapsed());
+            for (title, role) in [("Dock", "AXDockItem"), ("Menubar", "AXMenuBarItem")] {
+                assert!(windows.iter().any(|w| {
+                    let DetectedKind::Window {pid, title: name} = &w.kind else { return false };
+                    if name != title {return false;}
+                    let b = w.bounds_logical;
+                    let point = LogicalPoint::new(b.x + 22., b.y + b.height/2.);
+                    hit_test_ui_element(point, Some(*pid), own).is_some_and(|hit| {
+                        matches!(hit.kind, DetectedKind::UiControl {role: ref actual} if actual == role)
+                            && hit.bounds_logical.contains(point)
+                    })
+                }), "missing {role}");
+            }
+        }
+        println!("window snapshot durations: {samples:?}");
     }
 
     #[test]

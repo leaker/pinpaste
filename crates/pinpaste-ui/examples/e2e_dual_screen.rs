@@ -397,8 +397,13 @@ async fn run_all_passes(
 
         // S1: Open snip across all monitors, verify WindowServer frames, CommitCopy from Monitor 1
         println!("[Pass {pass}] S1: Dual-screen Snip -> CommitCopy (Enter) from Monitor 1");
+        let started = std::time::Instant::now();
         cx.update(|cx| SnipCoordinator::start_snip(snip.clone(), cx));
         let wins = wait_for_window_count(cx, expected_overlays, 2500).await;
+        println!(
+            "S1: all overlay windows observed after {:?}",
+            started.elapsed()
+        );
         if wins.len() != expected_overlays {
             return Err(format!(
                 "S1: expected {expected_overlays} overlays on WindowServer, found {}: {wins:?}",
@@ -1440,7 +1445,7 @@ async fn run_all_passes(
         let pid = std::process::id();
         let targets = platform
             .inspector
-            .list_visible_windows(pid)
+            .list_visible_windows(pid, true)
             .map_err(|err| err.to_string())?;
         let own_targets = targets.iter().filter(|el| matches!(
             el.kind, pinpaste_core::snip::DetectedKind::Window { pid: owner, .. } if owner == pid

@@ -716,9 +716,9 @@ impl SnipCoordinator {
         let platform = Arc::clone(&cx.global::<AppServices>().platform);
         let snip = &cx.global::<AppStore>().config.read(cx).config.snip;
         // AX needs the underlying PID even when whole-window snapping is disabled.
+        let controls = snip.auto_detect_ui_elements;
         let detect_windows = snip.auto_detect_windows
-            || (cfg!(all(target_os = "macos", not(feature = "mas")))
-                && snip.auto_detect_ui_elements);
+            || (cfg!(all(target_os = "macos", not(feature = "mas"))) && controls);
         let own_pid = std::process::id();
 
         cx.spawn(async move |cx: &mut AsyncApp| {
@@ -740,7 +740,7 @@ impl SnipCoordinator {
                     let wins = if detect_windows {
                         platform
                             .inspector
-                            .list_visible_windows(own_pid)
+                            .list_visible_windows(own_pid, controls)
                             .unwrap_or_default()
                     } else {
                         Vec::new()

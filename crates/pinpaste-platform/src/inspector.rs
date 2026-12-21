@@ -13,7 +13,11 @@ pub(crate) fn is_transient_window(pid: u32, own_pid: u32, title: &str) -> bool {
 pub trait WindowInspector: Send + Sync {
     /// Snapshot visible top-level windows in front-to-back Z-order (`0` = topmost),
     /// before the capture overlay opens. Backends use the PID to identify app windows.
-    fn list_visible_windows(&self, _own_pid: u32) -> PlatformResult<Vec<DetectedElement>>;
+    fn list_visible_windows(
+        &self,
+        _own_pid: u32,
+        _controls: bool,
+    ) -> PlatformResult<Vec<DetectedElement>>;
 
     /// Optional on-demand hit test for child UI elements (Win32 UIA / macOS AXUIElement).
     /// When `target_pid` is provided (`Some(pid)` of the topmost window under `pos`), the
@@ -44,10 +48,14 @@ impl Default for NativeWindowInspector {
 }
 
 impl WindowInspector for NativeWindowInspector {
-    fn list_visible_windows(&self, _own_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
+    fn list_visible_windows(
+        &self,
+        _own_pid: u32,
+        _controls: bool,
+    ) -> PlatformResult<Vec<DetectedElement>> {
         #[cfg(target_os = "macos")]
         {
-            crate::macos::list_visible_windows(_own_pid)
+            crate::macos::snapshot_windows(_own_pid, _controls)
         }
 
         #[cfg(not(target_os = "macos"))]
