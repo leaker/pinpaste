@@ -67,6 +67,15 @@ pub struct LogicalRect {
 }
 
 impl LogicalRect {
+    pub fn divided_by(self, scale: f32) -> Self {
+        Self::new(
+            self.x / scale,
+            self.y / scale,
+            self.width / scale,
+            self.height / scale,
+        )
+    }
+
     pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x,

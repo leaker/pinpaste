@@ -111,21 +111,8 @@ fn list_windows_via_xcap(own_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
             .and_then(|m| m.id().ok())
             .map(|id| DisplayId(id as u64))
             .unwrap_or(DisplayId(0));
-        #[cfg(target_os = "windows")]
-        let bounds_logical = {
-            let scale = current_mon
-                .as_ref()
-                .and_then(|m| m.scale_factor().ok())
-                .unwrap_or(1.0)
-                .max(0.25);
-            LogicalRect::new(
-                x as f32 / scale,
-                y as f32 / scale,
-                w as f32 / scale,
-                h as f32 / scale,
-            )
-        };
-        #[cfg(not(target_os = "windows"))]
+        // Win32 bounds remain physical until the complete capture topology
+        // is available. A spanning window has no single monitor DPI.
         let bounds_logical = LogicalRect::new(x as f32, y as f32, w as f32, h as f32);
 
         let title = win.title().unwrap_or_default();

@@ -218,17 +218,7 @@ pub fn run_app() {
             PinManager::restore_from_backup(pins_entity, cx);
         }
 
-        // Pre-warm screen capture backend AND system font/SVG shaping tables asynchronously
-        // so neither F1 Snip startup nor the first StepNumber/Text keystroke stalls the UI thread.
-        let warmup_platform = Arc::clone(&platform);
-        cx.background_executor()
-            .spawn(async move {
-                pinpaste_render::compositor::OffscreenCompositor::warmup();
-                if let Err(err) = warmup_platform.capturer.warmup().await {
-                    tracing::debug!(%err, "screen capturer warmup skipped");
-                }
-            })
-            .detach();
+        prepare_snip_runtime(cx).detach();
 
         // Main-thread reactive loop receiving zero-polling hotkey & tray events.
         cx.spawn(async move |cx: &mut AsyncApp| {
@@ -240,6 +230,87 @@ pub fn run_app() {
 
         tracing::info!("PinPaste is running in the background");
     });
+}
+
+#[cfg(target_os = "macos")]
+struct RendererWarmup;
+
+#[cfg(target_os = "macos")]
+impl gpui::Render for RendererWarmup {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::ParentElement;
+        gpui::div().child("123 × 456").child(gpui::img(
+            gpui_compat::bgra_slice_to_render_image(8, 8, &[0; 256]).unwrap(),
+        ))
+    }
+}
+
+/// Initialize the same GPUI renderer used by overlays without keeping a
+/// full-size drawable or a screenshot around while the tray app is idle.
+pub fn prepare_snip_runtime(cx: &mut App) -> gpui::Task<()> {
+    let platform = Arc::clone(&cx.global::<AppServices>().platform);
+    #[cfg(target_os = "macos")]
+    let warm_inspector = {
+        let config = &cx.global::<AppStore>().config.read(cx).config;
+        config.general.check_permissions_on_start && config.snip.auto_detect_ui_elements
+    };
+    let background = cx.background_executor().spawn(async move {
+        if let Err(err) = platform.capturer.warmup().await {
+            tracing::debug!(%err, "screen capturer warmup skipped");
+        }
+        #[cfg(target_os = "macos")]
+        if warm_inspector
+            && platform
+                .permissions
+                .check(pinpaste_platform::permission::PermissionKind::ScreenRecording)
+                == pinpaste_platform::permission::PermissionState::Granted
+        {
+            let _ = platform
+                .inspector
+                .list_visible_windows(std::process::id(), true);
+        }
+        pinpaste_render::compositor::OffscreenCompositor::warmup();
+    });
+    #[cfg(target_os = "macos")]
+    let renderer = cx.open_window(
+        gpui::WindowOptions {
+            show: false,
+            focus: false,
+            titlebar: None,
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                gpui::point(gpui::px(0.), gpui::px(0.)),
+                gpui::size(gpui::px(32.), gpui::px(32.)),
+            ))),
+            ..Default::default()
+        },
+        |_, cx| cx.new(|_| RendererWarmup),
+    );
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        #[cfg(target_os = "macos")]
+        if let Ok(handle) = renderer.await {
+            let mut number = None;
+            gpui_compat::apply_native_window_op_async(handle.into(), cx, |raw| {
+                number = pinpaste_platform::macos::native_window_number(raw)
+                    .ok()
+                    .and_then(|n| u32::try_from(n).ok());
+            });
+            if let Some(id) = number {
+                cx.background_executor()
+                    .spawn(async move {
+                        pinpaste_platform::macos::warm_capture_window(id);
+                    })
+                    .await;
+            }
+            let _ = cx.update_window(handle.into(), |_, window, _| window.remove_window());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
+        background.await;
+    })
 }
 
 fn dispatch_shortcut(action: TrayAction, cx: &mut App) {

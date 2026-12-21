@@ -253,6 +253,13 @@ pub fn configure_snip_overlay(
     let _ = window.makeFirstResponder(Some(view));
     if make_key {
         window.makeKeyAndOrderFront(None);
+        // Publish both ordered overlays together before returning to the event loop.
+        if let Some(transaction) = AnyClass::get(c"CATransaction") {
+            // SAFETY: +flush is a parameterless class method invoked on the main thread.
+            unsafe {
+                let _: () = msg_send![transaction, flush];
+            }
+        }
     } else {
         window.orderFront(None);
     }
@@ -533,6 +540,20 @@ pub fn set_excluded_from_capture(handle: RawWindowHandle, excluded: bool) -> Pla
     Ok(())
 }
 
+/// Initialize CoreGraphics image services with only our own hidden helper.
+/// Never include any other window or retain the image.
+#[allow(deprecated)]
+pub fn warm_capture_window(id: u32) {
+    if id != 0 {
+        let _ = CGWindowListCreateImage(
+            CGRect::new(CGPoint::new(0., 0.), NSSize::new(1., 1.)),
+            CGWindowListOption::OptionIncludingWindow,
+            id,
+            CGWindowImageOption::Default,
+        );
+    }
+}
+
 /// Zero-swizzle macOS display capture returning native BGRA8888 directly from CoreGraphics,
 /// eliminating the redundant BGRA -> RGBA -> BGRA full-frame loops that cost ~350ms on 4K displays.
 #[allow(deprecated)]
@@ -561,7 +582,9 @@ pub fn capture_display_bgra(display_id: CGDirectDisplayID) -> PlatformResult<Bgr
     let data_provider = CGImage::data_provider(Some(&cg_image));
     let cf_data = CGDataProvider::data(data_provider.as_deref())
         .ok_or_else(|| PlatformError::Capture("CGDataProvider::data returned null".into()))?;
-    let raw = cf_data.to_vec();
+    // SAFETY: CGDataProviderCopyData returns an immutable copy. The retained
+    // CFData stays alive through the single copy into the shared frame.
+    let raw = unsafe { cf_data.as_bytes_unchecked() };
     let row_bytes = width * 4;
     if bytes_per_row < row_bytes {
         return Err(PlatformError::Capture(format!(
@@ -576,24 +599,22 @@ pub fn capture_display_bgra(display_id: CGDirectDisplayID) -> PlatformResult<Bgr
         )));
     }
 
-    let pixels: Vec<u8> = if bytes_per_row == row_bytes {
-        let mut exact = raw;
-        exact.truncate(row_bytes * height);
-        exact
+    let pixels: std::sync::Arc<[u8]> = if bytes_per_row == row_bytes {
+        raw[..row_bytes * height].into()
     } else {
         let mut packed = Vec::with_capacity(row_bytes * height);
         for row_idx in 0..height {
             let start = row_idx * bytes_per_row;
             packed.extend_from_slice(&raw[start..start + row_bytes]);
         }
-        packed
+        packed.into()
     };
 
     Ok(BgraFrame {
         width: width as u32,
         height: height as u32,
         stride: row_bytes as u32,
-        pixels: pixels.into(),
+        pixels,
     })
 }
 

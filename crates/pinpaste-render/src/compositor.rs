@@ -3581,6 +3581,73 @@ mod tests {
     }
 
     #[test]
+    fn windows_mixed_dpi_snap_and_export_share_physical_seams() {
+        use pinpaste_core::geometry::{DisplayId, LogicalPoint, MonitorInfo};
+        use pinpaste_core::snip::{DetectedElement, DetectedKind, SnipSession, windows_snip_space};
+        for (origin, left_scale, right_scale) in [
+            (0, 1., 1.5),
+            (0, 1., 2.),
+            (-1920, 2., 1.),
+            (-1920, 1.25, 1.5),
+        ] {
+            let display = |id, x, scale, color: [u8; 4]| CapturedDisplay {
+                monitor: MonitorInfo {
+                    id: DisplayId(id),
+                    name: String::new(),
+                    is_primary: x == 0,
+                    logical_bounds: LogicalRect::new(x as f32, 0., 1920., 60.).divided_by(scale),
+                    physical_bounds: PhysicalRect::new(x, 0, 1920, 60),
+                    scale_factor: scale,
+                },
+                frame: BgraFrame::from_rgba(1920, 60, &color.repeat(1920 * 60)),
+                mosaic_cache: None,
+                blur_cache: None,
+            };
+            let mut displays = vec![
+                display(1, origin, left_scale, [255, 0, 0, 255]),
+                display(2, origin + 1920, right_scale, [0, 0, 255, 255]),
+            ];
+            let seam = (origin + 1920) as f32;
+            let rect = LogicalRect::new(seam - 120., 10., 800., 40.);
+            let mut windows = vec![DetectedElement {
+                bounds_logical: rect,
+                display_id: DisplayId(2),
+                z_order: 0,
+                kind: DetectedKind::Window {
+                    pid: 42,
+                    title: String::new(),
+                },
+            }];
+            let native = [displays[0].monitor.clone(), displays[1].monitor.clone()];
+            let (target, bounds, dpi) =
+                pinpaste_core::snip::windows_pin_placement(&native, rect, 1.);
+            assert_eq!(target.unwrap().id, DisplayId(2));
+            assert_eq!(dpi, right_scale);
+            assert_eq!(bounds, rect.divided_by(right_scale));
+            assert_eq!(windows_snip_space(&mut displays, &mut windows), 1.);
+            assert_eq!(
+                displays[0].monitor.logical_bounds.right(),
+                displays[1].monitor.logical_bounds.x
+            );
+            let mut session = SnipSession::new(1, displays.clone(), windows);
+            for x in [seam - 70., seam + 50.] {
+                let point = LogicalPoint::new(x, 30.);
+                session.update_hover(point);
+                assert_eq!(session.active_hover_rect, Some(rect));
+                session.begin_drag(point);
+                session.finish_drag();
+                assert_eq!(session.selection, Some(rect));
+                session.clear_selection();
+            }
+            let (out, scale) =
+                OffscreenCompositor::crop_displays(&[&displays[0], &displays[1]], rect).unwrap();
+            assert_eq!((out.width, out.height, scale), (800, 40, 1.));
+            assert_eq!(out.pixel_at(119, 10), Some(Rgba8::rgb(255, 0, 0)));
+            assert_eq!(out.pixel_at(120, 10), Some(Rgba8::rgb(0, 0, 255)));
+        }
+    }
+
+    #[test]
     fn crops_across_stacked_dual_monitors() {
         use pinpaste_core::geometry::{DisplayId, MonitorInfo};
 

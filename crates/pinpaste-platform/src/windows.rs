@@ -103,6 +103,13 @@ pub fn display_under_cursor() -> Option<u64> {
     }
 }
 
+pub fn snip_cursor_position(scale: f32) -> Option<LogicalPoint> {
+    let mut pt = POINT { x: 0, y: 0 };
+    // SAFETY: the output POINT is valid for the duration of the call.
+    (unsafe { GetCursorPos(&mut pt) } != 0)
+        .then(|| LogicalPoint::new(pt.x as f32 / scale, pt.y as f32 / scale))
+}
+
 pub fn cursor_position() -> Option<LogicalPoint> {
     let mut pt = POINT { x: 0, y: 0 };
     // SAFETY: valid stack POINT passed to Win32 GetCursorPos.

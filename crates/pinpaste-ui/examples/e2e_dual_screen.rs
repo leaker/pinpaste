@@ -184,7 +184,11 @@ fn main() {
             permission_window: None,
         });
 
+        let warm_start = std::time::Instant::now();
+        let warmup = pinpaste_ui::prepare_snip_runtime(cx);
         cx.spawn(async move |cx: &mut AsyncApp| {
+            warmup.await;
+            println!("Startup preparation: {:?}", warm_start.elapsed());
             let result = run_all_passes(
                 cx,
                 &platform,
@@ -397,11 +401,23 @@ async fn run_all_passes(
 
         // S1: Open snip across all monitors, verify WindowServer frames, CommitCopy from Monitor 1
         println!("[Pass {pass}] S1: Dual-screen Snip -> CommitCopy (Enter) from Monitor 1");
+        // WindowServer visibility and the next GPUI foreground turn are distinct.
         let started = std::time::Instant::now();
+        let observer = cx.background_executor().spawn(async move {
+            loop {
+                let wins = own_windows();
+                if wins.len() == expected_overlays
+                    || started.elapsed() >= std::time::Duration::from_millis(2500)
+                {
+                    break (wins, started.elapsed());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        });
         cx.update(|cx| SnipCoordinator::start_snip(snip.clone(), cx));
-        let wins = wait_for_window_count(cx, expected_overlays, 2500).await;
+        let (wins, visible) = observer.await;
         println!(
-            "S1: all overlay windows observed after {:?}",
+            "S1: all overlay windows observed after {visible:?}, foreground resumed after {:?}",
             started.elapsed()
         );
         if wins.len() != expected_overlays {
@@ -422,6 +438,13 @@ async fn run_all_passes(
             }
         }
 
+        if std::env::var("PINPASTE_E2E_STARTUP_ONLY").as_deref() == Ok("1") {
+            cx.update(|cx| SnipCoordinator::cancel_snip(snip.clone(), cx));
+            if !wait_for_window_count(cx, 0, 1500).await.is_empty() {
+                return Err("S1: overlay leaked after cancellation".into());
+            }
+            continue;
+        }
         if pass == 1 && std::env::var("PINPASTE_E2E_FRAME_TIMINGS").as_deref() == Ok("1") {
             measure_brush_frames(cx, snip).await?;
         }

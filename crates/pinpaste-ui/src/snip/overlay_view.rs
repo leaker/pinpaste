@@ -53,7 +53,10 @@ use pinpaste_platform::window_ext::CursorReticleSpec;
 
 /// Per-display frozen fullscreen overlay sharing a single `Entity<SnipSession>`.
 pub struct SnipOverlayView {
+    // The session uses one desktop grid. Each overlay paints in native GPUI points.
     monitor: MonitorInfo,
+    viewport: MonitorInfo,
+    units_per_point: f32,
     source_frame: Arc<BgraFrame>,
     frozen_image: Option<Arc<RenderImage>>,
     redaction_preview: LiveRedactionPreview,
@@ -139,8 +142,18 @@ impl SnipOverlayView {
             }
         })
         .detach();
+        let viewport = monitor;
+        let monitor = session
+            .read(cx)
+            .displays
+            .get(&viewport.id)
+            .map(|d| d.monitor.clone())
+            .unwrap_or_else(|| viewport.clone());
+        let units_per_point = viewport.scale_factor / monitor.scale_factor;
         let mut view = Self {
             monitor,
+            viewport,
+            units_per_point,
             source_frame: Arc::new(frame),
             frozen_image,
             redaction_preview: LiveRedactionPreview::default(),
@@ -1034,8 +1047,8 @@ impl SnipOverlayView {
 
     fn to_global_point(&self, pos: gpui::Point<gpui::Pixels>) -> LogicalPoint {
         LogicalPoint::new(
-            self.monitor.logical_bounds.x + f32::from(pos.x),
-            self.monitor.logical_bounds.y + f32::from(pos.y),
+            self.monitor.logical_bounds.x + f32::from(pos.x) * self.units_per_point,
+            self.monitor.logical_bounds.y + f32::from(pos.y) * self.units_per_point,
         )
     }
 
@@ -2011,8 +2024,8 @@ impl EntityInputHandler for SnipOverlayView {
         {
             local_pt = rotate_vec2(local_pt, pivot, editing.rotation_rad);
         }
-        let x = sel.x - self.monitor.logical_bounds.x + local_pt.x;
-        let y = sel.y - self.monitor.logical_bounds.y + local_pt.y;
+        let x = (sel.x - self.monitor.logical_bounds.x + local_pt.x) / self.units_per_point;
+        let y = (sel.y - self.monitor.logical_bounds.y + local_pt.y) / self.units_per_point;
         Some(Bounds::new(
             point(
                 element_bounds.origin.x + px(x),
@@ -2081,7 +2094,12 @@ impl Render for SnipOverlayView {
         self.last_backdrop_state = Some(backdrop_state);
         let palette = ThemePalette::resolve(theme_mode);
 
-        let mon_bounds = self.monitor.logical_bounds;
+        let mon_bounds = self.viewport.logical_bounds;
+        let units = self.units_per_point;
+        let desktop_rect = active_rect;
+        let active_rect = active_rect.map(|r| r.divided_by(units));
+        let selection = selection.map(|r| r.divided_by(units));
+        let cursor_pos = LogicalPoint::new(cursor_pos.x / units, cursor_pos.y / units);
         let local_rect = active_rect.and_then(|r| r.intersect(mon_bounds));
         // Drive OS IME strictly from the currently active input's IME policy:
         // ASCII-only inputs (HEX color picker, numeric scrubbers) ALWAYS suppress CJK IME,
@@ -2319,27 +2337,60 @@ impl Render for SnipOverlayView {
             if padded_sel.intersect(mon_bounds).is_some() {
                 let (redaction_imgs, vector_layers) = {
                     let s_ref = self.session.read(cx);
+                    let layer = &s_ref.annotations;
+                    let scaled_items;
+                    let scaled_draft;
+                    let scaled_text;
+                    let mut style = current_style;
+                    let (items, draft, text) = if units == 1. {
+                        (
+                            layer.items.as_slice(),
+                            layer.draft.as_ref(),
+                            s_ref.text_draft.as_ref(),
+                        )
+                    } else {
+                        let ratio = units.recip();
+                        scaled_items = layer
+                            .items
+                            .iter()
+                            .map(|item| item.scaled(ratio))
+                            .collect::<Vec<_>>();
+                        scaled_draft = layer.draft.as_ref().map(|item| item.scaled(ratio));
+                        scaled_text = s_ref.text_draft.clone().map(|mut text| {
+                            text.origin.x *= ratio;
+                            text.origin.y *= ratio;
+                            text.editing_item = text.editing_item.map(|item| item.scaled(ratio));
+                            text
+                        });
+                        style.font_size *= ratio;
+                        style.outline_width *= ratio;
+                        (
+                            scaled_items.as_slice(),
+                            scaled_draft.as_ref(),
+                            scaled_text.as_ref(),
+                        )
+                    };
                     let redactions = self.redaction_preview.render_for_snip(
                         &self.source_frame,
-                        &self.monitor,
+                        &self.viewport,
                         sel,
                         matches!(
                             drag_mode,
                             Some(SnipDragMode::MoveSelection | SnipDragMode::ResizeSelection(_))
                         ),
-                        &s_ref.annotations.items,
-                        s_ref.annotations.draft.as_ref(),
+                        items,
+                        draft,
                         selected_id,
                         window,
                     );
                     let vectors = render_annotation_layers(
-                        &self.monitor,
+                        &self.viewport,
                         sel,
-                        &s_ref.annotations.items,
-                        s_ref.annotations.draft.as_ref(),
+                        items,
+                        draft,
                         selected_id,
-                        s_ref.text_draft.as_ref(),
-                        current_style,
+                        text,
+                        style,
                         active_rotate_handle,
                         hovered_corner_rotate,
                         self.caret_visible,
@@ -2446,8 +2497,9 @@ impl Render for SnipOverlayView {
             let (owns_badge, eff_scale) = {
                 let s = self.session.read(cx);
                 (
-                    s.badge_owner_display(full_sel) == Some(self.monitor.id),
-                    s.effective_scale_for_rect(full_sel),
+                    s.badge_owner_display(desktop_rect.unwrap_or(full_sel))
+                        == Some(self.monitor.id),
+                    s.effective_scale_for_rect(desktop_rect.unwrap_or(full_sel)) * units,
                 )
             };
             if owns_badge {
@@ -2545,7 +2597,7 @@ impl Render for SnipOverlayView {
             let mag_el = {
                 let mag_strings = &cx.global::<AppStore>().config.read(cx).strings.magnifier;
                 render_magnifier(
-                    &self.monitor,
+                    &self.viewport,
                     &self.source_frame,
                     cursor_pos,
                     color_format,
@@ -2578,7 +2630,7 @@ impl Render for SnipOverlayView {
         if phase == SnipPhase::Editing
             && let Some(sel) = selection
             && let Some(toolbar) = render_snip_toolbar(
-                &self.monitor,
+                &self.viewport,
                 sel,
                 &self.session,
                 &self.scrubber,

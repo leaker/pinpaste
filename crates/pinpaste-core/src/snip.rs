@@ -102,6 +102,61 @@ pub struct CapturedDisplay {
     pub blur_cache: Option<Arc<BgraFrame>>,
 }
 
+/// Win32 supplies one physical desktop. Preserve a common logical unit on
+/// uniform-DPI desktops, but use physical pixels across mixed-DPI seams.
+/// Native monitor descriptors used to create GPUI windows stay unchanged.
+pub fn windows_snip_space(
+    displays: &mut [CapturedDisplay],
+    windows: &mut [DetectedElement],
+) -> f32 {
+    let first = displays.first().map_or(1., |d| d.monitor.scale_factor);
+    let uniform = displays
+        .iter()
+        .all(|d| (d.monitor.scale_factor - first).abs() < 0.0001);
+    let scale = if uniform { first.max(0.25) } else { 1. };
+    for display in displays {
+        let m = &mut display.monitor;
+        let p = m.physical_bounds;
+        m.logical_bounds = LogicalRect::new(
+            p.x as f32 / scale,
+            p.y as f32 / scale,
+            p.width as f32 / scale,
+            p.height as f32 / scale,
+        );
+        m.scale_factor = scale;
+    }
+    for window in windows {
+        window.bounds_logical = window.bounds_logical.divided_by(scale);
+    }
+    scale
+}
+
+/// Convert the committed region back to the target Win32 window's DPI.
+pub fn windows_pin_placement(
+    monitors: &[MonitorInfo],
+    selection: LogicalRect,
+    source_scale: f32,
+) -> (Option<MonitorInfo>, LogicalRect, f32) {
+    let center = LogicalPoint::new(
+        selection.x + selection.width * 0.5,
+        selection.y + selection.height * 0.5,
+    );
+    // The snip grid is global. Restore the destination monitor's
+    // native point units only after locating the physical center.
+    let physical = LogicalPoint::new(center.x * source_scale, center.y * source_scale);
+    let target = monitors
+        .iter()
+        .find(|m| {
+            let p = m.physical_bounds;
+            LogicalRect::new(p.x as f32, p.y as f32, p.width as f32, p.height as f32)
+                .contains(physical)
+        })
+        .or_else(|| monitors.iter().find(|m| m.is_primary))
+        .cloned();
+    let scale = target.as_ref().map_or(source_scale, |m| m.scale_factor);
+    (target, selection.divided_by(scale / source_scale), scale)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DetectedKind {
     Window { pid: u32, title: String },

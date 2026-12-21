@@ -704,6 +704,7 @@ impl SnipCoordinator {
             tracing::debug!("snip already active; ignoring duplicate trigger");
             return;
         }
+        let started = std::time::Instant::now();
         let capture_id = entity.update(cx, |this, _| {
             this.capturing = true;
             this.history.reset_cursor();
@@ -722,11 +723,23 @@ impl SnipCoordinator {
         let own_pid = std::process::id();
 
         cx.spawn(async move |cx: &mut AsyncApp| {
+            // Enumerate the frozen desktop alongside capture, before opening overlays.
+            let inspector = platform.inspector.clone();
+            let inspection = detect_windows.then(|| {
+                cx.background_executor().spawn(async move {
+                    let wins = inspector
+                        .list_visible_windows(own_pid, controls)
+                        .unwrap_or_default();
+                    tracing::debug!(elapsed = ?started.elapsed(), "snip inspected");
+                    wins
+                })
+            });
+            #[cfg(target_os = "macos")]
+            let capturer = platform.capturer.clone();
             let capture_task = cx.background_executor().spawn(async move {
                 let displays = platform.capturer.capture_all_displays().await?;
-                // Pre-build 4K/Retina GPUI `RenderImage` buffers concurrently on worker threads
-                // alongside window enumeration so `open_overlays` runs in 0ms on the main thread!
-                let (windows, prebuilt_images) = std::thread::scope(|scope| {
+                tracing::debug!(elapsed = ?started.elapsed(), "snip captured");
+                let prebuilt_images = std::thread::scope(|scope| {
                     let img_handles: Vec<_> = displays
                         .iter()
                         .map(|d| {
@@ -737,14 +750,6 @@ impl SnipCoordinator {
                             })
                         })
                         .collect();
-                    let wins = if detect_windows {
-                        platform
-                            .inspector
-                            .list_visible_windows(own_pid, controls)
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
                     let mut imgs = HashMap::with_capacity(img_handles.len());
                     for h in img_handles {
                         if let Ok((id, img_opt)) = h.join()
@@ -753,26 +758,70 @@ impl SnipCoordinator {
                             imgs.insert(id, img);
                         }
                     }
-                    (wins, imgs)
+                    imgs
                 });
+                let windows = match inspection {
+                    Some(task) => task.await,
+                    None => Vec::new(),
+                };
                 Ok::<_, pinpaste_platform::PlatformError>((displays, windows, prebuilt_images))
             });
 
+            // Create hidden, unfocused Metal surfaces while CoreGraphics freezes the
+            // desktop. Do not retain full-size surfaces while the app is idle.
+            #[allow(unused_mut)]
+            let mut shells = HashMap::<DisplayId, AnyWindowHandle>::new();
+            #[cfg(target_os = "macos")]
+            if capture_id == 1 {
+                let tasks = cx.update(|cx| {
+                    capturer
+                        .list_monitors()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|monitor| {
+                            let options = snip_overlay_window_options(&monitor, false);
+                            (
+                                monitor.id,
+                                cx.open_window(options, |_, cx| cx.new(|_| gpui::EmptyView)),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                });
+                for (id, task) in tasks {
+                    if let Ok(handle) = task.await {
+                        shells.insert(id, handle.into());
+                    }
+                }
+            }
             let result = capture_task.await;
             // A cancelled capture may finish after the next F1 has already started.
             if !cx.update(|cx| {
                 let coordinator = entity.read(cx);
                 coordinator.capturing && coordinator.capture_generation == capture_id
             }) {
+                cx.update(|cx| {
+                    gpui_compat::close_windows_deferred(shells.into_values().collect(), cx)
+                });
                 return;
             }
             match result {
                 Ok((displays, windows, prebuilt_images)) => {
                     cx.update(|cx| {
-                        Self::open_overlays(entity.clone(), displays, windows, prebuilt_images, cx);
+                        Self::open_overlays(
+                            entity.clone(),
+                            displays,
+                            windows,
+                            prebuilt_images,
+                            shells,
+                            started,
+                            cx,
+                        );
                     });
                 }
                 Err(err) => {
+                    cx.update(|cx| {
+                        gpui_compat::close_windows_deferred(shells.into_values().collect(), cx)
+                    });
                     tracing::error!(%err, "failed to capture displays for snip");
                     let err_msg = err.to_string();
                     cx.update(|cx| {
@@ -811,12 +860,16 @@ impl SnipCoordinator {
         displays: Vec<pinpaste_core::snip::CapturedDisplay>,
         windows: Vec<pinpaste_core::snip::DetectedElement>,
         mut prebuilt_images: HashMap<DisplayId, Arc<gpui::RenderImage>>,
+        mut shells: HashMap<DisplayId, AnyWindowHandle>,
+        started: std::time::Instant,
         cx: &mut App,
     ) {
         if displays.is_empty() {
+            gpui_compat::close_windows_deferred(shells.into_values().collect(), cx);
             Self::cancel_snip(entity, cx);
             return;
         }
+        tracing::debug!(elapsed = ?started.elapsed(), "snip prepared");
         let session_id = entity.read(cx).capture_generation;
 
         let monitors_and_frames: Vec<_> = displays
@@ -825,13 +878,24 @@ impl SnipCoordinator {
             .collect();
 
         // Capture and image preparation may span several pointer events.
+        #[cfg(target_os = "windows")]
+        let (displays, windows, initial_cursor) = {
+            let (mut displays, mut windows) = (displays, windows);
+            let scale = pinpaste_core::snip::windows_snip_space(&mut displays, &mut windows);
+            (
+                displays,
+                windows,
+                pinpaste_platform::windows::snip_cursor_position(scale),
+            )
+        };
+        #[cfg(not(target_os = "windows"))]
         let initial_cursor = cx.global::<AppServices>().platform.cursor_position();
         let active_display_id = initial_cursor
             .and_then(|cursor| {
-                monitors_and_frames
+                displays
                     .iter()
-                    .find(|(m, _)| m.logical_bounds.contains(cursor))
-                    .map(|(m, _)| m.id)
+                    .find(|d| d.monitor.logical_bounds.contains(cursor))
+                    .map(|d| d.monitor.id)
             })
             .or_else(|| {
                 monitors_and_frames
@@ -900,20 +964,29 @@ impl SnipCoordinator {
                 .remove(&monitor.id)
                 .or_else(|| gpui_compat::bgra_frame_to_render_image(&frame));
 
-            let task = cx.open_window(options, move |window, cx| {
-                cx.new(|cx| {
-                    SnipOverlayView::new_with_image(
-                        monitor_for_view,
-                        frame,
-                        prebuilt,
-                        session_clone,
-                        window,
-                        cx,
-                    )
-                })
-            });
+            let build = move |window: &mut gpui::Window,
+                              cx: &mut gpui::Context<SnipOverlayView>| {
+                SnipOverlayView::new_with_image(
+                    monitor_for_view,
+                    frame,
+                    prebuilt,
+                    session_clone,
+                    window,
+                    cx,
+                )
+            };
+            let task = if let Some(shell) = shells.remove(&monitor.id) {
+                gpui::Task::ready(cx.update_window(shell, |_, window, cx| {
+                    window.replace_root(cx, build);
+                    window.draw(cx).clear(cx);
+                    WindowHandle::<SnipOverlayView>::new(shell.window_id())
+                }))
+            } else {
+                cx.open_window(options, move |window, cx| cx.new(|cx| build(window, cx)))
+            };
             open_tasks.push((monitor, make_key, task));
         }
+        gpui_compat::close_windows_deferred(shells.into_values().collect(), cx);
 
         cx.spawn(async move |cx: &mut AsyncApp| {
             let mut opened = Vec::with_capacity(open_tasks.len());
@@ -957,6 +1030,7 @@ impl SnipCoordinator {
                 return;
             }
 
+            tracing::debug!(elapsed = ?started.elapsed(), "snip opened");
             cx.update(|cx| cx.activate(true));
 
             for (handle, monitor, make_key) in opened {
@@ -967,6 +1041,7 @@ impl SnipCoordinator {
                     }
                 });
             }
+            tracing::debug!(elapsed = ?started.elapsed(), "snip visible");
         })
         .detach();
     }
@@ -2096,11 +2171,17 @@ impl PinManager {
             .capturer
             .list_monitors()
             .unwrap_or_default();
-        let center = LogicalPoint::new(
-            selection.x + selection.width * 0.5,
-            selection.y + selection.height * 0.5,
-        );
-        let target_monitor = pick_monitor_for_point(&monitors, Some(center));
+        #[cfg(not(target_os = "windows"))]
+        let target_monitor = {
+            let center = LogicalPoint::new(
+                selection.x + selection.width * 0.5,
+                selection.y + selection.height * 0.5,
+            );
+            pick_monitor_for_point(&monitors, Some(center))
+        };
+        #[cfg(target_os = "windows")]
+        let (target_monitor, selection, source_scale) =
+            pinpaste_core::snip::windows_pin_placement(&monitors, selection, source_scale);
 
         let content = PinContent::Image {
             width: frame.width,
