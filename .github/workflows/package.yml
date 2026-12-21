@@ -119,6 +119,12 @@ jobs:
             -OutDir "dist/${{ matrix.id }}" `
             -Locked "${{ inputs.locked }}"
 
+      - name: Validate MSIX with a disposable certificate
+        if: matrix.os == 'windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./packaging/ci/test-msix.ps1 -Arch "${{ matrix.arch }}" -Exe "target/${{ matrix.rust_target }}/release/pinpaste.exe"
+
       - name: Exercise portable and Inno Setup update helpers
         if: matrix.os == 'windows'
         timeout-minutes: 4

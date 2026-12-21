@@ -14,6 +14,9 @@ $pe = [IO.File]::ReadAllBytes($exePath)
 $machine = [BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe, 60) + 4)
 if ($machine -ne @{x64=0x8664;arm64=0xaa64}[$Arch]) { throw "Executable architecture mismatch" }
 [xml]$manifest = Get-Content "$PSScriptRoot/AppxManifest.xml" -Raw
+$version = (python "$root/packaging/ci/read-metadata.py" --field version)
+if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected stable Cargo version' }
+$manifest.Package.Identity.Version = "$version.0"
 $manifest.Package.Identity.Name = $Name
 $manifest.Package.Identity.Publisher = $Publisher
 $manifest.Package.Identity.ProcessorArchitecture = $Arch
