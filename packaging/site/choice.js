@@ -15,13 +15,54 @@
   document.addEventListener("click", (e) => {
     if (!menu.contains(e.target)) menu.open = false;
   });
+  const trigger = menu.querySelector("summary");
+  const options = [...links.values()];
+  const current = menu.querySelector('[aria-current="true"]');
+  const reveal = (link) => {
+    const panel = link.parentElement;
+    panel.scrollTop =
+      link.offsetTop - (panel.clientHeight - link.offsetHeight) / 2;
+  };
+  menu.addEventListener("toggle", () => {
+    if (menu.open && !options.includes(document.activeElement)) reveal(current);
+  });
+  menu.addEventListener("keydown", (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const i = options.indexOf(document.activeElement);
+    let next;
+    switch (e.key) {
+      case "ArrowDown":
+        next = i < 0 ? current : options[(i + 1) % options.length];
+        break;
+      case "ArrowUp":
+        next =
+          i < 0 ? current : options[(i + options.length - 1) % options.length];
+        break;
+      case "Home":
+        next = options[0];
+        break;
+      case "End":
+        next = options.at(-1);
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    menu.open = true;
+    next.focus({ preventScroll: true });
+    reveal(next);
+  });
+  document.addEventListener("focusin", (e) => {
+    if (!menu.contains(e.target)) menu.open = false;
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu.open) {
       menu.open = false;
-      menu.querySelector("summary").focus();
+      trigger.focus();
     }
   });
   const theme = document.querySelector("#theme");
+  theme.hidden = false;
   theme.onclick = () => {
     const root = document.documentElement;
     const dark = root.dataset.theme
@@ -52,18 +93,19 @@
   const page = document.documentElement.lang;
   if (target === page) return;
   const link = links.get(target).cloneNode(false);
+  link.removeAttribute("aria-current");
   link.textContent = link.dataset.view;
   link.onclick = () => remember(link);
   const bar = document.createElement("aside");
   bar.lang = target;
   bar.dataset.nosnippet = "";
   const close = document.createElement("button");
-  close.textContent = "×";
+  close.type = "button";
   close.setAttribute("aria-label", link.dataset.close);
   close.onclick = () => {
     remember(links.get(page));
     bar.remove();
   };
   bar.append(link, close);
-  document.body.append(bar);
+  document.querySelector("header").before(bar);
 })();

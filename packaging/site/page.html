@@ -2,6 +2,7 @@
 <html lang="$tag">
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PinPaste · $heading</title>
 <meta name="description" content="$desc">
@@ -10,7 +11,12 @@ $refs
 <link rel="icon" href="/icon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="$css">
-<script>try{const mode=localStorage.getItem('pinpaste-theme');if(['dark','light'].includes(mode))document.documentElement.dataset.theme=mode}catch{}</script>
+<script>
+  try {
+    const theme = localStorage.getItem("pinpaste-theme");
+    if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
+  } catch {}
+</script>
 <script defer src="$js"></script>
 </head>
 <body>
@@ -18,8 +24,20 @@ $refs
 <a class="brand" href="/$code/"><img src="/icon.svg" width="34" height="34" alt="">PinPaste</a>
 <a class="extra" href="/$code/#features">$features</a>
 <a href="/$code/support/">$support</a>
-<button id="theme" aria-label="$theme" title="$theme">◐</button>
-<details class="languages"><summary aria-label="$language">$name</summary><div>$menu</div></details>
+<div class="tools">
+<button id="theme" type="button" aria-label="$theme" title="$theme" hidden>
+  <svg class="sun" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+  <svg class="moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg>
+</button>
+<details class="languages">
+  <summary aria-label="$language · $name" title="$language">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.3" ry="9.5"/><path d="M2.5 12h19"/></svg>
+    <span>$name</span>
+    <svg class="chevron" aria-hidden="true" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
+  </summary>
+  <div>$menu</div>
+</details>
+</div>
 </nav></header>
 <main class="$layout">$body</main>
 <footer><a href="/$code/">PinPaste</a><a href="/$code/support/">$support</a><a href="/$code/privacy/">$privacy</a><a href="https://github.com/leaker/pinpaste">GitHub ↗</a></footer>
