@@ -5,8 +5,8 @@ use crate::PlatformResult;
 
 pub trait WindowInspector: Send + Sync {
     /// Snapshot visible top-level windows in front-to-back Z-order (`0` = topmost),
-    /// excluding our own process.
-    fn list_visible_windows(&self, exclude_pid: u32) -> PlatformResult<Vec<DetectedElement>>;
+    /// before the capture overlay opens. Backends use the PID to identify app windows.
+    fn list_visible_windows(&self, own_pid: u32) -> PlatformResult<Vec<DetectedElement>>;
 
     /// Optional on-demand hit test for child UI elements (Win32 UIA / macOS AXUIElement).
     /// When `target_pid` is provided (`Some(pid)` of the topmost window under `pos`), the
@@ -37,15 +37,15 @@ impl Default for NativeWindowInspector {
 }
 
 impl WindowInspector for NativeWindowInspector {
-    fn list_visible_windows(&self, exclude_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
+    fn list_visible_windows(&self, own_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
         #[cfg(target_os = "macos")]
         {
-            crate::macos::list_visible_windows(exclude_pid)
+            crate::macos::list_visible_windows(own_pid)
         }
 
         #[cfg(not(target_os = "macos"))]
         {
-            list_windows_via_xcap(exclude_pid)
+            list_windows_via_xcap(own_pid)
         }
     }
 

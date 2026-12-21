@@ -1304,6 +1304,10 @@ impl SnipOverlayView {
             let target_pid = top_win.map(|(pid, _)| pid);
             let parent_win_bounds = top_win.map(|(_, rect)| rect);
             let own_pid = std::process::id();
+            // AX would hit our live overlay instead of the frozen app window.
+            if target_pid == Some(own_pid) {
+                return;
+            }
 
             cx.spawn(async move |weak, cx| {
                 let hit = cx
@@ -1318,7 +1322,11 @@ impl SnipOverlayView {
                             return;
                         }
                         session_entity.update(cx, |s, cx| {
-                            if s.phase == SnipPhase::HoverDetect {
+                            // The pointer may have crossed into a foreground window
+                            // during the throttle interval, before another probe ran.
+                            if s.phase == SnipPhase::HoverDetect
+                                && s.topmost_window_at(s.cursor_pos) == top_win
+                            {
                                 let clamped = match parent_win_bounds {
                                     Some(win) => el.bounds_logical.intersect(win),
                                     None => Some(el.bounds_logical),

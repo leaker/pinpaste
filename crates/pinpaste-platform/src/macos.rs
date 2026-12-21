@@ -584,9 +584,15 @@ pub fn capture_display_bgra(display_id: CGDirectDisplayID) -> PlatformResult<Bgr
     })
 }
 
+// The snapshot precedes overlay creation. Preferences and visible pins are
+// part of the frozen desktop, even though they belong to the capture process.
+fn selectable_window_layer(layer: i32, pid: u32, own_pid: u32) -> bool {
+    layer == 0 || (pid == own_pid && layer == NS_FLOATING_WINDOW_LEVEL as i32)
+}
+
 /// Fast single-call macOS window inspection (< 1ms) returning normal visible windows
 /// strictly ordered front-to-back (`z_order = 0` is the frontmost window).
-pub fn list_visible_windows(exclude_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
+pub fn list_visible_windows(own_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
     let Some(cf_array) = CGWindowListCopyWindowInfo(
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
         0,
@@ -606,19 +612,13 @@ pub fn list_visible_windows(exclude_pid: u32) -> PlatformResult<Vec<DetectedElem
         // SAFETY: CoreGraphics returns an array of valid CFDictionary references.
         let dict = unsafe { &*dict_ptr };
 
-        // Only detect normal application windows (layer 0), skipping menu bar, Dock,
-        // notification banners, status items, and desktop backdrops.
         let Some(layer) = cf_dict_i32(dict, "kCGWindowLayer") else {
             continue;
         };
-        if layer != 0 {
-            continue;
-        }
-
         let Some(pid) = cf_dict_i32(dict, "kCGWindowOwnerPID") else {
             continue;
         };
-        if pid as u32 == exclude_pid {
+        if !selectable_window_layer(layer, pid as u32, own_pid) {
             continue;
         }
 
@@ -1336,6 +1336,29 @@ mod tests {
         assert!((back.y - rect.y).abs() < 1e-3);
         assert!((back.width - rect.width).abs() < 1e-3);
         assert!((back.height - rect.height).abs() < 1e-3);
+    }
+
+    #[test]
+    fn snapshot_keeps_preferences_and_pins_but_skips_capture_ui() {
+        let own = 42;
+        assert!(selectable_window_layer(0, own, own));
+        assert!(selectable_window_layer(0, 101, own));
+        assert!(selectable_window_layer(
+            NS_FLOATING_WINDOW_LEVEL as i32,
+            own,
+            own
+        ));
+        assert!(!selectable_window_layer(
+            NS_TOAST_WINDOW_LEVEL as i32,
+            own,
+            own
+        ));
+        assert!(!selectable_window_layer(
+            NS_SCREEN_SAVER_WINDOW_LEVEL as i32,
+            own,
+            own
+        ));
+        assert!(!selectable_window_layer(25, 101, own));
     }
 
     #[test]

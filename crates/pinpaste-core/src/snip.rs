@@ -2344,6 +2344,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hover_and_click_follow_front_window_across_overlap() {
+        let front = LogicalRect::new(68., 28., 760., 612.);
+        let back = LogicalRect::new(0., 0., 694., 690.);
+        let window = |pid, bounds_logical, z_order| DetectedElement {
+            bounds_logical,
+            z_order,
+            display_id: DisplayId(1),
+            kind: DetectedKind::Window {
+                pid,
+                title: String::new(),
+            },
+        };
+        let own = std::process::id();
+        let mut session =
+            SnipSession::new(1, vec![], vec![window(0, back, 1), window(own, front, 0)]);
+        session.update_hover(LogicalPoint::new(20., 150.));
+        assert_eq!(session.active_hover_rect, Some(back));
+        let pos = LogicalPoint::new(600., 150.);
+        session.update_hover(pos);
+        assert_eq!(session.topmost_window_at(pos), Some((own, front)));
+        assert_eq!(session.active_hover_rect, Some(front));
+        session.begin_drag(pos);
+        session.finish_drag();
+        assert_eq!(session.selection, Some(front));
+    }
+
+    #[test]
     fn resizes_selection_from_corner_and_edge_handles() {
         let sel = LogicalRect::new(100.0, 100.0, 200.0, 150.0);
         assert_eq!(
