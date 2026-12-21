@@ -423,7 +423,6 @@ fn main() {
             '--pid', "$($oldProc.Id)",
             '--target', $targetExe,
             '--version', $Version,
-            '--package', $stagedPkg,
             '--stage-dir', $stage,
             '--init-ack', $initAck,
             '--ack-timeout-ms', "$AckTimeoutMs"
@@ -431,6 +430,20 @@ fn main() {
             [void]$helperPsi.ArgumentList.Add($arg)
         }
 
+        if ($Mode -eq 'portable' -and $Behavior -eq 'ok') {
+            # Reproduce the desktop application's pre-extracted handoff.
+            $work = Join-Path $live ".pinpaste-work-$caseId"
+            New-Item -ItemType Directory -Path $work | Out-Null
+            $candidate = Join-Path $work 'next.exe'
+            $extract = Invoke-BoundedProcess -FilePath $helperExe -ArgumentList @('--extract-portable', $stagedPkg, $candidate)
+            if ($extract.ExitCode -ne 0) { throw "Portable extraction failed $($extract.StdErr)" }
+            foreach ($arg in @('--work-dir', $work, '--candidate', $candidate)) {
+                [void]$helperPsi.ArgumentList.Add($arg)
+            }
+        } else {
+            [void]$helperPsi.ArgumentList.Add('--package')
+            [void]$helperPsi.ArgumentList.Add($stagedPkg)
+        }
         $helperProc = [System.Diagnostics.Process]::Start($helperPsi)
         $helperErrTask = $helperProc.StandardError.ReadToEndAsync()
 
@@ -580,6 +593,28 @@ fn main() {
     )
     if ($samePub.ExitCode -ne 0) {
         throw "Same-publisher renewed certificate check unexpectedly failed: $($samePub.StdErr)"
+    }
+
+    # Verify Inno Setup's 32-bit (0x014C) setup.exe bootstrapper stub passes --verify-installer-publisher
+    # when signed by the same publisher, while --verify-publisher strictly rejects 0x014C as an app binary.
+    $setupArtifact = Get-ChildItem "$packages/*-setup.exe" | Select-Object -First 1
+    $signedSetupA2 = Join-Path $authDir 'setup-a2.exe'
+    Copy-Item -LiteralPath $setupArtifact.FullName -Destination $signedSetupA2
+    $setupSig = Set-AuthenticodeSignature -LiteralPath $signedSetupA2 -Certificate $leafA2 -HashAlgorithm SHA256
+    if ($setupSig.Status -ne 'Valid') {
+        throw "Set-AuthenticodeSignature failed for Inno Setup artifact: $($setupSig.Status)"
+    }
+    $installerPubOk = Invoke-BoundedProcess -FilePath $helperExe -TimeoutMs 15000 -ArgumentList @(
+        '--verify-installer-publisher', $binA1, $signedSetupA2
+    )
+    if ($installerPubOk.ExitCode -ne 0) {
+        throw "Signed Inno Setup 0x014C bootstrapper check unexpectedly failed: $($installerPubOk.StdErr)"
+    }
+    $appRejects32BitStub = Invoke-BoundedProcess -FilePath $helperExe -TimeoutMs 15000 -ArgumentList @(
+        '--verify-publisher', $binA1, $signedSetupA2
+    )
+    if ($appRejects32BitStub.ExitCode -eq 0) {
+        throw 'App binary publisher check failed to reject 0x014C 32-bit stub'
     }
 
     $upFromUnsigned = Invoke-BoundedProcess -FilePath $helperExe -TimeoutMs 15000 -ArgumentList @(

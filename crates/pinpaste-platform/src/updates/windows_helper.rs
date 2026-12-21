@@ -87,11 +87,15 @@ mod win_main {
 
         if let Some(flag) = args[0].to_str() {
             match flag {
-                "--verify-publisher" => {
+                "--verify-publisher" | "--verify-installer-publisher" => {
                     if args.len() != 3 {
                         return Err("usage: --verify-publisher <live_exe> <candidate_exe>".into());
                     }
-                    verify_publisher_consistency(Path::new(&args[1]), Path::new(&args[2]))?;
+                    common::win32::verify_publisher(
+                        Path::new(&args[1]),
+                        Path::new(&args[2]),
+                        flag == "--verify-installer-publisher",
+                    )?;
                     return Ok(EXIT_OK);
                 }
                 "--extract-portable" => {
@@ -266,33 +270,30 @@ mod win_main {
         let preflight = (|| -> Result<PreparedUpdate, String> {
             match args.mode {
                 Mode::Portable => {
-                    let (work_dir, candidate) = match (
-                        &args.work_dir,
-                        &args.candidate,
-                        &args.package,
-                    ) {
-                        (Some(w), Some(c), _) => {
-                            (normalize_windows_path(w)?, normalize_windows_path(c)?)
-                        }
-                        (None, None, Some(pkg)) => {
-                            let pkg_abs = normalize_windows_path(pkg)?;
-                            let exe_bytes = common::extract_portable_exe(
-                                &pkg_abs,
-                                common::expected_pe_machine(),
-                            )?;
-                            let w = create_private_dir_in(&install_root, WORK_DIR_PREFIX)?;
-                            created_work_dir = Some(w.clone());
-                            let cand = w.join("next.exe");
-                            common::write_new_file_synced(&cand, &exe_bytes)?;
-                            (w, cand)
-                        }
-                        _ => {
-                            return Err(
+                    let (work_dir, candidate) =
+                        match (&args.work_dir, &args.candidate, &args.package) {
+                            (Some(w), Some(c), _) => {
+                                (normalize_windows_path(w)?, normalize_windows_path(c)?)
+                            }
+                            (None, None, Some(pkg)) => {
+                                let pkg_abs = normalize_windows_path(pkg)?;
+                                let exe_bytes = common::extract_portable_exe(
+                                    &pkg_abs,
+                                    common::expected_pe_machine(),
+                                )?;
+                                let w = create_private_dir_in(&install_root, WORK_DIR_PREFIX)?;
+                                created_work_dir = Some(w.clone());
+                                let cand = w.join("next.exe");
+                                common::write_new_file_synced(&cand, &exe_bytes)?;
+                                (w, cand)
+                            }
+                            _ => {
+                                return Err(
                                 "portable mode requires (--work-dir and --candidate) or --package"
                                     .into(),
                             );
-                        }
-                    };
+                            }
+                        };
                     if work_dir.parent() != Some(install_root.as_path())
                         || !work_dir
                             .file_name()
@@ -419,9 +420,9 @@ mod win_main {
     ) -> Result<i32, String> {
         let backup_exe = work_dir.join("backup.exe");
 
-        // Move running target to backup first; if this fails, target is still untouched in place.
-        if let Err(err) = move_file_replace_retry(target, &backup_exe, 30) {
-            eprintln!("portable backup move failed: {err}");
+        // Keep a valid launcher at its original path even if power is lost before replacement.
+        if let Err(err) = copy_file_retry(target, &backup_exe, 30) {
+            eprintln!("portable backup copy failed: {err}");
             let spawned = spawn_rolled_back(target, install_root, version).is_ok();
             let _ = cleanup_work(work_dir);
             let _ = fs::remove_dir_all(ack_dir);
@@ -429,7 +430,7 @@ mod win_main {
             return if spawned {
                 Ok(EXIT_ROLLED_BACK)
             } else {
-                Err("failed to move target to backup and failed to relaunch original".into())
+                Err("failed to copy target to backup and failed to relaunch original".into())
             };
         }
 
@@ -515,7 +516,7 @@ mod win_main {
             for name in COMPANION_FILES {
                 let src = install_root.join(name);
                 if src.is_file() {
-                    let _ = copy_file_retry(&src, &backup_files_dir.join(name), 5);
+                    copy_file_retry(&src, &backup_files_dir.join(name), 5)?;
                 }
             }
             Ok(())
