@@ -1665,6 +1665,26 @@ async fn run_all_passes(
                 "S10: expected 1 Settings window, got {settings_wins:?}"
             ));
         }
+        #[cfg(target_os = "macos")]
+        {
+            let handle = cx
+                .update(|cx| cx.global::<AppStore>().settings_window)
+                .ok_or("S10: missing settings handle")?;
+            cx.update_window(handle.into(), |_, window, cx| {
+                let display = window.display(cx).ok_or("S10: missing settings display")?;
+                let expected = display.visible_bounds().center();
+                let actual = window.bounds().center();
+                if (actual.x - expected.x).abs() > gpui::px(2.)
+                    || (actual.y - expected.y).abs() > gpui::px(2.)
+                {
+                    return Err(format!(
+                        "S10: settings center {actual:?}, expected {expected:?}"
+                    ));
+                }
+                Ok::<_, String>(())
+            })
+            .map_err(|e| e.to_string())??;
+        }
         // Second call must focus existing window without creating a duplicate
         cx.update(AppStore::open_or_focus_settings);
         sleep_ms(cx, 150).await;

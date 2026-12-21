@@ -106,9 +106,21 @@ pub fn pin_window_options(bounds: LogicalRect, monitor: Option<&MonitorInfo>) ->
     }
 }
 
-pub fn settings_window_options(title: String) -> WindowOptions {
-    let bounds = Bounds::new(point(px(220.0), px(140.0)), size(px(760.0), px(580.0)));
+pub fn settings_window_options(title: String, cx: &App) -> WindowOptions {
+    #[cfg(target_os = "macos")]
+    let display_id = Some(GpuiDisplayId::new(
+        pinpaste_platform::macos::display_under_cursor() as u64,
+    ));
+    #[cfg(not(target_os = "macos"))]
+    let display_id = cx.active_display().map(|display| display.id());
+    #[cfg(target_os = "macos")]
+    let titlebar = px(pinpaste_platform::macos::settings_titlebar_height());
+    #[cfg(not(target_os = "macos"))]
+    let titlebar = px(0.);
+    let mut bounds = Bounds::centered(display_id, size(px(760.), px(580.) + titlebar), cx);
+    bounds.size.height -= titlebar;
     WindowOptions {
+        display_id,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(title.into()),

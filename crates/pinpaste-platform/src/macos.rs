@@ -673,6 +673,26 @@ pub fn list_visible_windows(own_pid: u32) -> PlatformResult<Vec<DetectedElement>
     Ok(out)
 }
 
+/// GPUI positions the top of the frame but sizes the content below the title bar.
+pub fn settings_titlebar_height() -> f32 {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return 0.;
+    };
+    let content = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.));
+    let style =
+        NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
+    let frame = NSWindow::frameRectForContentRect_styleMask(content, style, mtm);
+    (frame.size.height - content.size.height) as f32
+}
+
+pub fn display_under_cursor() -> CGDirectDisplayID {
+    let cursor = NSEvent::mouseLocation();
+    display_id_at_cg_point(CGPoint {
+        x: cursor.x,
+        y: primary_screen_height() - cursor.y,
+    })
+}
+
 fn display_id_at_cg_point(point: CGPoint) -> CGDirectDisplayID {
     let mut ids = [0u32; 4];
     let mut count = 0u32;

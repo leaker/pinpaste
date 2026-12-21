@@ -198,7 +198,7 @@ impl AppStore {
                 s.tray.settings.trim_end_matches("...")
             )
         };
-        let options = settings_window_options(title);
+        let options = settings_window_options(title, cx);
         let open_task = cx.open_window(options, move |_window, cx| {
             cx.new(|cx| SettingsWindowView::new(config_entity, cx))
         });
