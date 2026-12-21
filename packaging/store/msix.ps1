@@ -29,7 +29,7 @@ try {
     Copy-Item "$root/LICENSE","$root/assets/fonts/LICENSE-OFL.txt" $stage
     Copy-Item "$icons/windows/50.png" "$stage/Assets/StoreLogo.png"
     foreach ($size in 44,150) {
-        Copy-Item "$icons/windows/$size.png" "$stage/Assets/Square${size}x${size}.png"
+        Copy-Item "$icons/windows/$size.png" "$stage/Assets/Square${size}x${size}Logo.png"
     }
     foreach ($size in 16,24,32,48,256) {
         Copy-Item "$icons/linux/$size.png" "$stage/Assets/Square44x44Logo.targetsize-${size}_altform-unplated.png"
