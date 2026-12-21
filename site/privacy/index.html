@@ -357,7 +357,7 @@
         </div>
         <div class="card">
           <h3>离线核心 · 可选更新</h3>
-          <p>截图、标注、贴图与本地 OCR 完全离线运行。直装/便携版默认不开启自动更新检查；商店版交由商店更新，不请求 GitHub。</p>
+          <p>截图、标注、贴图与本地 OCR 完全离线运行。直装/便携版默认检查更新；商店版交由商店更新，不请求 GitHub。</p>
         </div>
         <div class="card">
           <h3>完全本地可控</h3>
@@ -368,16 +368,16 @@
       <section>
         <h2>1. 我们收集哪些信息？</h2>
         <p><strong>我们不收集任何个人数据或遥测信息。</strong>PinPaste 是一款免费开源、本地优先的桌面工具，截图、标注、贴图与 macOS 本地 OCR 等核心工作流均完全离线运行。PinPaste 不包含任何分析 SDK、崩溃上传服务、广告组件或账号系统，也绝不上传您的截图、剪贴板内容或设备 ID。</p>
-        <p>Mac App Store 与 Microsoft Store 构建完全交由对应应用商店更新，不会请求 GitHub（对应 Apple App Store「未收集数据 / Data Not Collected」隐私声明）。仅直装/便携版提供可选的软件更新检查功能，且默认关闭。</p>
+        <p>Mac App Store 与 Microsoft Store 构建完全交由对应应用商店更新，不会请求 GitHub（对应 Apple App Store「未收集数据 / Data Not Collected」隐私声明）。仅直装/便携版提供可选的软件更新检查功能，且默认开启。</p>
       </section>
 
       <section>
         <h2>2. 可选更新与网络请求说明</h2>
         <p>PinPaste 仅在非商店渠道的<strong>直装 / 便携版</strong>中提供可选的更新检查与就地升级功能：</p>
         <ul>
-          <li><strong>默认关闭，由用户控制</strong>：直装/便携版默认<strong>关闭</strong>自动更新检查。您可以在<strong>偏好设置 → 常规</strong>中主动开启自动检查，或随时手动触发检查更新。</li>
+          <li>直装和便携版默认检查更新。在偏好设置的常规页可关闭自动检查或自动安装。</li>
           <li><strong>检查频率与来源</strong>：启用自动检查后，PinPaste 会在启动时以及约每 24 小时在后台通过 HTTPS 检查 GitHub Releases 的最新正式版。</li>
-          <li><strong>一键安装、签名与校验、就地重启</strong>：点击<strong>安装更新</strong>后，应用会自动从 GitHub 下载匹配当前平台的更新包，校验 <code>Ed25519</code> 签名清单与文件 <code>SHA256</code>，随后就地升级并自动重启，无需手工下载或二次安装（视安装位置可能需要系统授权或可写目录，<strong>不会未经确认静默安装</strong>）。</li>
+          <li>支持安全替换的安装会在后台下载差分包或完整包，验证 Ed25519 签名清单和 SHA-256，空闲时安装并重启。需要授权的安装只提醒。安装包可能保留在本地缓存以便下次差分更新。</li>
           <li><strong>请求暴露的网络信息</strong>：向 GitHub 发起 HTTPS 请求时，会按常规网络通信暴露您的 <strong>IP 地址</strong>、<strong>通用 User-Agent</strong> 以及<strong>请求的资源路径</strong>（下载更新包时，请求路径包含版本号、平台和架构）。</li>
           <li><strong>绝不上传的内容</strong>：任何更新请求均不会上传截图、剪贴板内容、本地配置或设备 ID。</li>
           <li><strong>应用商店构建不请求 GitHub</strong>：Mac App Store 与 Microsoft Store 构建的更新完全交由各自商店管理，不会向 GitHub 发起任何请求。</li>
@@ -470,7 +470,7 @@
         </div>
         <div class="card">
           <h3>Offline Core · Optional Updates</h3>
-          <p>Capture, annotation, pinning, and local OCR run 100% offline. Direct/portable builds keep auto-update checks off by default; Store builds update via their store and never contact GitHub.</p>
+          <p>Capture, annotation, pinning, and local OCR run 100% offline. Direct/portable builds keep auto-update checks on by default; Store builds update via their store and never contact GitHub.</p>
         </div>
         <div class="card">
           <h3>Local &amp; Under Your Control</h3>
@@ -481,16 +481,16 @@
       <section>
         <h2>1. Information We Collect</h2>
         <p><strong>None.</strong> PinPaste is a free, open-source, local-first desktop utility whose core workflow (capturing, annotating, pinning, and local macOS Apple Vision OCR) runs 100% offline. PinPaste contains no analytics SDKs, crash-reporting uploads, advertising frameworks, or user accounts, and never uploads screenshots, clipboard contents, or device IDs.</p>
-        <p>Mac App Store and Microsoft Store builds are updated exclusively through their respective stores and do not contact GitHub (matching Apple's App Store <em>Data Not Collected</em> privacy label). Only direct/portable builds include optional update checks against GitHub Releases, which are disabled by default.</p>
+        <p>Mac App Store and Microsoft Store builds are updated exclusively through their respective stores and do not contact GitHub (matching Apple's App Store <em>Data Not Collected</em> privacy label). Only direct/portable builds include optional update checks against GitHub Releases, which are enabled by default.</p>
       </section>
 
       <section>
         <h2>2. Optional Software Updates &amp; Network Requests</h2>
         <p>Optional update checks and in-place upgrades are available only in non-store <strong>direct / portable builds</strong>:</p>
         <ul>
-          <li><strong>Off by default, user-controlled</strong>: Automatic update checks are <strong>disabled by default</strong> in direct/portable builds. You can enable them in <strong>Preferences → General</strong> or check manually at any time.</li>
+          <li>Direct and portable builds check for updates by default. Disable checks or automatic installation in Preferences → General.</li>
           <li><strong>Check schedule &amp; source</strong>: When enabled, PinPaste queries GitHub Releases over HTTPS for the latest stable release on launch and roughly every 24 hours in the background.</li>
-          <li><strong>One-click install, verification &amp; in-place restart</strong>: When you click <strong>Install Update</strong>, PinPaste automatically downloads the matching package from GitHub, verifies the <code>Ed25519</code>-signed manifest and file <code>SHA256</code> checksum, upgrades in place, and restarts automatically—no manual download or separate installer step (depending on the install location, system authorization or a writable directory may be required; it <strong>never installs without your confirmation</strong>).</li>
+          <li>Eligible installations download deltas or full packages in the background, verify the Ed25519 manifest signature and SHA-256 hashes, and install and restart when idle. Installations requiring authorization only notify you. Packages may be cached locally for subsequent delta updates.</li>
           <li><strong>What requests expose</strong>: Standard HTTPS requests to GitHub expose your <strong>IP address</strong>, a <strong>generic User-Agent</strong>, and the <strong>requested resource path</strong> (the download path includes the version, platform, and architecture).</li>
           <li><strong>What is never uploaded</strong>: Update requests never include or upload screenshots, clipboard contents, local preferences, or device IDs.</li>
           <li><strong>Store builds do not contact GitHub</strong>: Mac App Store and Microsoft Store builds are updated exclusively through their respective stores and make no requests to GitHub.</li>

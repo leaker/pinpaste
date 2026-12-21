@@ -7,7 +7,7 @@
 > **Important Platform Parity Notes (Accuracy Guardrails):**
 > - **Offline OCR (`O`)** is implemented on **macOS** via native Apple Vision (`crates/pinpaste-platform/src/macos.rs`, `VNRecognizeTextRequest`, zh-Hans/zh-Hant/ja/en). On **Windows**, `crates/pinpaste-platform/src/ocr.rs` currently returns `Unsupported`. Therefore, **Microsoft Store copy intentionally omits OCR** so it complies with Microsoft Store Policy 10.1.1 (accurate representation).
 > - **Child UI-Control Snapping (`AXUIElement`)** is implemented on macOS via Accessibility API (`crates/pinpaste-platform/src/macos.rs`), which is incompatible with Mac App Store App Sandbox (see `docs/store/store-requirements-checklist.md`). Therefore, **both store listings describe top-level window auto-detection** without promising Accessibility UI-control snapping.
-> - **Update Channel Separation:** Direct/portable builds provide optional GitHub Releases HTTPS checks for the latest stable release (auto-check off by default; manual or General Settings opt-in; clicking **Install Update** automatically downloads the package, verifies the Ed25519-signed manifest and file SHA256, and upgrades/restarts in place with no manual download or separate installer step, requiring system authorization or a writable directory when needed). **Mac App Store and Microsoft Store builds are updated exclusively through their respective stores and do not contact GitHub.**
+> - **Update Channel Separation:** Direct builds check GitHub Releases by default and can auto-install verified updates when idle. Store builds never contact GitHub.
 
 ---
 

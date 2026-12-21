@@ -45,7 +45,7 @@ Verify the live privacy and support URLs after deployment to pinpaste.top.
 ## Updates after 1.0.0
 
 Publish a stable tag such as `v1.0.1` on leaker/pinpaste only after approval.
-Collect all twelve final artifacts in a single directory. Verify platform
+Collect all fourteen final artifacts in a single directory. Verify platform
 signatures and notarization first. Supply the notarized Developer ID app
 to `package-macos.sh --app-bundle` for distribution. Never publish ad hoc builds.
 
@@ -61,13 +61,13 @@ to `package-macos.sh --app-bundle` for distribution. Never publish ad hoc builds
 3. Test an installed older version. Click Install Update once. Verify that
    the new build opens from the same location with its settings and backed-up
    pins. Also test offline operation, failed signature checks and cancelled
-   system authorization. Automatic checks remain opt-in.
+   system authorization. New direct installations check by default. Existing disabled preferences are preserved.
 
 macOS uses the signed app ZIP and swaps the entire app on a writable volume.
 Install outside disk images. Windows uses the Inno Setup installer in silent
 mode or exchanges the portable executable. Keep the installer marker directory
 `.pinpaste-installed`. Linux archives update the executable in a writable
-directory. Debian uses `pkexec` and `dpkg`, which require a graphical
+directory. Debian uses `pkexec` and APT, which require a graphical
 authorization agent. Keep the package name and /usr/bin/pinpaste stable.
 MSIX must keep AppxManifest.xml beside pinpaste.exe. Include
 `Contents/Resources/store-managed` in Mac App Store bundles before signing.
@@ -79,3 +79,30 @@ It also queries the public GitHub Releases endpoint without installing anything.
 ```sh
 PINPASTE_RELEASE_DIR="$PWD/target/manifest" cargo test -p pinpaste-platform updates:: -- --include-ignored --nocapture
 ```
+
+## Update rehearsal and deltas
+
+The direct Mac bundle includes Sparkle 2.11 BinaryDelta and the native
+PinPasteRelaunch helper. Install both before signing the parent app using
+`PINPASTE_SIGN_IDENTITY` and `bash packaging/macos/update-tools.sh APP arm64`
+(or x86_64). Keep both out of the Mac App Store bundle. Run
+`bash packaging/macos/test-relaunch.sh` on a logged-in Mac to test successful
+launch and recovery when the new application exits before acknowledging.
+
+For Windows and Linux follow [the delta guide](delta-updates.md) before
+signing the combined manifest. Run the generic generator first and keep
+the full archives. See [Linux distribution](linux-updates.md) for AppImage,
+portable archives and a separately signed APT repository.
+
+For macOS before signing the manifest run
+`python3 packaging/macos/make-delta.py OLD.app.zip NEW.app.zip target/manifest/build-manifest.json`
+once per architecture and base version. Upload every referenced patch beside
+the full packages and detached signature. Never change the manifest afterwards.
+A missing or incompatible patch falls back to the verified full archive.
+Do a final upgrade on an installed, notarized app in /Applications.
+
+New direct builds default to background checks. Only writable, replaceable
+layouts may install automatically. The Windows installer and DEB require an
+explicit click. Never promise that authentication dialogs will be suppressed.
+Test cancellation during transfer, deferring while capturing, retry after
+a bad patch, wrong-version acknowledgement, and launching the backup.
