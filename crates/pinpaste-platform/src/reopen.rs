@@ -1,36 +1,45 @@
 //! A second launch requests Preferences even if the system tray is unavailable.
-//! Local connections carry no payload and cannot invoke arbitrary actions.
-use std::io;
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
-#[cfg(windows)]
-use uds_windows::{UnixListener, UnixStream};
+//! Endpoints carry no payload, live only for the process lifetime, and do not
+//! inherit the length limit of filesystem socket paths.
+use std::{io, time::Duration};
 
 use crate::{SystemEvent, tray::TrayAction};
 use pinpaste_core::config::AppPaths;
+use sha2::{Digest, Sha256};
 
-const SOCKET: &str = "reopen.sock";
+fn name(paths: &AppPaths) -> String {
+    let id = Sha256::digest(paths.cache_dir.as_os_str().as_encoded_bytes());
+    format!("pinpaste-reopen-{}", hex::encode(&id[..16]))
+}
 
 pub fn request(paths: &AppPaths) -> io::Result<()> {
-    UnixStream::connect(paths.cache_dir.join(SOCKET)).map(drop)
+    let endpoint = name(paths);
+    // The first process takes its single-instance lock before GPUI starts.
+    // Only a second launch retries, and only until the receiver is ready.
+    for delay in [20, 40, 80, 160, 320, 640] {
+        match native::signal(&endpoint) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+    native::signal(&endpoint)
 }
 
 pub fn listen(paths: &AppPaths, events: async_channel::Sender<SystemEvent>) -> io::Result<()> {
-    std::fs::create_dir_all(&paths.cache_dir)?;
-    let path = paths.cache_dir.join(SOCKET);
-    // Only the single-instance lock owner binds. Remove the previous run's endpoint.
-    if let Err(err) = std::fs::remove_file(&path)
-        && err.kind() != io::ErrorKind::NotFound
-    {
-        return Err(err);
-    }
-    let listener = UnixListener::bind(path)?;
+    let wait = native::bind(&name(paths))?;
     std::thread::Builder::new()
         .name("pinpaste-reopen".into())
         .spawn(move || {
             loop {
-                match listener.accept() {
-                    Ok(_) => {
+                match wait() {
+                    Ok(()) => {
                         if events
                             .try_send(SystemEvent::Tray(TrayAction::OpenSettings))
                             .is_err()
@@ -49,30 +58,154 @@ pub fn listen(paths: &AppPaths, events: async_channel::Sender<SystemEvent>) -> i
     Ok(())
 }
 
+#[cfg(unix)]
+mod native {
+    use std::io;
+    use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+
+    #[cfg(target_os = "linux")]
+    fn address(name: &str) -> io::Result<SocketAddr> {
+        use std::os::linux::net::SocketAddrExt;
+        SocketAddr::from_abstract_name(name)
+    }
+
+    // macOS uses Dock reopen in production. Exercise the Unix transport in tests.
+    #[cfg(all(target_os = "macos", test))]
+    fn address(name: &str) -> io::Result<SocketAddr> {
+        SocketAddr::from_pathname(std::env::temp_dir().join(name))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn same_user(stream: &UnixStream) -> bool {
+        use std::os::fd::AsRawFd;
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let mut len = size;
+        // SAFETY: stream owns the descriptor and both output buffers are valid
+        // for the duration of getsockopt. geteuid has no preconditions.
+        unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                std::ptr::from_mut(&mut cred).cast(),
+                &mut len,
+            ) == 0
+                && len == size
+                && cred.uid == libc::geteuid()
+        }
+    }
+
+    pub fn signal(name: &str) -> io::Result<()> {
+        UnixStream::connect_addr(&address(name)?).map(drop)
+    }
+
+    pub fn bind(name: &str) -> io::Result<impl Fn() -> io::Result<()> + Send + 'static> {
+        let listener = UnixListener::bind_addr(&address(name)?)?;
+        #[cfg(target_os = "macos")]
+        {
+            Ok(move || listener.accept().map(drop))
+        }
+        #[cfg(target_os = "linux")]
+        Ok(move || {
+            loop {
+                let (stream, _) = listener.accept()?;
+                // Linux abstract sockets have no filesystem permission checks.
+                if !same_user(&stream) {
+                    continue;
+                }
+                return Ok(());
+            }
+        })
+    }
+}
+
+#[cfg(windows)]
+mod native {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
+    };
+
+    fn event(name: &str, create: bool) -> io::Result<OwnedHandle> {
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: the name is NUL terminated. Use a session-local auto-reset
+        // event so bursts coalesce, with no inherited handle or initial signal.
+        let raw = unsafe {
+            if create {
+                CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr())
+            } else {
+                OpenEventW(EVENT_MODIFY_STATE, 0, wide.as_ptr())
+            }
+        };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: both APIs transfer ownership of the valid handle to us.
+        Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+    }
+
+    pub fn signal(name: &str) -> io::Result<()> {
+        let handle = event(name, false)?;
+        // SAFETY: handle has EVENT_MODIFY_STATE and remains live during the call.
+        if unsafe { SetEvent(handle.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn bind(name: &str) -> io::Result<impl Fn() -> io::Result<()> + Send + 'static> {
+        let handle = event(name, true)?;
+        Ok(move || {
+            // SAFETY: the closure owns the event throughout the blocking wait.
+            if unsafe { WaitForSingleObject(handle.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn second_launch_delivers_settings_request() {
+    fn second_launch_during_startup_with_long_cache_path() {
+        let dir = tempfile::tempdir().unwrap();
         let mut paths = AppPaths::resolve().unwrap();
-        paths.cache_dir = std::env::temp_dir().join(format!("pp-{}", std::process::id()));
+        paths.cache_dir = dir.path().join("x".repeat(120));
         let (tx, rx) = async_channel::unbounded();
-        listen(&paths, tx).unwrap();
-        request(&paths).unwrap();
-        for _ in 0..100 {
-            if !rx.is_empty() {
-                break;
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| request(&paths));
+            std::thread::sleep(Duration::from_millis(60));
+            listen(&paths, tx).unwrap();
+            other.join().unwrap().unwrap();
+        });
+        for attempt in 0..2 {
+            if attempt > 0 {
+                request(&paths).unwrap();
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            for _ in 0..100 {
+                if !rx.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(SystemEvent::Tray(TrayAction::OpenSettings))
+            ));
         }
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(SystemEvent::Tray(TrayAction::OpenSettings))
-        ));
         drop(rx);
         request(&paths).unwrap();
-        let _ = std::fs::remove_file(paths.cache_dir.join(SOCKET));
-        let _ = std::fs::remove_dir(paths.cache_dir);
+        #[cfg(target_os = "macos")]
+        std::fs::remove_file(std::env::temp_dir().join(name(&paths))).unwrap();
     }
 }
