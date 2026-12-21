@@ -24,7 +24,7 @@ info = plistlib.loads((tmp/'PinPaste.app/Contents/Info.plist').read_bytes())
 team, = profile['TeamIdentifier']
 identifier = info['CFBundleIdentifier']
 app_id = profile['Entitlements']['com.apple.application-identifier']
-if (identifier != 'dev.pinpaste.app' or info['CFBundleShortVersionString'] != sys.argv[2]
+if (identifier != 'top.pinpaste.app' or info['CFBundleShortVersionString'] != sys.argv[2]
         or 'NSAccessibilityUsageDescription' in info
         or app_id != team + '.' + identifier or 'OSX' not in profile['Platform']
         or profile.get('ProvisionedDevices') or profile.get('ProvisionsAllDevices')

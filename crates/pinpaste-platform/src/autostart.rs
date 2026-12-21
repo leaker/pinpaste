@@ -98,7 +98,7 @@ pub fn render_macos_launch_agent_plist(exe_path: &Path) -> String {
     <string>Interactive</string>
     <key>AssociatedBundleIdentifiers</key>
     <array>
-        <string>dev.pinpaste.app</string>
+        <string>top.pinpaste.app</string>
     </array>
 </dict>
 </plist>
@@ -298,6 +298,7 @@ mod tests {
             "/Applications/Pin&Paste <App>/Contents/MacOS/pinpaste",
         ));
         assert!(plist.contains("<string>dev.pinpaste.PinPaste</string>"));
+        assert!(plist.contains("<string>top.pinpaste.app</string>"));
         assert!(plist.contains("<true/>"));
         assert!(plist.contains("/Applications/Pin&amp;Paste &lt;App&gt;/Contents/MacOS/pinpaste"));
     }

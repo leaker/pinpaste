@@ -21,7 +21,7 @@ for arch in arm64 x64; do
     mkdir "$out/$arch"
     ditto "target/candidates/$arch/PinPaste.app" "$app"
     plist="$app/Contents/Info.plist"
-    [[ $(plutil -extract CFBundleIdentifier raw "$plist") == dev.pinpaste.app ]]
+    [[ $(plutil -extract CFBundleIdentifier raw "$plist") == top.pinpaste.app ]]
     [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$version" ]]
     [[ ! -e "$app/Contents/Resources/store-managed" ]]
     codesign --verify --deep --strict "$app"
@@ -37,7 +37,7 @@ for arch in arm64 x64; do
     codesign --verify --deep --strict "$app"
     team=$(codesign -dv --verbose=4 "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
     [[ "$team" =~ ^[A-Z0-9]{10}$ ]]
-    requirement='=anchor apple generic and identifier "dev.pinpaste.app" and certificate leaf[subject.OU] = "'"$team"'" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+    requirement='=anchor apple generic and identifier "top.pinpaste.app" and certificate leaf[subject.OU] = "'"$team"'" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
     codesign --verify --deep --strict -R "$requirement" "$app"
     if codesign --verify --deep --strict -R "${requirement/$team/0000000000}" "$app" 2>/dev/null; then
         echo 'Unexpected acceptance of a different team identifier.' >&2

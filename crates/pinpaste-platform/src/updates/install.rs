@@ -62,7 +62,7 @@ fn validate_mac(live: &Path, candidate: &Path, version: &str) -> Result<()> {
     );
     let plist = candidate.join("Contents/Info.plist");
     for (key, value) in [
-        ("CFBundleIdentifier", "dev.pinpaste.app"),
+        ("CFBundleIdentifier", "top.pinpaste.app"),
         ("CFBundleShortVersionString", version),
         ("CFBundleExecutable", "pinpaste"),
     ] {
@@ -93,7 +93,7 @@ fn validate_mac(live: &Path, candidate: &Path, version: &str) -> Result<()> {
             team.len() == 10 && team.bytes().all(|b| b.is_ascii_alphanumeric()),
             "invalid team"
         );
-        verify.arg("-R").arg(format!(r#"=anchor apple generic and identifier "dev.pinpaste.app" and certificate leaf[subject.OU] = "{team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"#));
+        verify.arg("-R").arg(format!(r#"=anchor apple generic and identifier "top.pinpaste.app" and certificate leaf[subject.OU] = "{team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"#));
     }
     ensure!(
         verify.arg(candidate).status()?.success(),

@@ -11,7 +11,7 @@
 	<key>CFBundleIconFile</key>
 	<string>PinPaste.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.pinpaste.app</string>
+	<string>top.pinpaste.app</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleLocalizations</key>
