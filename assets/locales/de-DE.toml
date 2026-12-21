@@ -195,6 +195,8 @@ hotkey_conflict_hint = "In Einstellungen → Tastenkürzel anpassen"
 [permission_dialog]
 title = "Bildschirmaufnahme-Berechtigung erforderlich"
 body = "PinPaste benötigt die Berechtigung „Bildschirmaufnahme“, um andere App-Fenster aufzunehmen. Öffnen Sie die Systemeinstellungen, aktivieren Sie PinPaste und klicken Sie auf „Erneut prüfen“."
+drag_body = "Öffnen Sie die Systemeinstellungen und aktivieren Sie „Bildschirmaufnahme“ für PinPaste. Falls PinPaste fehlt, ziehen Sie das Symbol unten in die Liste und aktivieren Sie den Schalter. Klicken Sie danach auf „Erneut prüfen“."
+drag_hint = "In die Bildschirmaufnahme-Liste ziehen"
 open_settings = "Systemeinstellungen öffnen"
 recheck = "Erneut prüfen"
 later = "Später"

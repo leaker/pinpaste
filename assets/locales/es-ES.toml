@@ -195,6 +195,8 @@ hotkey_conflict_hint = "Ajústalo en Preferencias → Atajos"
 [permission_dialog]
 title = "Permiso de grabación de pantalla requerido"
 body = "PinPaste necesita permiso de Grabación de pantalla para capturar otras ventanas. Abre Ajustes del Sistema, activa PinPaste y pulsa Volver a comprobar."
+drag_body = "Abre Ajustes del Sistema y activa Grabación de pantalla para PinPaste. Si no aparece en la lista, arrastra el icono de abajo a la lista y activa el interruptor. Después pulsa Volver a comprobar."
+drag_hint = "Arrastra a la lista de Grabación de pantalla"
 open_settings = "Abrir Ajustes del Sistema"
 recheck = "Volver a comprobar"
 later = "Más tarde"

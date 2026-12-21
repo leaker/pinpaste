@@ -340,6 +340,8 @@ pub struct ToastStrings {
 pub struct PermissionDialogStrings {
     pub title: String,
     pub body: String,
+    pub drag_body: String,
+    pub drag_hint: String,
     pub open_settings: String,
     pub recheck: String,
     pub later: String,

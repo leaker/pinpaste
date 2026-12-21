@@ -195,6 +195,8 @@ hotkey_conflict_hint = "請在偏好設定 → 快捷鍵中調整"
 [permission_dialog]
 title = "需要螢幕錄製權限"
 body = "PinPaste 需要「螢幕錄製」權限才能擷取其他應用程式視窗的內容。點擊下方按鈕開啟系統設定並勾選 PinPaste，授權後點「重新偵測」即可立即使用。"
+drag_body = "開啟系統設定，啟用 PinPaste 的螢幕錄製權限。如果列表中沒有 PinPaste，將下方圖示拖曳至列表，再打開開關。完成後點「重新偵測」。"
+drag_hint = "拖曳至螢幕錄製列表"
 open_settings = "開啟系統設定"
 recheck = "重新偵測"
 later = "稍後再說"

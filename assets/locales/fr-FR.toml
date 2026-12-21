@@ -195,6 +195,8 @@ hotkey_conflict_hint = "Modifiez dans Préférences → Raccourcis"
 [permission_dialog]
 title = "Autorisation Enregistrement de l’écran requise"
 body = "PinPaste a besoin de l’autorisation Enregistrement de l’écran pour capturer d’autres fenêtres. Ouvrez Réglages Système, activez PinPaste, puis cliquez sur Revérifier."
+drag_body = "Ouvrez Réglages Système et activez Enregistrement de l’écran pour PinPaste. S’il n’apparaît pas dans la liste, faites glisser l’icône ci-dessous dans la liste, puis activez le bouton. Cliquez ensuite sur Revérifier."
+drag_hint = "Glisser vers la liste Enregistrement de l’écran"
 open_settings = "Ouvrir Réglages Système"
 recheck = "Revérifier"
 later = "Plus tard"

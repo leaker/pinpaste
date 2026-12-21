@@ -195,6 +195,8 @@ hotkey_conflict_hint = "Adjust in Preferences → Hotkeys"
 [permission_dialog]
 title = "Screen Recording Permission Required"
 body = "PinPaste needs Screen Recording permission to capture other application windows. Open System Settings, enable PinPaste, then click Re-check."
+drag_body = "Open System Settings and turn on Screen Recording for PinPaste. If it isn't listed, drag the icon below into the list and enable the switch. Then click Re-check."
+drag_hint = "Drag to Screen Recording list"
 open_settings = "Open System Settings"
 recheck = "Re-check"
 later = "Later"

@@ -1,8 +1,10 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    BorrowAppContext, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Styled, Window, div, rgb,
+    AppContext, BorrowAppContext, Context, CursorStyle, ExternalDragPayload, FileDragPaths,
+    FontWeight, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, div, img, px, rgb,
 };
 use pinpaste_platform::permission::{PermissionKind, PermissionState};
 
@@ -10,11 +12,111 @@ use crate::gpui_compat;
 use crate::state::{AppServices, AppStore};
 use crate::theme::ThemePalette;
 
-/// Interactive bilingual Screen Recording permission onboarding dialog shown when macOS
+// Only offer the running application, never a development executable or a
+// different copy guessed from /Applications.
+fn bundle_root(exe: &Path) -> Option<&Path> {
+    let macos = exe.parent()?;
+    if macos.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    (contents.file_name()? == "Contents" && bundle.extension()? == "app").then_some(bundle)
+}
+
+struct AppDrag {
+    path: PathBuf,
+    icon: Arc<Image>,
+}
+
+impl AppDrag {
+    fn current(dark: bool) -> Option<Self> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        let path = bundle_root(&exe)?.to_owned();
+        if !path.join("Contents/Info.plist").is_file() {
+            return None;
+        }
+        let bytes: &[u8] = if dark {
+            include_bytes!("../../../assets/icons/pinpaste.png")
+        } else {
+            include_bytes!("../../../assets/icons/pinpaste-light.png")
+        };
+        Some(Self {
+            path,
+            icon: Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())),
+        })
+    }
+
+    fn payload(path: &Path) -> ExternalDragPayload {
+        // .app is a package directory. GPUI hands its file URL to AppKit on window exit.
+        ExternalDragPayload::Files(FileDragPaths::new([(path.to_owned(), true)]))
+    }
+
+    fn card(&self, hint: String, palette: ThemePalette) -> impl IntoElement {
+        let icon = self.icon.clone();
+        div()
+            .id("permission-app-drag")
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .bg(palette.surface)
+            .border_1()
+            .border_color(palette.panel_border)
+            .hover(move |s| s.bg(palette.surface_hover).border_color(palette.text_muted))
+            .cursor(CursorStyle::OpenHand)
+            .child(img(icon.clone()).size(px(44.)).flex_shrink_0())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("PinPaste.app"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(hint),
+                    ),
+            )
+            .on_drag(self.path.clone(), move |_, offset, _, cx| {
+                cx.new(|_| DragPreview(icon.clone(), offset))
+            })
+            .external_drag_payload(|path: &PathBuf, _, _| Some(Self::payload(path)))
+    }
+}
+
+struct DragPreview(Arc<Image>, gpui::Point<gpui::Pixels>);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // Keep the preview beneath the pointer even when dragging from the label.
+        div()
+            .relative()
+            .left(self.1.x - px(20.))
+            .top(self.1.y - px(20.))
+            .child(img(self.0.clone()).size(px(40.)))
+    }
+}
+
+/// Interactive Screen Recording permission onboarding dialog shown when macOS
 /// permission is missing on startup or capture trigger.
 pub struct PermissionDialogView {
     status: PermissionState,
     ime_suppressed: bool,
+    app_drag: Option<AppDrag>,
 }
 
 impl PermissionDialogView {
@@ -29,6 +131,9 @@ impl PermissionDialogView {
         Self {
             status,
             ime_suppressed: false,
+            app_drag: AppDrag::current(
+                ThemePalette::resolve(cfg.read(cx).config.general.theme).is_dark,
+            ),
         }
     }
 
@@ -62,6 +167,7 @@ impl Render for PermissionDialogView {
         };
         let is_granted = self.status == PermissionState::Granted;
 
+        let drag = self.app_drag.as_ref().filter(|_| !is_granted);
         div()
             .size_full()
             .p_5()
@@ -116,9 +222,14 @@ impl Render for PermissionDialogView {
                             .min_w_0()
                             .text_sm()
                             .text_color(palette.text_secondary)
-                            .child(dlg.body),
+                            .child(if drag.is_some() {
+                                dlg.drag_body
+                            } else {
+                                dlg.body
+                            }),
                     ),
             )
+            .children(drag.map(|app| app.card(dlg.drag_hint, palette)))
             .child(
                 div()
                     .flex()
@@ -176,14 +287,52 @@ impl Render for PermissionDialogView {
                             .bg(palette.accent)
                             .text_color(palette.accent_text)
                             .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                let perms =
-                                    Arc::clone(&cx.global::<AppServices>().platform.permissions);
-                                let _ =
-                                    perms.request_or_open_settings(PermissionKind::ScreenRecording);
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                // Keep the drag source visible when System Settings comes forward.
+                                let platform = Arc::clone(&cx.global::<AppServices>().platform);
+                                gpui_compat::schedule_native_window_op(
+                                    window.window_handle(),
+                                    cx,
+                                    move |raw| {
+                                        let _ = platform.window_ext.set_always_on_top(raw, true);
+                                    },
+                                );
+                                let _ = cx
+                                    .global::<AppServices>()
+                                    .platform
+                                    .permissions
+                                    .request_or_open_settings(PermissionKind::ScreenRecording);
                             })
                             .child(dlg.open_settings),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_offers_the_running_bundle_as_one_directory() {
+        let exe = Path::new("/Users/测试/My Apps/PinPaste Beta.app/Contents/MacOS/pinpaste");
+        let bundle = bundle_root(exe).unwrap();
+        let ExternalDragPayload::Files(files) = AppDrag::payload(bundle);
+        assert_eq!(
+            files.entries(),
+            &[(PathBuf::from("/Users/测试/My Apps/PinPaste Beta.app"), true)]
+        );
+    }
+
+    #[test]
+    fn never_offer_a_bare_executable_or_unrelated_parent() {
+        for exe in [
+            "/code/target/debug/pinpaste",
+            "/Applications/Terminal.app/Contents/Resources/pinpaste",
+            "/tmp/Build/Contents/MacOS/pinpaste",
+            "/tmp/Test.app/Other/MacOS/pinpaste",
+        ] {
+            assert_eq!(bundle_root(Path::new(exe)), None);
+        }
     }
 }
