@@ -41,6 +41,19 @@ pub fn register_embedded_fonts(cx: &mut App) {
     }
 }
 
+#[cfg(target_os = "macos")]
+gpui::actions!(pinpaste, [DockPreferences]);
+
+// AppKit may skip the reopen callback while a pin is visible. Keep an
+// explicit Preferences command in the Dock menu even in that case.
+#[cfg(target_os = "macos")]
+fn set_preferences_dock_menu(label: &str, cx: &mut App) {
+    cx.set_dock_menu(vec![gpui::MenuItem::action(
+        label.to_owned(),
+        DockPreferences,
+    )]);
+}
+
 /// Bootstrap and run the PinPaste GPUI background application.
 pub fn run_app() {
     gpui_compat::run_application(|cx: &mut App| {
@@ -65,6 +78,13 @@ pub fn run_app() {
             &config.general.locale,
             pinpaste_platform::preferred_system_locale().as_deref(),
         );
+        #[cfg(target_os = "macos")]
+        {
+            cx.on_action(|_: &DockPreferences, cx| {
+                handle_system_event(SystemEvent::Tray(TrayAction::OpenSettings), cx)
+            });
+            set_preferences_dock_menu(&strings.tray.settings, cx);
+        }
         let platform = Arc::new(PlatformBundle::default_native());
 
         let check_on_start = cfg!(target_os = "macos") && config.general.check_permissions_on_start;

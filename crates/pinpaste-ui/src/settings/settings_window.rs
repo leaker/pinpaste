@@ -430,6 +430,8 @@ impl SettingsWindowView {
 
         // Hot-reload OS menu bar / taskbar tray menu labels immediately when locale changes.
         if locale_changed {
+            #[cfg(target_os = "macos")]
+            crate::set_preferences_dock_menu(&next_strings.tray.settings, cx);
             cx.update_global::<AppServices, _>(|svc, _| {
                 if let Some(ref mut tray) = svc.tray_guard
                     && let Err(err) = tray.update_menu(&next_strings, &hotkeys)

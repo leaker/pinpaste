@@ -201,11 +201,31 @@ impl AppStore {
 
     pub fn open_or_focus_settings(cx: &mut App) {
         if let Some(handle) = cx.global::<AppStore>().settings_window {
-            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
-            cx.activate(true);
-            gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
-                let _ = ext.focus_window(raw);
-            });
+            // A close from the in-window button is also deferred. Resolve the
+            // handle after that operation rather than focusing a removed window.
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                if !cx.update(|cx| {
+                    if cx.global::<Self>().settings_window != Some(handle) {
+                        Self::open_or_focus_settings(cx);
+                        return false;
+                    }
+                    cx.activate(true);
+                    true
+                }) {
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                let _ = cx.update_window(handle.into(), |_, window, _| window.activate_window());
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let ext =
+                        cx.update(|cx| Arc::clone(&cx.global::<AppServices>().platform.window_ext));
+                    gpui_compat::apply_native_window_op_async(handle.into(), cx, |raw| {
+                        let _ = ext.focus_window(raw);
+                    });
+                }
+            })
+            .detach();
             return;
         }
         if std::mem::replace(&mut cx.default_global::<OpeningWindows>().settings, true) {

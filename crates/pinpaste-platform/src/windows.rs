@@ -88,6 +88,20 @@ pub fn system_prefers_dark_mode() -> bool {
     if status == 0 { light_theme == 0 } else { true }
 }
 
+/// GPUI's Windows display ID is the HMONITOR, independent of monitor DPI.
+pub fn display_under_cursor() -> Option<u64> {
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    let mut cursor = POINT { x: 0, y: 0 };
+    // SAFETY: GetCursorPos fills a local POINT in screen coordinates.
+    unsafe {
+        if GetCursorPos(&mut cursor) == 0 {
+            return None;
+        }
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        (!monitor.is_null()).then_some(monitor as u64)
+    }
+}
+
 pub fn cursor_position() -> Option<LogicalPoint> {
     let mut pt = POINT { x: 0, y: 0 };
     // SAFETY: valid stack POINT passed to Win32 GetCursorPos.

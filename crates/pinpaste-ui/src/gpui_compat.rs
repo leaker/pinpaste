@@ -13,7 +13,13 @@ use pinpaste_core::snip::BgraFrame;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub fn run_application(on_ready: impl FnOnce(&mut App) + 'static) {
-    let app = gpui_platform::application().with_assets(crate::icons::PinPasteAssets);
+    // Closing the last overlay or dialog must not stop hotkeys and the tray.
+    let app = gpui_platform::application()
+        .with_quit_mode(gpui::QuitMode::Explicit)
+        .with_assets(crate::icons::PinPasteAssets);
+    // On macOS this selects Accessory before launch. Never use Headless on Linux.
+    #[cfg(target_os = "macos")]
+    let app = app.with_windowing(gpui::WindowingRequest::Headless);
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
         if cx
@@ -121,7 +127,9 @@ fn centered_dialog(
     let display_id = Some(GpuiDisplayId::new(
         pinpaste_platform::macos::display_under_cursor() as u64,
     ));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    let display_id = pinpaste_platform::windows::display_under_cursor().map(GpuiDisplayId::new);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let display_id = cx.active_display().map(|display| display.id());
     #[cfg(target_os = "macos")]
     let titlebar = px(pinpaste_platform::macos::settings_titlebar_height());

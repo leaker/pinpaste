@@ -1760,6 +1760,25 @@ async fn run_all_passes(
                 loaded.output.jpeg_quality, loaded.general.locale, loaded.general.theme
             ));
         }
+        // A queued close and immediate reopen must not focus the dying handle.
+        let previous = cx.update(|cx| {
+            let h = cx
+                .global::<AppStore>()
+                .settings_window
+                .expect("settings open");
+            gpui_compat::close_windows_deferred(vec![h.into()], cx);
+            AppStore::open_or_focus_settings(cx);
+            h
+        });
+        sleep_ms(cx, 350).await;
+        if !cx.update(|cx| {
+            cx.global::<AppStore>()
+                .settings_window
+                .is_some_and(|h| h != previous)
+        }) || own_windows().len() != 1
+        {
+            return Err("S10: settings did not reopen after deferred close".into());
+        }
         // Close settings window cleanly
         cx.update(|cx| {
             let handle = cx.global::<AppStore>().settings_window;
