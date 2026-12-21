@@ -166,8 +166,11 @@ pub fn run_app() {
                 cx.update(|cx| {
                     if !granted {
                         AppStore::open_or_focus_permission_dialog(cx);
-                    } else if !has_tray {
-                        AppStore::open_or_focus_settings(cx);
+                    } else {
+                        if !has_tray {
+                            AppStore::open_or_focus_settings(cx);
+                        }
+                        AppStore::offer_accessibility_guide(cx);
                     }
                 });
             })

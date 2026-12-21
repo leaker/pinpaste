@@ -330,7 +330,7 @@ impl SettingsWindowView {
         cx.notify();
     }
 
-    fn refresh_permissions(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_permissions(&mut self, cx: &mut Context<Self>) {
         let perms = Arc::clone(&cx.global::<AppServices>().platform.permissions);
         self.screen_perm = perms.check(PermissionKind::ScreenRecording);
         self.ax_perm = perms.check(PermissionKind::Accessibility);
@@ -740,8 +740,7 @@ impl SettingsWindowView {
                     .text_color(palette.accent_text)
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        let perms = Arc::clone(&cx.global::<AppServices>().platform.permissions);
-                        let _ = perms.request_or_open_settings(kind);
+                        AppStore::show_permission_guide(kind, cx);
                     })
                     .child(st.perm_open_settings.clone()),
             );
@@ -1444,6 +1443,15 @@ impl SettingsWindowView {
                                     s.config.snip.auto_detect_ui_elements =
                                         !s.config.snip.auto_detect_ui_elements;
                                 });
+                                if this.config.read(cx).config.snip.auto_detect_ui_elements {
+                                    this.refresh_permissions(cx);
+                                    if this.ax_perm == PermissionState::Denied {
+                                        AppStore::show_permission_guide(
+                                            PermissionKind::Accessibility,
+                                            cx,
+                                        );
+                                    }
+                                }
                             },
                             cx,
                         ))

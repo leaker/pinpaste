@@ -360,6 +360,7 @@ pub struct GeneralConfig {
     pub launch_at_login: bool,
     pub show_tray_icon: bool,
     pub check_permissions_on_start: bool,
+    pub accessibility_guide_seen: bool,
 }
 
 impl Default for GeneralConfig {
@@ -376,6 +377,7 @@ impl Default for GeneralConfig {
             launch_at_login: false,
             show_tray_icon: true,
             check_permissions_on_start: true,
+            accessibility_guide_seen: false,
         }
     }
 }

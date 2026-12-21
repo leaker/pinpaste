@@ -13,6 +13,12 @@ use crate::gpui_compat;
 use crate::state::{AppServices, AppStore};
 use crate::theme::ThemePalette;
 
+pub(crate) fn should_offer_accessibility(config: &pinpaste_core::config::AppConfig) -> bool {
+    config.general.check_permissions_on_start
+        && config.snip.auto_detect_ui_elements
+        && !config.general.accessibility_guide_seen
+}
+
 // Only offer the running application, never a development executable or a
 // different copy guessed from /Applications.
 fn bundle_root(exe: &Path) -> Option<&Path> {
@@ -80,10 +86,13 @@ impl AppDrag {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("PinPaste.app"),
+                        div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
+                            self.path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        ),
                     )
                     .child(
                         div()
@@ -112,9 +121,9 @@ impl Render for DragPreview {
     }
 }
 
-/// Interactive Screen Recording permission onboarding dialog shown when macOS
-/// permission is missing on startup or capture trigger.
+/// One permission per window, with a matching System Settings destination and watcher.
 pub struct PermissionDialogView {
+    pub(crate) kind: PermissionKind,
     status: PermissionState,
     // Dropping the view cancels both the timer and its pending check.
     permission_watch: Option<gpui::Task<()>>,
@@ -122,15 +131,12 @@ pub struct PermissionDialogView {
 }
 
 impl PermissionDialogView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(kind: PermissionKind, cx: &mut Context<Self>) -> Self {
         let cfg = cx.global::<AppStore>().config.clone();
         cx.observe(&cfg, |_, _, cx| cx.notify()).detach();
-        let status = cx
-            .global::<AppServices>()
-            .platform
-            .permissions
-            .check(PermissionKind::ScreenRecording);
+        let status = cx.global::<AppServices>().platform.permissions.check(kind);
         Self {
+            kind,
             status,
             permission_watch: None,
             app_drag: AppDrag::current(
@@ -154,6 +160,7 @@ impl PermissionDialogView {
 
 impl Render for PermissionDialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let kind = self.kind;
         if self.permission_watch.is_none() {
             let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
             self.permission_watch = Some(cx.spawn_in(window, async move |_, cx| {
@@ -164,15 +171,27 @@ impl Render for PermissionDialogView {
                     .spawn(async move {
                         loop {
                             executor.timer(Duration::from_millis(750)).await;
-                            if permissions.check(PermissionKind::ScreenRecording)
-                                == PermissionState::Granted
-                            {
+                            if permissions.check(kind) == PermissionState::Granted {
                                 break;
                             }
                         }
                     })
                     .await;
-                let _ = cx.update(Self::close_self);
+                let _ = cx.update(|window, cx| {
+                    let store = cx.global::<AppStore>();
+                    if store.permission_window.map(|h| h.window_id())
+                        != Some(window.window_handle().window_id())
+                    {
+                        return;
+                    }
+                    if let Some(settings) = store.settings_window {
+                        let _ = settings.update(cx, |view, _, cx| view.refresh_permissions(cx));
+                    }
+                    Self::close_self(window, cx);
+                    if kind == PermissionKind::ScreenRecording {
+                        AppStore::offer_accessibility_guide(cx);
+                    }
+                });
             }));
             let handle = window.window_handle();
             let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
@@ -184,7 +203,16 @@ impl Render for PermissionDialogView {
             let store = cx.global::<AppStore>().config.read(cx);
             let s = &store.strings;
             (
-                s.permission_dialog.clone(),
+                {
+                    let mut dialog = s.permission_dialog.clone();
+                    if kind == PermissionKind::Accessibility {
+                        dialog.title = s.settings.perm_accessibility.clone();
+                        dialog.body = dialog.accessibility_body.clone();
+                        dialog.drag_body = dialog.accessibility_body.clone();
+                        dialog.drag_hint = dialog.accessibility_drag_hint.clone();
+                    }
+                    dialog
+                },
                 s.settings.perm_granted.clone(),
                 s.settings.perm_denied.clone(),
                 ThemePalette::resolve(store.config.general.theme),
@@ -287,7 +315,7 @@ impl Render for PermissionDialogView {
                             .bg(palette.accent)
                             .text_color(palette.accent_text)
                             .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 // Keep the drag source visible when System Settings comes forward.
                                 let platform = Arc::clone(&cx.global::<AppServices>().platform);
                                 gpui_compat::schedule_native_window_op(
@@ -301,7 +329,7 @@ impl Render for PermissionDialogView {
                                     .global::<AppServices>()
                                     .platform
                                     .permissions
-                                    .request_or_open_settings(PermissionKind::ScreenRecording);
+                                    .request_or_open_settings(kind);
                             })
                             .child(dlg.open_settings),
                     ),
@@ -312,6 +340,21 @@ impl Render for PermissionDialogView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_guide_respects_startup_and_snap_preferences() {
+        let mut config = pinpaste_core::config::AppConfig::default();
+        config.snip.auto_detect_ui_elements = true;
+        assert!(should_offer_accessibility(&config));
+        config.general.accessibility_guide_seen = true;
+        assert!(!should_offer_accessibility(&config));
+        config.general.accessibility_guide_seen = false;
+        config.general.check_permissions_on_start = false;
+        assert!(!should_offer_accessibility(&config));
+        config.general.check_permissions_on_start = true;
+        config.snip.auto_detect_ui_elements = false;
+        assert!(!should_offer_accessibility(&config));
+    }
 
     #[test]
     fn drag_offers_the_running_bundle_as_one_directory() {

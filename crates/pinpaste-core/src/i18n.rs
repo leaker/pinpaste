@@ -342,6 +342,8 @@ pub struct PermissionDialogStrings {
     pub body: String,
     pub drag_body: String,
     pub drag_hint: String,
+    pub accessibility_body: String,
+    pub accessibility_drag_hint: String,
     pub open_settings: String,
     pub later: String,
 }

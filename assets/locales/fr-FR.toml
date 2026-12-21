@@ -193,6 +193,8 @@ hotkey_conflict = "Conflit de raccourci global"
 hotkey_conflict_hint = "Modifiez dans Préférences → Raccourcis"
 
 [permission_dialog]
+accessibility_body = "Activez PinPaste dans Réglages Système, sous Accessibilité, pour sélectionner les boutons et les champs au survol pendant la capture. La sélection manuelle reste possible sans autorisation."
+accessibility_drag_hint = "Si PinPaste manque, glissez cette icône dans la liste et activez-le."
 title = "Autorisation Enregistrement de l’écran requise"
 body = "PinPaste a besoin de l’autorisation Enregistrement de l’écran pour capturer d’autres fenêtres. Ouvrez Réglages Système et activez PinPaste. Cette fenêtre se fermera automatiquement une fois l’autorisation active."
 drag_body = "Ouvrez Réglages Système et activez Enregistrement de l’écran pour PinPaste. S’il n’apparaît pas dans la liste, faites glisser l’icône ci-dessous dans la liste, puis activez le bouton. Cette fenêtre se fermera automatiquement une fois l’autorisation active."

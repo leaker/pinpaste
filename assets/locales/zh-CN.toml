@@ -193,6 +193,8 @@ hotkey_conflict = "部分全局热键冲突"
 hotkey_conflict_hint = "请在偏好设置 → 热键中调整"
 
 [permission_dialog]
+accessibility_body = "开启后，截图时把鼠标移到按钮或输入框上，就能自动框选它。请在系统设置的「辅助功能」中打开 PinPaste。跳过也能手动框选。"
+accessibility_drag_hint = "列表里没有 PinPaste？把图标拖进去，再打开开关。"
 title = "需要屏幕录制权限"
 body = "PinPaste 需要「屏幕录制」权限才能截取其他应用窗口的内容。点击下方按钮打开系统设置并勾选 PinPaste，授权生效后此窗口会自动关闭。"
 drag_body = "打开系统设置，开启 PinPaste 的屏幕录制权限。如果列表里没有 PinPaste，把下方图标拖进列表，再打开开关。授权生效后此窗口会自动关闭。"

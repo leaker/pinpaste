@@ -193,6 +193,8 @@ hotkey_conflict = "Conflicto de atajo global"
 hotkey_conflict_hint = "Ajústalo en Preferencias → Atajos"
 
 [permission_dialog]
+accessibility_body = "Activa PinPaste en Accesibilidad en Ajustes del Sistema para seleccionar botones y campos al pasar el cursor durante la captura. Sin permiso puedes seleccionar el área a mano."
+accessibility_drag_hint = "Si no aparece, arrastra el icono a la lista y activa PinPaste."
 title = "Permiso de grabación de pantalla requerido"
 body = "PinPaste necesita permiso de Grabación de pantalla para capturar otras ventanas. Abre Ajustes del Sistema y activa PinPaste. Esta ventana se cerrará automáticamente cuando el permiso surta efecto."
 drag_body = "Abre Ajustes del Sistema y activa Grabación de pantalla para PinPaste. Si no aparece en la lista, arrastra el icono de abajo a la lista y activa el interruptor. Esta ventana se cerrará automáticamente cuando el permiso surta efecto."

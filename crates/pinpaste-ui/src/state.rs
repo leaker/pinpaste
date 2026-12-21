@@ -95,29 +95,49 @@ impl AppStore {
     }
 
     pub fn open_or_focus_permission_dialog(cx: &mut App) {
+        Self::show_permission_guide(PermissionKind::ScreenRecording, cx);
+    }
+
+    pub(crate) fn offer_accessibility_guide(cx: &mut App) {
+        let config = &cx.global::<AppStore>().config.read(cx).config;
+        if cfg!(all(target_os = "macos", not(feature = "mas")))
+            && crate::permission_dialog::should_offer_accessibility(config)
+            && cx
+                .global::<AppServices>()
+                .platform
+                .permissions
+                .check(PermissionKind::Accessibility)
+                == PermissionState::Denied
+        {
+            Self::show_permission_guide(PermissionKind::Accessibility, cx);
+        }
+    }
+
+    pub(crate) fn show_permission_guide(kind: PermissionKind, cx: &mut App) {
         let existing = cx.global::<AppStore>().permission_window;
         if let Some(handle) = existing {
             let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
-            let still_open = cx.update_window(handle.into(), |_, _, _| ()).is_ok();
-            if still_open {
-                cx.activate(true);
-                gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
-                    let _ = ext.focus_window(raw);
-                });
-                return;
+            if let Ok(view) = handle.read(cx) {
+                if view.kind == kind {
+                    cx.activate(true);
+                    gpui_compat::schedule_native_window_op(handle.into(), cx, move |raw| {
+                        let _ = ext.focus_window(raw);
+                    });
+                    return;
+                }
+                gpui_compat::close_windows_deferred(vec![handle.into()], cx);
             }
         }
 
-        let title = cx
-            .global::<AppStore>()
-            .config
-            .read(cx)
-            .strings
-            .permission_dialog
-            .title
-            .clone();
+        let strings = &cx.global::<AppStore>().config.read(cx).strings;
+        let title = match kind {
+            PermissionKind::ScreenRecording => strings.permission_dialog.title.clone(),
+            PermissionKind::Accessibility => strings.settings.perm_accessibility.clone(),
+        };
         let options = permission_dialog_window_options(title);
-        let open_task = cx.open_window(options, |_window, cx| cx.new(PermissionDialogView::new));
+        let open_task = cx.open_window(options, move |_window, cx| {
+            cx.new(|cx| PermissionDialogView::new(kind, cx))
+        });
 
         cx.spawn(async move |cx: &mut AsyncApp| {
             if let Ok(handle) = open_task.await {
@@ -126,6 +146,15 @@ impl AppStore {
                     cx.update_global::<AppStore, _>(|store, _| {
                         store.permission_window = Some(handle);
                     });
+                    if kind == PermissionKind::Accessibility {
+                        let config = cx.global::<AppStore>().config.clone();
+                        config.update(cx, |store, _| {
+                            if !store.config.general.accessibility_guide_seen {
+                                store.config.general.accessibility_guide_seen = true;
+                                store.save();
+                            }
+                        });
+                    }
                 });
             }
         })
