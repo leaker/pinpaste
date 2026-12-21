@@ -251,6 +251,7 @@ pub struct SnipCoordinator {
     auto_copy_next_selection: bool,
     replay_on_open: bool,
     history: SnipHistoryStore,
+    history_write: Option<gpui::Task<()>>,
     remembered_style: AnnotationStyle,
     remembered_text_bold: bool,
 }
@@ -266,6 +267,7 @@ impl Default for SnipCoordinator {
             auto_copy_next_selection: false,
             replay_on_open: false,
             history: SnipHistoryStore::default(),
+            history_write: None,
             remembered_style: AnnotationStyle::default(),
             remembered_text_bold: false,
         }
@@ -304,8 +306,18 @@ impl SnipCoordinator {
         self.history.len()
     }
 
-    pub fn set_max_history_items(&mut self, max_items: usize) {
-        self.history.set_max_items(max_items);
+    pub fn update_history(&mut self, max_items: usize, entry: Option<SnipHistoryEntry>, cx: &App) {
+        if let Some(write) = self.history.update(max_items, entry) {
+            let previous = self.history_write.take();
+            self.history_write = Some(cx.background_executor().spawn(async move {
+                if let Some(task) = previous {
+                    task.await;
+                }
+                if let Err(error) = write() {
+                    tracing::error!(%error, "failed to persist screenshot history");
+                }
+            }));
+        }
     }
 
     pub fn take_auto_copy_next_selection(&mut self) -> bool {
@@ -845,9 +857,8 @@ impl SnipCoordinator {
                 Ok((composited, out_scale, png, save_bytes, hist_entry, early_copy_res)) => {
                     if let Some(entry) = hist_entry {
                         cx.update(|cx| {
-                            coord_entity.update(cx, |this, _| {
-                                this.history.set_max_items(max_history);
-                                this.history.push(entry);
+                            coord_entity.update(cx, |this, cx| {
+                                this.update_history(max_history, Some(entry), cx);
                             });
                         });
                     }

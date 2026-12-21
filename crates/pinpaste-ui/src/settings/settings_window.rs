@@ -222,7 +222,7 @@ impl SettingsWindowView {
                 SettingsScrubberId::MaxHistory => {
                     let mh = val.round().clamp(5.0, 100.0) as usize;
                     store.config.snip.max_history_items = mh;
-                    next_max_history = Some(mh);
+                    next_max_history = persist.then_some(mh);
                 }
                 SettingsScrubberId::PinDefaultOpacity => {
                     store.config.pin.default_opacity = (val / 100.0).clamp(0.10, 1.0);
@@ -241,7 +241,7 @@ impl SettingsWindowView {
         });
         if let Some(mh) = next_max_history {
             let snip = cx.global::<AppStore>().snip.clone();
-            snip.update(cx, |s, _| s.set_max_history_items(mh));
+            snip.update(cx, |s, cx| s.update_history(mh, None, cx));
         }
     }
 
@@ -302,8 +302,13 @@ impl SettingsWindowView {
         match self.scrubber.finish_pointer() {
             ScrubPointerEnd::None => {}
             ScrubPointerEnd::EnteredTyping(_) => cx.notify(),
-            ScrubPointerEnd::FinishedDrag(_) => {
+            ScrubPointerEnd::FinishedDrag(id) => {
                 self.config.read(cx).save();
+                if id == SettingsScrubberId::MaxHistory {
+                    let max_items = self.config.read(cx).config.snip.max_history_items;
+                    let snip = cx.global::<AppStore>().snip.clone();
+                    snip.update(cx, |s, cx| s.update_history(max_items, None, cx));
+                }
                 cx.notify();
             }
         }
@@ -393,7 +398,7 @@ impl SettingsWindowView {
 
         if max_hist_changed {
             let snip = cx.global::<AppStore>().snip.clone();
-            snip.update(cx, |s, _| s.set_max_history_items(max_hist));
+            snip.update(cx, |s, cx| s.update_history(max_hist, None, cx));
         }
 
         if backup_turned_on {
@@ -507,7 +512,7 @@ impl SettingsWindowView {
                 },
             ) {
                 ScrubKeyOutcome::LiveUpdate(id, val) => {
-                    self.apply_scrubber_value(id, val, true, cx);
+                    self.apply_scrubber_value(id, val, false, cx);
                 }
                 ScrubKeyOutcome::Committed(id, val) => {
                     self.apply_scrubber_value(id, val, true, cx);
@@ -2022,6 +2027,7 @@ impl Render for SettingsWindowView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

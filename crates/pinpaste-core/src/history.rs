@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -15,20 +16,23 @@ struct HistoryIndexFile {
 pub struct SnipHistoryStore {
     dir: PathBuf,
     max_items: usize,
-    entries: Vec<SnipHistoryEntry>,
+    entries: Vec<Arc<SnipHistoryEntry>>,
     cursor: Option<usize>,
 }
 
 impl SnipHistoryStore {
     pub fn load(dir: PathBuf, max_items: usize) -> Self {
         let index_path = dir.join("index.toml");
-        let entries = fs::read_to_string(&index_path)
+        let index = fs::read_to_string(&index_path)
             .ok()
-            .and_then(|s| toml::from_str::<HistoryIndexFile>(&s).ok())
+            .and_then(|s| toml::from_str::<HistoryIndexFile>(&s).ok());
+
+        let entries = index
             .map(|idx| {
                 idx.entries
                     .into_iter()
                     .filter(|e| e.image_path.exists())
+                    .map(Arc::new)
                     .collect()
             })
             .unwrap_or_default();
@@ -39,12 +43,7 @@ impl SnipHistoryStore {
             entries,
             cursor: None,
         };
-        let before_len = store.entries.len();
-        store.trim_overflow();
-        store.sweep_orphan_files();
-        if store.entries.len() != before_len {
-            store.persist_index();
-        }
+        store.set_max_items(max_items);
         store
     }
 
@@ -61,16 +60,59 @@ impl SnipHistoryStore {
     }
 
     pub fn set_max_items(&mut self, max_items: usize) {
-        self.max_items = max_items.max(1);
-        self.trim_overflow();
-        self.persist_index();
+        if let Some(write) = self.update(max_items, None) {
+            let _ = write();
+        }
     }
 
     pub fn push(&mut self, entry: SnipHistoryEntry) {
-        self.entries.push(entry);
-        self.trim_overflow();
-        self.cursor = None;
-        self.persist_index();
+        if let Some(write) = self.update(self.max_items, Some(entry)) {
+            let _ = write();
+        }
+    }
+
+    /// Update navigation immediately. Run the returned writes in order, off the UI thread.
+    pub fn update(
+        &mut self,
+        max_items: usize,
+        entry: Option<SnipHistoryEntry>,
+    ) -> Option<impl FnOnce() -> std::io::Result<()> + Send + 'static + use<>> {
+        self.max_items = max_items.max(1);
+        if let Some(entry) = entry {
+            self.entries.push(Arc::new(entry));
+            self.cursor = None;
+        } else if self.entries.len() <= self.max_items {
+            return None;
+        }
+        let excess = self.entries.len().saturating_sub(self.max_items);
+        let evicted: Vec<_> = self.entries.drain(..excess).collect();
+        self.cursor = self.cursor.and_then(|idx| idx.checked_sub(excess));
+        let dir = self.dir.clone();
+        let entries = self.entries.clone();
+        Some(move || {
+            #[derive(Serialize)]
+            struct Index<'a> {
+                entries: Vec<&'a SnipHistoryEntry>,
+            }
+            let payload = Index {
+                entries: entries.iter().map(Arc::as_ref).collect(),
+            };
+            let body = toml::to_string(&payload).map_err(std::io::Error::other)?;
+            fs::create_dir_all(&dir)?;
+            let path = dir.join("index.toml");
+            let tmp = path.with_extension("toml.tmp");
+            fs::write(&tmp, body)?;
+            fs::rename(&tmp, &path)?;
+            // Never infer ownership from a filename or a missing/corrupt index.
+            for old in evicted {
+                if old.image_path.parent() == Some(dir.as_path())
+                    && !entries.iter().any(|e| e.image_path == old.image_path)
+                {
+                    let _ = fs::remove_file(&old.image_path);
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Move backward to an older screenshot in history (Snipaste `,` shortcut).
@@ -84,7 +126,7 @@ impl SnipHistoryStore {
             Some(i) => i - 1,
         };
         self.cursor = Some(next_idx);
-        self.entries.get(next_idx)
+        self.entries.get(next_idx).map(Arc::as_ref)
     }
 
     /// Move forward to a newer screenshot in history (Snipaste `.` shortcut).
@@ -96,58 +138,11 @@ impl SnipHistoryStore {
         }
         let next_idx = idx + 1;
         self.cursor = Some(next_idx);
-        self.entries.get(next_idx)
+        self.entries.get(next_idx).map(Arc::as_ref)
     }
 
     pub fn reset_cursor(&mut self) {
         self.cursor = None;
-    }
-
-    fn trim_overflow(&mut self) {
-        while self.entries.len() > self.max_items {
-            let removed = self.entries.remove(0);
-            let _ = fs::remove_file(&removed.image_path);
-            if let Some(cur) = self.cursor {
-                self.cursor = cur.checked_sub(1);
-            }
-        }
-        if let Some(cur) = self.cursor
-            && cur >= self.entries.len()
-        {
-            self.cursor = None;
-        }
-    }
-
-    fn sweep_orphan_files(&self) {
-        let Ok(read_dir) = fs::read_dir(&self.dir) else {
-            return;
-        };
-        for entry in read_dir.flatten() {
-            let path = entry.path();
-            let is_snip_png = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("snip_") && n.ends_with(".png"));
-            if is_snip_png && !self.entries.iter().any(|e| e.image_path == path) {
-                let _ = fs::remove_file(&path);
-            }
-        }
-    }
-
-    fn persist_index(&self) {
-        if fs::create_dir_all(&self.dir).is_err() {
-            return;
-        }
-        let payload = HistoryIndexFile {
-            entries: self.entries.clone(),
-        };
-        if let Ok(body) = toml::to_string_pretty(&payload) {
-            let path = self.dir.join("index.toml");
-            let tmp = path.with_extension("toml.tmp");
-            if fs::write(&tmp, body).is_ok() {
-                let _ = fs::rename(&tmp, &path);
-            }
-        }
     }
 }
 
@@ -177,11 +172,26 @@ mod tests {
             });
         }
         assert_eq!(store.len(), 2);
+        let mut store = SnipHistoryStore::load(dir.clone(), 2);
+        assert_eq!(store.len(), 2);
         assert_eq!(store.step_prev().unwrap().id, 3);
         assert_eq!(store.step_prev().unwrap().id, 2);
         assert_eq!(store.step_next().unwrap().id, 3);
         assert!(store.step_next().is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_index_does_not_destroy_screenshots() {
+        let dir = std::env::temp_dir().join(format!("pinpaste_corrupt_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("snip_123.png");
+        fs::write(&image, b"image").unwrap();
+        fs::write(dir.join("index.toml"), "[[").unwrap();
+        let _store = SnipHistoryStore::load(dir.clone(), 5);
+        let preserved = image.exists();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(preserved);
     }
 }
