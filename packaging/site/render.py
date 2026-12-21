@@ -51,13 +51,17 @@ def catalog():
     return texts
 
 
+def download_name(item):
+    return item.spec.filename("").replace("--", "-").replace("__", "_")
+
+
 def downloads(t, packages):
     stores = release.published_stores()
     links = [
         f'<a class="primary" href="{url}">{label}</a>' for label, url in stores.items()
     ]
     if packages:
-        base = f"{REPO}/releases/download/v{VERSION}"
+        base = "/download"
         links.append('<div class="packages">')
         for os_id, title in [("macos", "macOS"), ("windows", "Windows"), ("linux", "Linux")]:
             links.append(f'<article><h3>{title}</h3>')
@@ -69,22 +73,21 @@ def downloads(t, packages):
                 for item in packages:
                     if (item.spec.platform, item.spec.arch) != (os_id, arch):
                         continue
-                    name = escape(item.filename)
+                    name = escape(download_name(item))
                     label = next(label for suffix, label in [
                         ("setup.exe", t["installer"]), ("portable.zip", t["portable"]),
                         (".dmg", "DMG"), (".app.zip", "ZIP"), (".deb", "DEB"),
                         (".AppImage", "AppImage"), (".tar.gz", "tar.gz"),
                     ] if name.endswith(suffix))
-                    size = release.format_size(item.size_bytes)
                     recommended = ""
                     if name.endswith(("setup.exe", ".dmg", ".AppImage")):
                         recommended = (
                             f' data-package="{os_id}-{arch}"'
-                            f' data-description="{title} · {cpu} · {label} · {size}"'
+                            f' data-description="{title} · {cpu} · {label}"'
                         )
                     links.append(
                         f'<a download href="{base}/{name}"{recommended} aria-label="{title} {cpu} {label}">'
-                        f'{label} <small>{size}</small></a>'
+                        f'{label}</a>'
                     )
             if os_id == "windows":
                 links.append(f'<p>{t["unsigned"]}</p>')
@@ -111,7 +114,7 @@ def hero_downloads(t, packages):
 
 def content(lang, page, t, media, packages):
     if packages:
-        t = {**t, "get": f'{t["download"]} v{VERSION}'}
+        t = {**t, "get": t["download"]}
 
     def section(key, body=None):
         return f"<section><h2>{t[key]}</h2><p>{t[body or key + 'Text']}</p></section>"
@@ -221,19 +224,24 @@ open target/bundle/PinPaste.app</pre></details></section>"""
 VERSION = release.read_workspace_version(ROOT)
 
 
-def main():
-    texts = catalog()
-    packages = []
+def load_packages():
     manifest = os.environ.get("PINPASTE_SITE_MANIFEST")
     published = HERE / "published" / "build-manifest.json"
-    if manifest or published.is_file():
-        _, packages = release.load_and_validate_manifest(
-            Path(manifest) if manifest else published,
-            expected_workspace_version=VERSION,
-            verify_files=bool(manifest),
-            require_signature=True,
-            public_key_hex_path=ROOT / "crates/pinpaste-platform/src/update-public.hex",
-        )
+    if not (manifest or published.is_file()):
+        return []
+    _, packages = release.load_and_validate_manifest(
+        Path(manifest) if manifest else published,
+        expected_workspace_version=VERSION if manifest else None,
+        verify_files=bool(manifest),
+        require_signature=True,
+        public_key_hex_path=ROOT / "crates/pinpaste-platform/src/update-public.hex",
+    )
+    return packages
+
+
+def main():
+    texts = catalog()
+    packages = load_packages()
     source = ROOT / "site"
     release.clean_os_junk(source)
     if OUT.exists():

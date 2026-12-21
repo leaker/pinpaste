@@ -55,14 +55,22 @@ def make_synthetic_manifest(
 
 class LocaleParityTests(unittest.TestCase):
     def test_published_downloads_in_every_language(self):
+        import os
+        from unittest.mock import patch
         import render
 
-        _, packages = build_site.load_and_validate_manifest(
+        manifest_version, packages = build_site.load_and_validate_manifest(
             SCRIPT_DIR / "published/build-manifest.json",
-            expected_workspace_version=render.VERSION,
+            expected_workspace_version=None,
             require_signature=True,
             public_key_hex_path=render.ROOT / "crates/pinpaste-platform/src/update-public.hex",
         )
+        media = {
+            "alpine": "",
+            "primary": "",
+            **{key: "" for key in render.FEATURE_ICONS},
+            **{key + "_icon": "" for key in render.FEATURE_ICONS},
+        }
         for lang, text in render.catalog().items():
             with self.subTest(lang=lang):
                 hero = render.hero_downloads(text, packages)
@@ -71,18 +79,73 @@ class LocaleParityTests(unittest.TestCase):
                 self.assertEqual(hero.count('class="primary"'), 1)
                 self.assertIn('id="other-versions" href="#downloads" hidden', hero)
                 self.assertNotIn('type="radio"', hero)
+                body = render.content(lang, "", text, {**media, "toolbar": {lang: ""}}, packages)
+                self.assertIn(f'data-label="{text["download"]}"', body)
+                self.assertIn(f'<h2>{text["download"]}</h2>', body)
+                self.assertNotIn(f"v{render.VERSION}", body)
+                self.assertNotIn(f"v{manifest_version}", body)
                 html = render.downloads(text, packages)
                 self.assertEqual(html.count('data-package="'), 6)
+                self.assertIn('href="/download/PinPaste-macos-arm64.dmg"', html)
+                self.assertIn('href="/download/pinpaste_amd64.deb"', html)
+                self.assertIn('href="/download/SHA256SUMS.txt"', html)
+                self.assertNotIn("/releases/download/", html)
+                self.assertNotIn("<small>", html)
                 for item in packages:
+                    name = render.download_name(item)
+                    href = f"/download/{name}"
+                    self.assertNotIn("--", name)
+                    self.assertNotIn("__", name)
+                    self.assertNotIn(manifest_version, name)
+                    self.assertNotIn(item.filename, html)
+                    self.assertNotIn(build_site.format_size(item.size_bytes), html)
+                    self.assertEqual(html.count(f'href="{href}"'), 1)
                     if item.filename.endswith(("setup.exe", ".dmg", ".AppImage")):
                         key = f"{item.spec.platform}-{item.spec.arch}"
-                        self.assertIn(f'/{item.filename}" data-package="{key}"', html)
+                        self.assertIn(f'href="{href}" data-package="{key}" data-description="', html)
                 self.assertIn(text["unsigned"], html)
                 self.assertNotIn(text["soon"], html)
-                base = f"{render.REPO}/releases/download/v{render.VERSION}/"
-                for item in packages:
-                    self.assertEqual(html.count(base + item.filename + '"'), 1)
-                self.assertIn(base + "SHA256SUMS.txt", html)
+
+        # Ensure download links remain correct for a different manifest version (e.g. 1.0.1).
+        with tempfile.TemporaryDirectory(prefix="pinpaste-site-ver-") as tmp:
+            mpath = make_synthetic_manifest(pathlib.Path(tmp), version="1.0.1")
+            _, bumped = build_site.load_and_validate_manifest(mpath, expected_workspace_version="1.0.1")
+            en_html = render.downloads(render.catalog()["en"], bumped)
+            self.assertIn('href="/download/PinPaste-macos-arm64.dmg"', en_html)
+            self.assertIn('href="/download/pinpaste_amd64.deb"', en_html)
+            self.assertNotIn("1.0.1", en_html)
+
+        # Normal build decouples published manifest version from workspace version while verifying signature.
+        env_without_manifest = {k: v for k, v in os.environ.items() if k != "PINPASTE_SITE_MANIFEST"}
+        with patch.dict(os.environ, env_without_manifest, clear=True), patch.object(render, "VERSION", "9.9.9"):
+            loaded = render.load_packages()
+            self.assertEqual(len(loaded), 14)
+
+        # Explicit manifest still validates workspace version.
+        env_with_manifest = {
+            **env_without_manifest,
+            "PINPASTE_SITE_MANIFEST": str(SCRIPT_DIR / "published/build-manifest.json"),
+        }
+        with patch.dict(os.environ, env_with_manifest, clear=True), patch.object(render, "VERSION", "9.9.9"):
+            with self.assertRaisesRegex(ValueError, "does not match Cargo.toml version"):
+                render.load_packages()
+
+        # Tampered published manifest still fails Ed25519 signature verification even without workspace version check.
+        with tempfile.TemporaryDirectory(prefix="pinpaste-site-pub-sig-") as tmp:
+            tmp_here = pathlib.Path(tmp)
+            pub_dir = tmp_here / "published"
+            pub_dir.mkdir()
+            src_manifest = SCRIPT_DIR / "published/build-manifest.json"
+            src_sig = SCRIPT_DIR / "published/build-manifest.json.sig"
+            (pub_dir / "build-manifest.json").write_bytes(src_manifest.read_bytes() + b"\n")
+            (pub_dir / "build-manifest.json.sig").write_bytes(src_sig.read_bytes())
+            with (
+                patch.dict(os.environ, env_without_manifest, clear=True),
+                patch.object(render, "HERE", tmp_here),
+                patch.object(render, "VERSION", "9.9.9"),
+            ):
+                with self.assertRaisesRegex(ValueError, "Ed25519 signature verification failed"):
+                    render.load_packages()
 
     def test_app_and_packages_match_site_languages(self):
         root = SCRIPT_DIR.parents[1]
@@ -190,6 +253,9 @@ class SiteBuildAndVerifyTests(unittest.TestCase):
                 [
                     "--mode",
                     "staged",
+                    # The archived landing page is independent of the current build.
+                    "--version",
+                    re.search(r'class="version-chip">v([0-9.]+)<', original_html)[1],
                     "--template",
                     str(release_html_path),
                     "--output",

@@ -174,3 +174,17 @@ For every deployment with public binaries, export `PINPASTE_SITE_MANIFEST`
 pointing to the signed build-manifest.json beside its detached signature
 and the 14 approved files. The build verifies them locally. Only links
 and hashes go into the pages.
+
+## Permanent website download links
+
+The localized site uses stable paths such as `/download/PinPaste-macos-arm64.dmg`.
+Publish all 14 packages, checksums, and both signed manifest files in the draft
+before marking a stable release Latest. The Worker verifies the latest manifest
+and refreshes the selection on demand every five minutes per edge location.
+A normal version bump requires no website build or deployment.
+
+If verification fails, the Worker uses the last verified selection for up to
+24 hours, then the signed baseline under `packaging/site/published/`. Keep that
+release available. Refresh the baseline when deploying other site changes.
+Changes to filenames, package formats or signing keys require a coordinated
+Worker update. Run `npm run build && npm test` before deploying.

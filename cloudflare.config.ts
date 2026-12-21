@@ -10,7 +10,7 @@ export default defineConfig({
     entrypoint: "packaging/site/worker.js",
     env: { ASSETS: bindings.assets() },
     assets: {
-      runWorkerFirst: ["/", "/privacy", "/privacy/", "/support", "/support/"],
+      runWorkerFirst: ["/download/*", "/", "/privacy", "/privacy/", "/support", "/support/"],
       notFoundHandling: "none",
     },
   },

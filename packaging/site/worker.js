@@ -1,8 +1,10 @@
+import { download } from "./download.js";
 import languages from "./languages.json" with { type: "json" };
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/download/")) return download(request);
     if (!/^\/(?:privacy\/?|support\/?)?$/.test(url.pathname)) {
       const asset = await env.ASSETS.fetch(request);
       return asset.status === 404

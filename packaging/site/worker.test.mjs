@@ -88,6 +88,7 @@ test("all published pages link back to every translation and have canonical URLs
         );
       }
       for (const [, src] of html.matchAll(/(?:src|href)="(\/[^"]*)"/g)) {
+        if (src.startsWith("/download/")) continue;
         assert.ok(fs.existsSync("dist" + src.split("#")[0]), src);
       }
     }
@@ -198,4 +199,46 @@ test("one primary button links directly to the matching signed-manifest package"
       assert.equal(other.hidden, false);
     }
   }
+});
+
+import { checkRelease } from "./download.js";
+import published from "./published/build-manifest.json" with { type: "json" };
+
+test("permanent routes accept only complete stable releases", () => {
+  const future = JSON.parse(JSON.stringify(published).replaceAll(published.version, "10.0.0"));
+  assert.equal(checkRelease(future), "10.0.0");
+  assert.throws(() => checkRelease({ ...future, version: "10.0.0-beta" }));
+  assert.throws(() => checkRelease({ ...future, artifacts: future.artifacts.slice(1) }));
+});
+
+test("all download routes use verified metadata, including in an outage", async t => {
+  const manifest = "packaging/site/published/build-manifest.json";
+  const remote = t.mock.method(globalThis, "fetch", async url =>
+    new Response(fs.readFileSync(manifest + (url.endsWith(".sig") ? ".sig" : ""))));
+  const responses = new Map();
+  globalThis.caches = { default: {
+    match: async key => responses.get(key)?.clone(),
+    put: async (key, response) => responses.set(key, response),
+  }};
+  t.after(() => { delete globalThis.caches; });
+  const links = [...fs.readFileSync("dist/en/index.html", "utf8").matchAll(/href="(\/download\/[^"]+)"/g)];
+  assert.equal(links.length, 15);
+  const root = "https://github.com/leaker/pinpaste/releases/download/v" + published.version + "/";
+  const expected = new Set([...published.artifacts.map(a => a.filename), "SHA256SUMS.txt"]);
+  for (const [, path] of links) {
+    const res = await worker.fetch(new Request(base + path + "?ref=test"), env);
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+    const dest = res.headers.get("Location");
+    assert.ok(dest.startsWith(root) && expected.delete(dest.slice(root.length)), dest);
+  }
+  assert.equal(expected.size, 0);
+  assert.equal(remote.mock.callCount(), 2);
+  assert.equal(responses.size, 1);
+  responses.clear();
+  remote.mock.mockImplementation(async () => new Response("invalid"));
+  const req = new Request(base + "/download/PinPaste-macos-arm64.dmg", { method: "HEAD" });
+  assert.equal((await worker.fetch(req, env)).headers.get("Location"), root + "PinPaste-" + published.version + "-macos-arm64.dmg");
+  assert.equal(responses.size, 0);
+  assert.equal((await worker.fetch(new Request(base + "/download/unknown"), env)).status, 404);
 });
