@@ -419,7 +419,7 @@ async fn capture_all(
 
     // Close settings and restore ZhCn + Dark
     cx.update(|cx| {
-        if let Some(h) = cx.update_global::<AppStore, _>(|s, _| s.settings_window.take()) {
+        if let Some(h) = cx.global::<AppStore>().settings_window {
             gpui_compat::close_windows_deferred(vec![h.into()], cx);
         }
         config_store.update(cx, |s, cx| {

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, AppContext, AsyncApp, BorrowAppContext};
+use gpui::{App, AppContext, AsyncApp};
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationId, AnnotationItem, AnnotationLayer, AnnotationStyle,
     AnnotationTool,
@@ -1739,12 +1739,15 @@ async fn run_all_passes(
         }
         // Close settings window cleanly
         cx.update(|cx| {
-            let handle = cx.update_global::<AppStore, _>(|s, _| s.settings_window.take());
+            let handle = cx.global::<AppStore>().settings_window;
             if let Some(h) = handle {
                 gpui_compat::close_windows_deferred(vec![h.into()], cx);
             }
         });
         let after_settings_close = wait_for_window_count(cx, 0, 1500).await;
+        if cx.update(|cx| cx.global::<AppStore>().settings_window.is_some()) {
+            return Err("S10: closed settings window still tracked".into());
+        }
         if !after_settings_close.is_empty() {
             return Err(format!(
                 "S10: Settings window leaked after close: {after_settings_close:?}"

@@ -463,6 +463,9 @@ pub fn native_window_number(handle: RawWindowHandle) -> PlatformResult<isize> {
 
 pub fn focus_window(handle: RawWindowHandle) -> PlatformResult<()> {
     let (view, window) = ns_view_and_window(handle)?;
+    if window.isMiniaturized() {
+        window.deminiaturize(None);
+    }
     if !window.isKeyWindow() {
         let _ = window.makeFirstResponder(Some(view));
         window.makeKeyAndOrderFront(None);

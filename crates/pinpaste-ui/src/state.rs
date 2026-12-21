@@ -161,6 +161,20 @@ impl AppStore {
         .detach();
     }
 
+    // Both the native close control and the in-window button end up here.
+    // Minimizing or switching apps must leave the Dock entry intact.
+    pub(crate) fn on_window_closed(cx: &mut App, id: gpui::WindowId) {
+        if cx
+            .try_global::<Self>()
+            .and_then(|store| store.settings_window)
+            .is_some_and(|handle| handle.window_id() == id)
+        {
+            cx.update_global::<Self, _>(|store, _| store.settings_window = None);
+            #[cfg(target_os = "macos")]
+            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+        }
+    }
+
     pub fn open_or_focus_settings(cx: &mut App) {
         let existing = cx.global::<AppStore>().settings_window;
         if let Some(handle) = existing {
@@ -192,10 +206,15 @@ impl AppStore {
         cx.spawn(async move |cx: &mut AsyncApp| {
             if let Ok(handle) = open_task.await {
                 cx.update(|cx| {
-                    cx.activate(true);
+                    if handle.read(cx).is_err() {
+                        return;
+                    }
                     cx.update_global::<AppStore, _>(|store, _| {
                         store.settings_window = Some(handle);
                     });
+                    #[cfg(target_os = "macos")]
+                    cx.set_activation_policy(gpui::ActivationPolicy::Regular);
+                    cx.activate(true);
                 });
             }
         })

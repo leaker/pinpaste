@@ -13,9 +13,21 @@ use pinpaste_core::snip::BgraFrame;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub fn run_application(on_ready: impl FnOnce(&mut App) + 'static) {
-    gpui_platform::application()
-        .with_assets(crate::icons::PinPasteAssets)
-        .run(on_ready);
+    let app = gpui_platform::application().with_assets(crate::icons::PinPasteAssets);
+    #[cfg(target_os = "macos")]
+    app.on_reopen(|cx| {
+        if cx
+            .try_global::<crate::state::AppStore>()
+            .is_some_and(|store| store.settings_window.is_some())
+        {
+            crate::state::AppStore::open_or_focus_settings(cx);
+        }
+    });
+    app.run(move |cx| {
+        cx.on_window_closed(crate::state::AppStore::on_window_closed)
+            .detach();
+        on_ready(cx);
+    });
 }
 
 /// Build display-local GPUI `WindowOptions` targeting a specific physical monitor.

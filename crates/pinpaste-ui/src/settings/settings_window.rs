@@ -2330,9 +2330,6 @@ impl Render for SettingsWindowView {
                                 .text_color(palette.text_primary)
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                    cx.update_global::<AppStore, _>(|store, _| {
-                                        store.settings_window = None;
-                                    });
                                     gpui_compat::close_windows_deferred(
                                         vec![window.window_handle()],
                                         cx,
