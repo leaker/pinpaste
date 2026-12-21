@@ -9,7 +9,7 @@ Validates:
 - Zero broken internal anchors or missing local routes (`/`, `/privacy/`, `/support/`)
 - No premature App Store / Microsoft Store claims or links
 - Mode policy:
-  - `staged` (default): 0 binary/release `<a href>` links, all 14 package specs cataloged
+  - `staged` (default): 0 binary/release `<a href>` links, no placeholder package names
   - `release`: 14 static verified `x64` & `ARM64` download links, sizes, and SHA-256 checksums
 """
 
@@ -486,7 +486,9 @@ def verify_site(
         manifest_artifacts = {a.filename: a for a in m_list}
 
     expected_pkg_map = build_site.expected_filenames(version)
-    if set(inspector.pkg_filenames) != set(expected_pkg_map.keys()) or len(inspector.pkg_filenames) != 14:
+    if mode == "staged" and inspector.pkg_filenames:
+        errors.append("Pre-release homepage must not display pending package names")
+    if mode == "release" and (set(inspector.pkg_filenames) != set(expected_pkg_map) or len(inspector.pkg_filenames) != 14):
         errors.append(
             f"Expected exactly 14 package filenames for v{version}, found {len(inspector.pkg_filenames)}: {inspector.pkg_filenames}"
         )

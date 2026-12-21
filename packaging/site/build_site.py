@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Build PinPaste static homepage downloads block and sync local site assets.
 
-By default (`--mode staged`), renders the 14-package catalog (x64 and ARM64 across
-macOS, Windows, and Linux) without clickable binary download links so unpublished
-releases never expose dead links.
+The pre-release homepage shows source instructions without pending packages.
 
 Live static download links, exact file sizes, and SHA-256 digests are emitted ONLY
 when `--mode release` is explicitly specified together with a verified local
@@ -509,25 +507,19 @@ def render_downloads_block(
                 '      <div class="release-notice release-notice--staged" role="status">',
                 '        <div class="release-notice-badge">',
                 '          <span class="notice-dot notice-dot--staged" aria-hidden="true"></span>',
-                f'          <span data-lang-only="zh" lang="zh-Hans">v{esc_ver} 发布准备中 · 暂未公开挂载安装包链接</span>',
-                f'          <span data-lang-only="en" lang="en">v{esc_ver} Release Preparation · Prebuilt Binary Links Disabled</span>',
+                f'          <span data-lang-only="zh" lang="zh-Hans">v{esc_ver} 即将推出</span>',
+                f'          <span data-lang-only="en" lang="en">v{esc_ver} Coming soon</span>',
                 "        </div>",
                 '        <p data-lang-only="zh" lang="zh-Hans">',
-                f"          PinPaste v{esc_ver} 尚未公开发布。为严格避免失效死链，下方 14 个 <code>x64</code> 与 <code>ARM64</code> 目标安装包仅展示构建规格与目标文件名；待全部平台构建与签名校验完成后，再通过本地发布清单生成静态下载直链与 SHA-256 校验值。现在可直接使用下方命令从源码本地构建。",
+                "          各平台版本上线后，你可以在这里直接获取。现在也可以从 GitHub 下载源码，自行构建。",
                 "        </p>",
                 '        <p data-lang-only="en" lang="en">',
-                f"          PinPaste v{esc_ver} is not publicly released yet. To guarantee zero dead links, all 14 <code>x64</code> and <code>ARM64</code> target packages below are listed without download links until final release verification completes, at which point static URLs and SHA-256 checksums are generated from the local release manifest. You can build locally from source right below.",
+                "          Each version will appear here as it becomes available. You can already build PinPaste from source on GitHub.",
                 "        </p>",
                 "      </div>",
             ]
         )
-        items_by_platform: dict[str, list[PackageSpec | VerifiedArtifact]] = {
-            "macos": [],
-            "windows": [],
-            "linux": [],
-        }
-        for spec in PACKAGE_SPECS:
-            items_by_platform[spec.platform].append(spec)
+        return "\n".join(lines)
     elif mode == "release":
         if artifacts is None or len(artifacts) != 14 or not base_url:
             raise ValueError("Release mode requires 14 verified artifacts and a normalized base_url")
@@ -579,70 +571,42 @@ def render_downloads_block(
         )
 
         for entry in items_by_platform[plat_key]:
-            if mode == "staged":
-                assert isinstance(entry, PackageSpec)
-                spec = entry
-                fname = spec.filename(version)
-                esc_fname = html.escape(fname, quote=True)
-                lines.extend(
-                    [
-                        f'            <li class="pkg-item pkg-item--staged" data-pkg-arch="{html.escape(spec.arch, quote=True)}">',
-                        '              <div class="pkg-main">',
-                        '                <div class="pkg-title-row">',
-                        f'                  <span class="pkg-arch">{html.escape(spec.arch_badge)}</span>',
-                        f'                  <span class="pkg-format" data-lang-only="zh" lang="zh-Hans">{html.escape(spec.format_zh)}</span>',
-                        f'                  <span class="pkg-format" data-lang-only="en" lang="en">{html.escape(spec.format_en)}</span>',
-                        "                </div>",
-                        f'                <p class="pkg-detail" data-lang-only="zh" lang="zh-Hans">{html.escape(spec.detail_zh)}</p>',
-                        f'                <p class="pkg-detail" data-lang-only="en" lang="en">{html.escape(spec.detail_en)}</p>',
-                        f'                <code class="pkg-filename">{esc_fname}</code>',
-                        "              </div>",
-                        '              <div class="pkg-action">',
-                        '                <span class="pkg-status-pill" aria-disabled="true">',
-                        '                  <span data-lang-only="zh" lang="zh-Hans">待发布</span>',
-                        '                  <span data-lang-only="en" lang="en">Pending</span>',
-                        "                </span>",
-                        "              </div>",
-                        "            </li>",
-                    ]
-                )
-            else:
-                assert isinstance(entry, VerifiedArtifact)
-                spec = entry.spec
-                esc_fname = html.escape(entry.filename, quote=True)
-                href = html.escape(f"{normalized_base}/{entry.filename}", quote=True)
-                esc_size = html.escape(format_size(entry.size_bytes))
-                esc_sha = html.escape(entry.sha256, quote=True)
-                lines.extend(
-                    [
-                        f'            <li class="pkg-item pkg-item--live" data-pkg-arch="{html.escape(spec.arch, quote=True)}">',
-                        '              <div class="pkg-main">',
-                        '                <div class="pkg-title-row">',
-                        f'                  <span class="pkg-arch">{html.escape(spec.arch_badge)}</span>',
-                        f'                  <span class="pkg-format" data-lang-only="zh" lang="zh-Hans">{html.escape(spec.format_zh)}</span>',
-                        f'                  <span class="pkg-format" data-lang-only="en" lang="en">{html.escape(spec.format_en)}</span>',
-                        f'                  <span class="pkg-size" data-size-bytes="{entry.size_bytes}">{esc_size}</span>',
-                        "                </div>",
-                        f'                <p class="pkg-detail" data-lang-only="zh" lang="zh-Hans">{html.escape(spec.detail_zh)}</p>',
-                        f'                <p class="pkg-detail" data-lang-only="en" lang="en">{html.escape(spec.detail_en)}</p>',
-                        f'                <code class="pkg-filename">{esc_fname}</code>',
-                        '                <div class="pkg-checksum">',
-                        f'                  <code class="pkg-sha256" data-sha256="{esc_sha}">SHA-256: {esc_sha}</code>',
-                        f'                  <button type="button" class="copy-sha-btn" data-copy-sha="{esc_sha}">',
-                        '                    <span data-lang-only="zh" lang="zh-Hans">复制</span>',
-                        '                    <span data-lang-only="en" lang="en">Copy</span>',
-                        "                  </button>",
-                        "                </div>",
-                        "              </div>",
-                        '              <div class="pkg-action">',
-                        f'                <a class="pkg-dl-btn" href="{href}" download="{esc_fname}" rel="noopener noreferrer">',
-                        '                  <span data-lang-only="zh" lang="zh-Hans">下载</span>',
-                        '                  <span data-lang-only="en" lang="en">Download</span>',
-                        "                </a>",
-                        "              </div>",
-                        "            </li>",
-                    ]
-                )
+            assert isinstance(entry, VerifiedArtifact)
+            spec = entry.spec
+            esc_fname = html.escape(entry.filename, quote=True)
+            href = html.escape(f"{normalized_base}/{entry.filename}", quote=True)
+            esc_size = html.escape(format_size(entry.size_bytes))
+            esc_sha = html.escape(entry.sha256, quote=True)
+            lines.extend(
+                [
+                    f'            <li class="pkg-item pkg-item--live" data-pkg-arch="{html.escape(spec.arch, quote=True)}">',
+                    '              <div class="pkg-main">',
+                    '                <div class="pkg-title-row">',
+                    f'                  <span class="pkg-arch">{html.escape(spec.arch_badge)}</span>',
+                    f'                  <span class="pkg-format" data-lang-only="zh" lang="zh-Hans">{html.escape(spec.format_zh)}</span>',
+                    f'                  <span class="pkg-format" data-lang-only="en" lang="en">{html.escape(spec.format_en)}</span>',
+                    f'                  <span class="pkg-size" data-size-bytes="{entry.size_bytes}">{esc_size}</span>',
+                    "                </div>",
+                    f'                <p class="pkg-detail" data-lang-only="zh" lang="zh-Hans">{html.escape(spec.detail_zh)}</p>',
+                    f'                <p class="pkg-detail" data-lang-only="en" lang="en">{html.escape(spec.detail_en)}</p>',
+                    f'                <code class="pkg-filename">{esc_fname}</code>',
+                    '                <div class="pkg-checksum">',
+                    f'                  <code class="pkg-sha256" data-sha256="{esc_sha}">SHA-256: {esc_sha}</code>',
+                    f'                  <button type="button" class="copy-sha-btn" data-copy-sha="{esc_sha}">',
+                    '                    <span data-lang-only="zh" lang="zh-Hans">复制</span>',
+                    '                    <span data-lang-only="en" lang="en">Copy</span>',
+                    "                  </button>",
+                    "                </div>",
+                    "              </div>",
+                    '              <div class="pkg-action">',
+                    f'                <a class="pkg-dl-btn" href="{href}" download="{esc_fname}" rel="noopener noreferrer">',
+                    '                  <span data-lang-only="zh" lang="zh-Hans">下载</span>',
+                    '                  <span data-lang-only="en" lang="en">Download</span>',
+                    "                </a>",
+                    "              </div>",
+                    "            </li>",
+                ]
+            )
 
         lines.extend(
             [
@@ -899,7 +863,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.mode == "staged":
         print(
-            f"Built {args.output} in staged mode (v{target_version}, 14 package specs, 0 binary download links)."
+            f"Built {args.output} in staged mode (v{target_version}, 0 binary download links)."
         )
     else:
         print(
