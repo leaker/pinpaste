@@ -93,7 +93,7 @@ fn validate_mac(live: &Path, candidate: &Path, version: &str) -> Result<()> {
             team.len() == 10 && team.bytes().all(|b| b.is_ascii_alphanumeric()),
             "invalid team"
         );
-        verify.arg("-R").arg(format!(r#"anchor apple generic and identifier "dev.pinpaste.app" and certificate leaf[subject.OU] = "{team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"#));
+        verify.arg("-R").arg(format!(r#"=anchor apple generic and identifier "dev.pinpaste.app" and certificate leaf[subject.OU] = "{team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"#));
     }
     ensure!(
         verify.arg(candidate).status()?.success(),
@@ -219,6 +219,26 @@ pub(super) use windows::apply;
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires Developer ID signed apps and ad hoc candidates"]
+    fn developer_id_update_policy() -> Result<()> {
+        let signed = std::path::PathBuf::from(std::env::var("PINPASTE_SIGNED_DIR")?);
+        let candidates = std::path::PathBuf::from(std::env::var("PINPASTE_CANDIDATES_DIR")?);
+        for cpu in ["arm64", "x64"] {
+            let live = signed.join(cpu).join("PinPaste.app");
+            let ad_hoc = candidates.join(cpu).join("PinPaste.app");
+            let version = env!("CARGO_PKG_VERSION");
+            // A pre-notarization bundle may still be rejected by Gatekeeper.
+            // It must first pass the exact Developer ID requirement used at runtime.
+            if let Err(e) = validate_mac(&live, &live, version) {
+                assert_eq!(e.to_string(), "Gatekeeper rejected update");
+            }
+            let error = validate_mac(&live, &ad_hoc, version).unwrap_err();
+            assert_eq!(error.to_string(), "invalid bundle signature");
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires the collected macOS app archives"]
     fn mac_bundle_replacement() -> Result<()> {
