@@ -113,7 +113,7 @@ fn download(base: &str, u: &Update, transfer: &Transfer, dir: &Path) -> Result<P
 }
 
 fn from_patch(
-    base: &str,
+    fetch: impl FnOnce(&Update, &Path) -> Result<PathBuf>,
     u: &Update,
     transfer: &Transfer,
     dir: &Path,
@@ -136,9 +136,12 @@ fn from_patch(
         digest: patch.sha256.clone(),
         ..u.clone()
     };
-    let patch_path = download(base, &delta, transfer, dir)?;
+    // The Linux helper only removes its own files. Drop all patch intermediates
+    // here, including partial output if the delta fails and a full download wins.
+    let scratch = tempfile::tempdir_in(dir)?;
+    let patch_path = fetch(&delta, scratch.path())?;
     transfer.check()?;
-    let output = dir.join("reconstructed");
+    let output = scratch.path().join("reconstructed");
     super::delta::apply(cache, &patch_path, &output, u.size)?;
     ensure!(
         output.metadata()?.len() == u.size && digest(&output)? == u.digest,
@@ -201,8 +204,15 @@ pub fn prepare(update: &Update, transfer: &Transfer, cache_root: &Path) -> Resul
     }
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let old = cache.join(channel.filename(&current, std::env::consts::ARCH)?);
-    let file = from_patch(&base, update, transfer, dir.path(), &old, &index)
-        .or_else(|_| download(&base, update, transfer, dir.path()))?;
+    let file = from_patch(
+        |u, path| download(&base, u, transfer, path),
+        update,
+        transfer,
+        dir.path(),
+        &old,
+        &index,
+    )
+    .or_else(|_| download(&base, update, transfer, dir.path()))?;
     transfer.check()?;
     // Never trust a cached archive until the next signed delta validates its digest.
     if channel != Channel::Mac && std::fs::create_dir_all(&cache).is_ok() {
@@ -247,6 +257,46 @@ pub fn prepare(update: &Update, transfer: &Transfer, cache_root: &Path) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_broken_patch_leaves_only_the_verified_full_download() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = tempfile::NamedTempFile::new()?;
+        let payload = b"full package";
+        let u = Update {
+            notes: String::new(),
+            name: "full.zip".to_string(),
+            version: Version::new(2, 0, 0),
+            size: payload.len() as u64,
+            digest: hex::encode(Sha256::digest(payload)),
+        };
+        let index = Index {
+            deltas: vec![Patch {
+                target: u.name.clone(),
+                filename: format!("{}.from-{}.delta", u.name, env!("CARGO_PKG_VERSION")),
+                base_sha256: digest(base.path())?,
+                sha256: hex::encode(Sha256::digest(b"bad")),
+                size_bytes: 3,
+            }],
+        };
+        let mut attempted = false;
+        let result = from_patch(
+            |d, path| {
+                attempted = true;
+                store(d, b"bad".as_slice(), path)
+            },
+            &u,
+            &Transfer::default(),
+            dir.path(),
+            base.path(),
+            &index,
+        );
+        assert!(attempted && result.is_err());
+        let full = result.or_else(|_| store(&u, payload.as_slice(), dir.path()))?;
+        assert_eq!(std::fs::read(full)?, payload);
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
     #[test]
     fn cancellation_interrupts_reads_and_progress_waits_for_verification() {
         let t = Transfer::default();
