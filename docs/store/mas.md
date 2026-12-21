@@ -40,5 +40,5 @@ Passing `--features mas` to `-p pinpaste` propagates `mas` through `pinpaste-ui`
 ## 3. Remaining Pre-Submission Items
 
 - **Apple signing** — Use the registered identifier `top.pinpaste.app` and run `bash packaging/store/sign-mas.sh` with the matching provisioning profile. Confirm the signed package in App Store Connect before submission.
-- **Live Public URLs & Store Media**: Deploy `https://pinpaste.top/privacy/` and `https://pinpaste.top/support/` over HTTPS (HTTP 200) and verify 16:10 non-alpha macOS screenshots (`en-US`, `zh-Hans`).
+- **Live Public URLs & Store Media**: Recheck `https://pinpaste.top/en/privacy/` and `https://pinpaste.top/en/support/` over HTTPS (HTTP 200) and verify 16:10 non-alpha macOS screenshots (`en-US`, `zh-Hans`).
 - **ScreenCaptureKit Follow-Up**: `capture_display_bgra` currently retains `CGWindowListCreateImage` (`LSMinimumSystemVersion = 13.0`); migrate to `ScreenCaptureKit` before adopting the macOS 15 SDK exclusively.

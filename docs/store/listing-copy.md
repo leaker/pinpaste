@@ -1,7 +1,8 @@
 # PinPaste 1.0.0 Store Listing Copy (zh-Hans / en-US)
 
 > **Release:** PinPaste `1.0.0` (Free / 免费, no IAP, no ads, no account, offline core workflow, zero telemetry; Store builds update via Store and do not contact GitHub)
-> **Domain:** `https://pinpaste.top` (`https://pinpaste.top/privacy/`, `https://pinpaste.top/support/`)
+> **简体中文** [官网](https://pinpaste.top/zh/) · [隐私政策](https://pinpaste.top/zh/privacy/) · [支持](https://pinpaste.top/zh/support/)
+> **Domain:** `https://pinpaste.top` (`https://pinpaste.top/en/privacy/`, `https://pinpaste.top/en/support/`)
 > **Codebase Verification Baseline:** Verified against `Cargo.toml`, `assets/platform/macos/Info.plist`, `assets/platform/windows/pinpaste.manifest`, `assets/locales/*.toml`, `crates/pinpaste-core/`, `crates/pinpaste-platform/`, and `crates/pinpaste-ui/`.
 >
 > **Important Platform Parity Notes (Accuracy Guardrails):**
@@ -22,9 +23,9 @@
 | **Secondary Category** | Productivity (`public.app-category.productivity`) |
 | **Age Rating** | 4+ |
 | **App Privacy Label** | Data Not Collected |
-| **Privacy Policy URL** | `https://pinpaste.top/privacy/` |
-| **Support URL** | `https://pinpaste.top/support/` |
-| **Marketing URL** | `https://pinpaste.top/` |
+| **Privacy Policy URL** | `https://pinpaste.top/en/privacy/` |
+| **Support URL** | `https://pinpaste.top/en/support/` |
+| **Marketing URL** | `https://pinpaste.top/en/` |
 | **Supported App UI Locales** | English (`en-US`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Japanese (`ja-JP`) |
 
 ---
@@ -183,9 +184,9 @@ Key Testing Notes:
 | **Price** | Free — No In-App Purchases, no ads |
 | **Category** | Utilities & tools (Subcategory: Productivity / Photo & video — choose primary `Utilities & tools`) |
 | **Age Rating** | IARC questionnaire (expected: Everyone / 3+ / All Ages) |
-| **Privacy Policy URL** | `https://pinpaste.top/privacy/` *(Mandatory for Win32 / `runFullTrust` apps under Store Policy 10.5.1)* |
-| **Support Contact / URL** | `https://pinpaste.top/support/` |
-| **Website** | `https://pinpaste.top/` |
+| **Privacy Policy URL** | `https://pinpaste.top/en/privacy/` *(Mandatory for Win32 / `runFullTrust` apps under Store Policy 10.5.1)* |
+| **Support Contact / URL** | `https://pinpaste.top/en/support/` |
+| **Website** | `https://pinpaste.top/en/` |
 | **Supported App UI Locales** | English (`en-US`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Japanese (`ja-JP`) |
 
 ---
@@ -358,7 +359,7 @@ Thank you for reviewing PinPaste 1.0.0.
 Key Testing Notes:
 1. System Tray App: PinPaste launches quietly into the Windows system tray (notification area) without opening a persistent main window or taskbar button. Click the PinPaste tray icon to access Snip, Pin Clipboard, Preferences, and Quit.
 2. No Account / Store-Managed Updates: PinPaste is completely free with an offline core workflow and zero telemetry. No account, license key, or internet access is needed. The Microsoft Store build is updated exclusively through the Microsoft Store and does not contact GitHub.
-3. Full-Trust Capability Rationale (if MSIX): PinPaste requires runFullTrust strictly to perform local multi-monitor desktop capture, register OS-wide global hotkeys (F1 / F3 / Shift+F3 / Shift+F4), read/write the Windows clipboard on user action, and host borderless always-on-top floating pin windows. No personal data is collected or transmitted over any network (see https://pinpaste.top/privacy/).
+3. Full-Trust Capability Rationale (if MSIX): PinPaste requires runFullTrust strictly to perform local multi-monitor desktop capture, register OS-wide global hotkeys (F1 / F3 / Shift+F3 / Shift+F4), read/write the Windows clipboard on user action, and host borderless always-on-top floating pin windows. No personal data is collected or transmitted over any network (see https://pinpaste.top/en/privacy/).
 4. Quick Test Flow:
    - Press F1 (or tray -> Snip) to capture the screen, drag a selection, try annotation tools, then press Enter to copy, Ctrl+S to quick-save, or Ctrl+T to pin.
    - Copy any image, plain text, or color string (e.g. #28A766) and press F3 (or tray -> Pin Clipboard) to display a floating pin window. Use scroll wheel to zoom, right-click for options, and press Shift+F4 to disable click-through.

@@ -13,7 +13,7 @@
 | `[x]` | **Offline Core / Zero Telemetry / Store-Managed Updates** | Core capture/annotation/pin/OCR workflow is offline with zero telemetry. Direct builds check GitHub Releases by default and can auto-install verified updates when idle. Store builds never contact GitHub. | Keep store updates isolated. |
 | `[x]` | **Version Number Alignment (`1.0.0`)** | `Cargo.toml` (`workspace.package.version = "1.0.0"`), `assets/platform/macos/Info.plist` (`CFBundleShortVersionString = 1.0.0`, `CFBundleVersion = 1`), and `assets/platform/windows/pinpaste.manifest` (`version="1.0.0.0"`) are aligned. | Increment CFBundleVersion for uploads. Keep the Microsoft Store MSIX revision at zero. |
 | `[x]` | **Icons** | MSIX includes unplated variants. macOS uses an asset catalog when available plus an ICNS fallback. | Verify both themes and small icons on installed builds. |
-| `[ ]` | **Live HTTPS Privacy** | The two pages in site/ are local drafts. | Verify the support channel, deploy and check both public URLs before review. |
+| `[x]` | **Live HTTPS Privacy** | Localized privacy and support pages are online. | Recheck the published URLs before review. |
 | `[ ]` | **Store Screenshots** | Two locales and four scenes per locale are in `assets/store/mac/`. Windows layouts use the same Mac captures. | Replace Windows previews with native captures before submission. |
 | `[x]` | **Project and font licenses** | Both `packaging/mac-icons.sh` and `packaging/store/msix.ps1` copy LICENSE and LICENSE-OFL.txt. | Check any additional dependency notices before distribution. |
 
@@ -58,8 +58,8 @@ The dedicated `mas` feature selects the sandbox implementation. See [Mac build n
 | :--- | :--- | :--- | :--- |
 | `[x]` | **Localized Copy (`en-US`, `zh-Hans`)** | Name ≤30 chars, Subtitle ≤30 chars, Promo ≤170 chars, Keywords ≤100 UTF-8 bytes, Description/What's New ≤4,000 chars. | Ready in `docs/store/listing-copy.md` (all counts verified). |
 | `[x]` | **macOS Screenshots** | Four RGB PNGs per locale at 2560 × 1600 pass listing-bundle.py. | Review the final crops and locale order before upload. |
-| `[ ]` | **App Privacy Questionnaire** | Select **"No, we do not collect data from this app."** | Matches offline core workflow, zero telemetry, Store-managed updates (no GitHub requests in MAS build), and `https://pinpaste.top/privacy/`. |
-| `[ ]` | **Required URLs** | Privacy Policy URL (`https://pinpaste.top/privacy/`) & Support URL (`https://pinpaste.top/support/`). | Must return HTTP 200 over HTTPS before submitting for review. |
+| `[ ]` | **App Privacy Questionnaire** | Select **"No, we do not collect data from this app."** | Matches offline core workflow, zero telemetry, Store-managed updates (no GitHub requests in MAS build), and `https://pinpaste.top/en/privacy/`. |
+| `[x]` | **Required URLs** | Privacy Policy URL (`https://pinpaste.top/en/privacy/`) & Support URL (`https://pinpaste.top/en/support/`). | Must return HTTP 200 over HTTPS before submitting for review. |
 | `[ ]` | **Pricing & Availability** | Free (0.00), worldwide (or target regions). | Confirm no Paid Apps Agreement needed for free apps without IAP. |
 
 ---
@@ -98,7 +98,7 @@ The dedicated `mas` feature selects the sandbox implementation. See [Mac build n
 
 | Status | Requirement | Policy / Spec | Notes |
 | :--- | :--- | :--- | :--- |
-| `[!]` | **Mandatory Privacy Policy URL for `runFullTrust` / Win32** | **Microsoft Store Policy 10.5.1** | Partner Center automatically enforces a Privacy Policy URL for Desktop Bridge (`runFullTrust`) and Win32 apps even when zero data is collected. Set to `https://pinpaste.top/privacy/`. |
+| `[x]` | **Mandatory Privacy Policy URL for `runFullTrust` / Win32** | **Microsoft Store Policy 10.5.1** | Partner Center automatically enforces a Privacy Policy URL for Desktop Bridge (`runFullTrust`) and Win32 apps even when zero data is collected. Set to `https://pinpaste.top/en/privacy/`. |
 | `[ ]` | **Support Info & Contact** | Public issue tracker linked from the support page. | Confirm a private contact channel for store review. |
 | `[x]` | **Localized Copy (`en-US`, `zh-Hans`)** | Short Description ≤1,000 chars, Description ≤10,000 chars, Features ≤20 × 200 chars, Search Terms ≤7 × 30 chars, What's New ≤1,500 chars, Captions ≤200 chars. | Ready in `docs/store/listing-copy.md` (all counts verified). |
 | `[ ]` | **Desktop Screenshots** | **PNG only**, ≤50 MB each, **1–10 images** (recommended ≥4), min **`1366×768`** (1920×1080 or 3840×2160 recommended). | Keep key visuals/text in upper two-thirds to avoid Store UI overlay. |

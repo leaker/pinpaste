@@ -19,6 +19,9 @@ for index, store in enumerate(['mac', 'windows'], 1):
     files[f'{store}/review-notes.txt'] = notes
     for section, locale in zip(sections[1:3], ['en-US', 'zh-Hans'], strict=True):
         prefix = f'{store}/{locale}'
+        language = 'zh' if locale == 'zh-Hans' else 'en'
+        base = f'https://pinpaste.top/{language}/'
+        files[f'{prefix}/urls.txt'] = f'{base}\n{base}privacy/\n{base}support/\n'
         fields = re.split(r'^- \*\*[^\n]+\n', section, flags=re.M)[1:]
         schema = ([('name', 30), ('subtitle', 30), ('promotional-text', 170), ('keywords', 100),
                    ('description', 4000), ('release-notes', 4000)] if store == 'mac' else

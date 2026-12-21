@@ -62,7 +62,7 @@ are independent of the launcher tiles and have transparent backgrounds.
 
 Review [the copy](store/listing-copy.md), [submission checklist](store/store-requirements-checklist.md)
 and [localized screenshots](../assets/store/README.md). The Windows layouts are
-previews pending native captures. The static website in `site/` is a draft.
+previews pending native captures. The localized website is live at https://pinpaste.top/.
 Verify the live privacy and support URLs after deployment to pinpaste.top.
 
 ## Updates after 1.0.0
@@ -149,45 +149,28 @@ a bad patch, wrong-version acknowledgement, and launching the backup.
    Reserve the product in Partner Center before building actual store packages.
    Test those packages with Windows App Certification Kit before submission.
 
-## Static website checks
+## Localized website
 
-The checked-in homepage intentionally has no binary links. Run these offline
-checks before staging a preview. The screenshots are local assets.
+Run `npm ci` from the repository root. Edit the translations in
+`packaging/site/locales/`, the page template, and the shared rendering code.
+The `site/` folder contains the original bilingual fixtures and media used by
+the asset and release checks. Never deploy it directly. Only the generated
+`dist/` tree and the language preference Worker are published.
 
-```sh
-python3 -B -m unittest discover -s packaging/site
-python3 -B packaging/site/verify_site.py
-```
+1. Run `npm run build`, `npm test` and `npx cf deploy --prebuilt --dry-run`.
+2. After approval run `npx cf deploy --prebuilt` from the same checkout.
+3. Run `python3 -B packaging/site/check_live.py` against the deployed build.
+   Test a clean browser with a different locale, selecting and dismissing
+   the hint, explicit language URLs and root navigation after a choice.
 
-After approval, use the signed manifest for the exact released files. Generate
-a separate site directory so the source homepage stays in pre-release mode.
-Use a fresh directory each time to avoid carrying over stale assets.
+The root and bare help pages serve English. Only a deliberate language
+preference can redirect the root. Keep all locale content static and use
+language-prefixed support and privacy URLs in store listings.
 
-```sh
-set -eu
-manifest=target/manifest/build-manifest.json
-stage=$(mktemp -d "$PWD/target/site-release-XXXXXXXX")
-cp -R site/. "$stage/"
-python3 -B packaging/site/build_site.py --mode release --manifest "$manifest" \
-  --require-signature --verify-files --output "$stage/index.html"
-python3 -B packaging/site/verify_site.py "$stage" --mode release --manifest "$manifest"
-```
-
-These commands do not deploy anything. Before enabling the site, verify
-the public release URLs serve the approved files. Keep the store installer,
-provisioning profile, signing keys and rehearsal packages out of the site.
-
-### Publishing an individual store listing
-
-Once a product page is publicly accessible and belongs to PinPaste, enter
-its product ID in `MAC_STORE_ID` or `MICROSOFT_STORE_ID` in
-`packaging/site/build_site.py`. Leave unpublished channels empty. Run
-`python3 -B packaging/site/build_site.py` while direct downloads are pending.
-After direct downloads launch, use the signed release procedure above instead.
-Both modes retain published store links.
-
-Run the website tests and verifier above. Preview the deployment plan with
-`cf deploy site --dry-run` and check the exact static files before publishing
-with `cf deploy site`. For a separate release stage use its directory instead
-of `site`. Verify the public homepage, both store links as applicable,
-`/privacy/` and `/support/` after deployment.
+Add each public store product ID independently to `published_stores` via
+`MAC_STORE_ID` or `MICROSOFT_STORE_ID` in `packaging/site/build_site.py`.
+Until a release is public, leave `PINPASTE_SITE_MANIFEST` unset.
+For every deployment with public binaries, export `PINPASTE_SITE_MANIFEST`
+pointing to the signed build-manifest.json beside its detached signature
+and the 14 approved files. The build verifies them locally. Only links
+and hashes go into the pages.
