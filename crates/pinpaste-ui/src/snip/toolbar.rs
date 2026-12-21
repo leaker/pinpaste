@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder;
 use std::time::Duration;
 
 use gpui::{
@@ -516,28 +517,30 @@ pub fn render_snip_toolbar(
         el
     };
     primary_row = primary_row
-        .child(attach_tip(
-            div()
-                .id("snip-ocr")
-                .w(px(28.0))
-                .h(px(28.0))
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.surface_hover))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.commit_snip_mode(SnipCommitMode::OcrToClipboard, cx);
-                    }),
-                )
-                .child(Icon::Ocr.render(16.0, ocr_fg)),
-            &tb.ocr,
-            Some("O"),
-        ))
+        .when(cfg!(target_os = "macos"), |el| {
+            el.child(attach_tip(
+                div()
+                    .id("snip-ocr")
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.commit_snip_mode(SnipCommitMode::OcrToClipboard, cx);
+                        }),
+                    )
+                    .child(Icon::Ocr.render(16.0, ocr_fg)),
+                &tb.ocr,
+                Some("O"),
+            ))
+        })
         .child(attach_tip(
             div()
                 .id("snip-save")

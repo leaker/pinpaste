@@ -1242,15 +1242,17 @@ impl SettingsWindowView {
                             ))
                         },
                     )
-                    .child(self.render_permission_row(
-                        st.perm_screen.clone(),
-                        self.screen_perm,
-                        PermissionKind::ScreenRecording,
-                        st,
-                        palette,
-                        cx,
-                    ))
-                    .when(!cfg!(feature = "mas"), |el| {
+                    .when(cfg!(target_os = "macos"), |el| {
+                        el.child(self.render_permission_row(
+                            st.perm_screen.clone(),
+                            self.screen_perm,
+                            PermissionKind::ScreenRecording,
+                            st,
+                            palette,
+                            cx,
+                        ))
+                    })
+                    .when(cfg!(all(target_os = "macos", not(feature = "mas"))), |el| {
                         el.child(self.render_permission_row(
                             st.perm_accessibility.clone(),
                             self.ax_perm,
@@ -1421,7 +1423,7 @@ impl SettingsWindowView {
                         },
                         cx,
                     ))
-                    .when(!cfg!(feature = "mas"), |el| {
+                    .when(cfg!(all(target_os = "macos", not(feature = "mas"))), |el| {
                         el.child(self.render_toggle_row(
                             st.auto_detect_ui_elements.clone(),
                             cfg.snip.auto_detect_ui_elements,

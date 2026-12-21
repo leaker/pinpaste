@@ -1284,7 +1284,7 @@ impl SnipOverlayView {
         }
 
         // Throttled background child UI element snapping (macOS AXUIElement targeting topmost PID).
-        if !cfg!(feature = "mas")
+        if cfg!(all(target_os = "macos", not(feature = "mas")))
             && should_probe_ui_element
             && self.last_ui_hit_test.elapsed() >= Duration::from_millis(50)
             && cx

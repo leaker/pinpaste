@@ -125,6 +125,7 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
         // Snip overlay bindings (disabled automatically when CTX_SNIP_TEXT_INPUT is active)
         KeyBinding::new("escape", CancelSnip, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("enter", CommitCopy, Some(CTX_SNIP_OVERLAY)),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("o", CommitOcr, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new("c", CopyColor, Some(CTX_SNIP_OVERLAY)),
         KeyBinding::new(",", HistoryPrev, Some(CTX_SNIP_OVERLAY)),
@@ -172,6 +173,7 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("delete", ClosePin, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("0", ResetPinScale, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("t", TogglePinThumbnail, Some(CTX_PIN_WINDOW)),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("o", OcrPin, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("c", CopyPinColor, Some(CTX_PIN_WINDOW)),
         KeyBinding::new("shift", TogglePinColorFormat, Some(CTX_PIN_WINDOW)),

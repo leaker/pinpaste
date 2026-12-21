@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Action, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Render, Styled, WeakEntity, Window, div, px, rgba,
@@ -201,10 +202,12 @@ impl Render for PinContextMenuView {
                         cx.listener(|this, _, _, cx| this.run_pin_action(Box::new(SavePinAs), cx)),
                     ),
                 )
-                .child(menu_item(pm.ocr.clone(), "O".into(), false).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.run_pin_action(Box::new(OcrPin), cx)),
-                ))
+                .when(cfg!(target_os = "macos"), |el| {
+                    el.child(menu_item(pm.ocr.clone(), "O".into(), false).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.run_pin_action(Box::new(OcrPin), cx)),
+                    ))
+                })
                 .child(
                     menu_item(pm.rotate_cw.clone(), "R".into(), false).on_mouse_down(
                         MouseButton::Left,
