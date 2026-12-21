@@ -14,6 +14,9 @@ pub fn set_launch_at_login(enabled: bool) -> PlatformResult<()> {
     }
     #[cfg(target_os = "windows")]
     {
+        if crate::updates::Channel::detect() == crate::updates::Channel::Store {
+            return Err(PlatformError::Unsupported("MSIX startup task"));
+        }
         set_windows_run_key(enabled)
     }
     #[cfg(target_os = "linux")]
@@ -35,7 +38,8 @@ pub fn is_launch_at_login_enabled() -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        is_windows_run_key_enabled()
+        crate::updates::Channel::detect() != crate::updates::Channel::Store
+            && is_windows_run_key_enabled()
     }
     #[cfg(target_os = "linux")]
     {

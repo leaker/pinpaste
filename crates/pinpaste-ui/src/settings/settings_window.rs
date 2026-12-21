@@ -986,15 +986,21 @@ impl SettingsWindowView {
                         palette,
                         true,
                     ))
-                    .child(self.render_toggle_row(
-                        st.launch_at_login.clone(),
-                        cfg.general.launch_at_login,
-                        st.on.clone(),
-                        st.off.clone(),
-                        palette,
-                        |this, cx| this.toggle_launch_at_login(cx),
-                        cx,
-                    ))
+                    .when(
+                        !cfg!(windows)
+                            || update_channel != pinpaste_platform::updates::Channel::Store,
+                        |el| {
+                            el.child(self.render_toggle_row(
+                                st.launch_at_login.clone(),
+                                cfg.general.launch_at_login,
+                                st.on.clone(),
+                                st.off.clone(),
+                                palette,
+                                |this, cx| this.toggle_launch_at_login(cx),
+                                cx,
+                            ))
+                        },
+                    )
                     .child(self.render_toggle_row(
                         st.show_tray.clone(),
                         cfg.general.show_tray_icon,
