@@ -242,8 +242,9 @@ pub enum SnipCommitMode {
 }
 
 /// Coordinates per-display frozen overlay windows sharing a single `Entity<SnipSession>`.
+#[derive(Default)]
 pub struct SnipCoordinator {
-    next_session_id: u64,
+    capture_generation: u64,
     active_session: Option<Entity<SnipSession>>,
     overlay_windows: Vec<WindowHandle<SnipOverlayView>>,
     focused_display: Option<DisplayId>,
@@ -254,24 +255,6 @@ pub struct SnipCoordinator {
     history_write: Option<gpui::Task<()>>,
     remembered_style: AnnotationStyle,
     remembered_text_bold: bool,
-}
-
-impl Default for SnipCoordinator {
-    fn default() -> Self {
-        Self {
-            next_session_id: 1,
-            active_session: None,
-            overlay_windows: Vec::new(),
-            focused_display: None,
-            capturing: false,
-            auto_copy_next_selection: false,
-            replay_on_open: false,
-            history: SnipHistoryStore::default(),
-            history_write: None,
-            remembered_style: AnnotationStyle::default(),
-            remembered_text_bold: false,
-        }
-    }
 }
 
 impl SnipCoordinator {
@@ -410,9 +393,11 @@ impl SnipCoordinator {
             tracing::debug!("snip already active; ignoring duplicate trigger");
             return;
         }
-        entity.update(cx, |this, _| {
+        let capture_id = entity.update(cx, |this, _| {
             this.capturing = true;
             this.history.reset_cursor();
+            this.capture_generation = this.capture_generation.wrapping_add(1);
+            this.capture_generation
         });
         // Dismiss any floating feedback toast before capture so it is never baked into screenshots.
         ToastManager::dismiss(cx);
@@ -465,12 +450,17 @@ impl SnipCoordinator {
                 Ok::<_, pinpaste_platform::PlatformError>((displays, windows, prebuilt_images))
             });
 
-            match capture_task.await {
+            let result = capture_task.await;
+            // A cancelled capture may finish after the next F1 has already started.
+            if !cx.update(|cx| {
+                let coordinator = entity.read(cx);
+                coordinator.capturing && coordinator.capture_generation == capture_id
+            }) {
+                return;
+            }
+            match result {
                 Ok((displays, windows, prebuilt_images)) => {
                     cx.update(|cx| {
-                        if !entity.read(cx).capturing {
-                            return;
-                        }
                         Self::open_overlays(
                             entity.clone(),
                             displays,
@@ -524,15 +514,10 @@ impl SnipCoordinator {
         cx: &mut App,
     ) {
         if displays.is_empty() {
-            entity.update(cx, |this, _| this.capturing = false);
+            Self::cancel_snip(entity, cx);
             return;
         }
-
-        let session_id = entity.update(cx, |this, _| {
-            let id = this.next_session_id;
-            this.next_session_id += 1;
-            id
-        });
+        let session_id = entity.read(cx).capture_generation;
 
         let monitors_and_frames: Vec<_> = displays
             .iter()
@@ -655,6 +640,16 @@ impl SnipCoordinator {
             }
 
             if opened.is_empty() {
+                cx.update(|cx| {
+                    if entity
+                        .read(cx)
+                        .active_session
+                        .as_ref()
+                        .is_some_and(|s| s.read(cx).id == session_id)
+                    {
+                        Self::cancel_snip(entity, cx);
+                    }
+                });
                 return;
             }
 
