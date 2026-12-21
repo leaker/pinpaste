@@ -79,11 +79,31 @@ def content(lang, page, t, media, packages):
 macOS    ~/Library/Containers/top.pinpaste.app/Data/Library/Application Support/
 Windows  %APPDATA%\\pinpaste\\PinPaste\\config\\
 Linux    ~/.config/pinpaste/</pre>"""
+
+    def document(title, chapters, lead=""):
+        links = "".join(f'<a href="#{key}">{t[key]}</a>' for key, _ in chapters)
+        sections = "".join(
+            f'<section id="{key}"><h2>{t[key]}</h2>{body}</section>'
+            for key, body in chapters
+        )
+        return f"""<div class="mast"><a href="/{lang}/">PinPaste</a> / {t[title]}
+        <h1>{t["faq" if title == "support" else title]}</h1>{lead}</div>
+        <div class="reading"><nav aria-label="{t[title]}">{links}</nav>
+        <div>{sections}</div></div>"""
+
     if page == "privacy/":
-        return f"""<h1>{t["privacy"]}</h1><p>{t["scope"]}</p>
-        {section("policy", "localText")}{section("access")}{section("storage")}{paths}
-        <p>{t["delete"]}</p>{section("updates")}<p>{t["install"]}</p>
-        {section("web")}{section("contact")}{issues}"""
+        return document(
+            "privacy",
+            [
+                ("policy", f'<p>{t["localText"]}</p>'),
+                ("access", f'<p>{t["accessText"]}</p>'),
+                ("storage", f'<p>{t["storageText"]}</p>{paths}<p>{t["delete"]}</p>'),
+                ("updates", f'<p>{t["updatesText"]}</p><p>{t["install"]}</p>'),
+                ("web", f'<p>{t["webText"]}</p>'),
+                ("contact", f'<p>{t["contactText"]}</p>{issues}'),
+            ],
+            f'<p>{t["scope"]}</p>',
+        )
     hotkeys = table(
         [
             ("F1", "capture"),
@@ -103,30 +123,44 @@ Linux    ~/.config/pinpaste/</pre>"""
             f"<details><summary>{t[k]}</summary><p>{t[k + 'Text']}</p></details>"
             for k in ["mac", "windows", "linux", "prefs", "files", "ocr", "updates"]
         )
-        return f"""<h1>{t["faq"]}</h1>{section("quick", "start")}
-        <h2>{t["shortcuts"]}</h2><p>{t["keyNote"]}</p>{hotkeys}{faq}{paths}
-        {section("report")}{issues}"""
-
-    def image(name, alt, loading="lazy"):
-        return f'<img src="{media[name]}" alt="{t[alt]}" loading="{loading}" width="1290" height="850">'
+        return document(
+            "support",
+            [
+                ("quick", f'<p>{t["start"]}</p>'),
+                ("shortcuts", f'<p>{t["keyNote"]}</p>{hotkeys}'),
+                ("guide", faq + paths),
+                ("report", f'<p>{t["reportText"]}</p>{issues}'),
+            ],
+        )
 
     first = "mac-snip-annotate-" + ("zh" if lang.startswith("zh") else "en")
     cards = "".join(
-        f"<article>{image(name, key)}<h3>{t[key]}</h3><p>{t[key + 'Text']}</p></article>"
+        f'<article id="{key}"><a href="{media[name]}"><img src="{media[name]}" alt="{t[key]}" '
+        f'loading="lazy" width="1290" height="850"></a>'
+        f'<h3>{t[key]}</h3><p>{t[key + "Text"]}</p></article>'
         for name, key in [
+            (first, "snip"),
             ("mac-pins-workspace", "pin"),
             ("mac-snip-steps", "mark"),
             ("mac-snip-mosaic", "blur"),
         ]
     )
-    return f"""<div class="hero"><div><b class="tag">Apache-2.0 · {t["free"]}</b>
-    <h1><span><kbd>F1</kbd> {t["hero1"]}</span><span><kbd>F3</kbd> {t["hero2"]}</span></h1>
-    <p>{t["intro"]}</p><div class="actions"><a class="primary" href="#get">{t["get"]}</a>
-    <a href="{REPO}">{t["source"]} ↗</a></div></div>{image(first, "snip", "eager")}</div>
-    <section id="screenshots"><h2>{t["gallery"]}</h2><p>{t["galleryNote"]}</p>
-    <div class="cards">{cards}</div></section>
-    <section id="features" class="pair"><div>{section("snip")}{section("ocr")}</div>
-    <div id="shortcuts"><h2>{t["shortcuts"]}</h2><p>{t["keyNote"]}</p>{hotkeys}</div></section>
+    return f"""<div class="hero"><div><div class="tag">{t["free"]} · Apache-2.0</div>
+    <h1><span>{t["hero1"]}</span> <span>{t["hero2"]}</span></h1>
+    <p>{t["intro"]}</p><div class="actions"><a class="primary" href="#get">{t["get"]} ↓</a>
+    <a href="{REPO}">{t["source"]} ↗</a></div></div>
+    <img src="{media["alpine"]}" width="680" height="520" fetchpriority="high" alt=""></div>
+    <div class="strip"><a href="#snip"><kbd>F1</kbd>{t["capture"]}</a>
+    <a href="#pin"><kbd>F3</kbd>{t["paste"]}</a>
+    <a href="#shortcuts">{t["shortcuts"]} ↓</a></div>
+    <section id="features"><div id="screenshots"><h2>{t["gallery"]}</h2><p>{t["galleryNote"]}</p></div>
+    <div class="cards">{cards}</div>
+    <dialog closedby="any" aria-labelledby="preview-title">
+    <form method="dialog"><strong id="preview-title"></strong>
+    <button aria-label="{t["close"]}" autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+    </form></dialog></section>
+    <section id="shortcuts" class="pair"><div><h2>{t["shortcuts"]}</h2><p>{t["keyNote"]}</p>
+    {section("ocr")}</div>{hotkeys}</section>
     <section id="downloads"><div id="get"><h2>{t["get"]}</h2><p>{t["platform"]}</p>{downloads(t, packages)}
     <a href="/{lang}/support/">{t["guide"]} →</a></div>
     <details id="source"><summary>{t["build"]}</summary>
@@ -160,7 +194,7 @@ def main():
     (OUT / "static").mkdir(parents=True)
     for icon in ["favicon.ico", "icon.svg", "apple-touch-icon.png"]:
         shutil.copyfile(source / icon, OUT / icon)
-    media = {}
+    media = {"alpine": asset(HERE / "alpine.svg")}
     for original, path in release.APPROVED_MAC_SCREENSHOTS:
         if (ROOT / original).read_bytes() != (source / path).read_bytes():
             raise ValueError(path)
