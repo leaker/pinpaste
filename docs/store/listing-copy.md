@@ -36,26 +36,26 @@
   `PinPaste`
 
 - **Subtitle** *(limit: 30 chars)*
-  `Fast Snip, Annotate & Pin`
+  `Keep Screenshots on Top`
 
 - **Promotional Text** *(limit: 170 chars)*
-  `Capture any monitor, mark up with precision tools, extract text offline via Apple Vision OCR, and pin images, text, HTML, or colors on top—100% local and free.`
+  `Filling out a form from an email? Pin the address beside the form. It stays visible as you type, even when you switch apps.`
 
 - **Keywords** *(limit: 100 UTF-8 bytes; comma-separated, no spaces, no duplicate words from Name/Subtitle)*
-  `screenshot,capture,screen,ocr,floating,overlay,markup,blur,mosaic,color,picker,clipboard,utility,mac`
+  `capture,screen,ocr,floating,overlay,markup,blur,mosaic,color,picker,clipboard,utility,mac`
 
 - **Description** *(limit: 4,000 chars; plain text only)*
 
 ```text
-PinPaste is a lightweight, local-first screenshot, annotation, and always-on-top pin utility for macOS. Built with native performance in mind, it lives quietly in your menu bar with zero Dock clutter, zero accounts, zero cloud uploads, and zero telemetry.
+Keep the part you need in view. Press F1 to capture a few lines from an email, then ⌘+T to pin them beside your form. If you already copied the text, press F3 instead. Drag the pin to a corner and scroll to resize it.
 
-FAST MULTI-MONITOR SNIPPING (F1)
+MULTI-MONITOR CAPTURE (F1)
 • Freeze your displays, then select a window or region to capture. Supports Retina displays.
 • Hover to auto-detect visible windows, or drag freely to select any region.
 • Pixel magnifier and live color picker: press C to copy the color under your cursor and Shift to cycle between HEX, RGB, and HSL.
 • Fine-tune selections with WASD or Arrow keys (1 px, or 10 px with Shift), select the full monitor with Cmd+A, and step through screenshot history with , and .
 
-PRECISION ANNOTATION STUDIO
+MARK UP A SCREENSHOT
 • Full toolset: Select, Rectangle, Ellipse, Arrow (single, double, tapered), Polyline, Brush, Highlighter, Spotlight, Step Numbers, Mosaic (pixelate), Gaussian Blur, Text (with outline, shadow, glow, or 3D effects), and Eraser.
 • Hold Shift for squares, circles, and 45° arrows; rotate and resize shapes cleanly after drawing.
 • Studio numeric scrubbers let you adjust stroke width, font size, corner radius, opacity, mosaic/blur strength, and step numbers via presets, drag-scrubbing, scroll wheel, or direct typing.
@@ -65,7 +65,7 @@ ALWAYS-ON-TOP FLOATING PINS (F3 / Cmd+T)
 • Pin any screenshot directly to your screen, or press F3 to turn clipboard images, image files (single or batch), plain text, rich HTML, or color codes (#HEX, rgb, hsl) into floating reference windows.
 • Zoom smoothly around the cursor with the scroll wheel, adjust opacity with Cmd+Scroll or - / =, rotate (R / Shift+R), flip (1 / 2), collapse into a compact thumbnail (T), or reset to 100% (0).
 • Press Space on any image pin to annotate it in place non-destructively.
-• Organize pins into groups (Default, Work, Reference), toggle all pins with Shift+F3, and enable Click-Through when you want a reference image to stay visible without blocking clicks (disable all click-through anytime with Shift+F4).
+• Organize pins into groups (Default, Work, Reference), show or hide the current group with Shift+F3, and enable Click-Through when you want a reference image to stay visible without blocking clicks (disable all click-through anytime with Shift+F4).
 • Optional automatic local pin backup restores your floating references after a restart.
 
 OFFLINE APPLE VISION OCR (O)
@@ -76,8 +76,8 @@ FLEXIBLE OUTPUT & PERSONALIZATION
 • Copy with Enter or double-click, quick-save as PNG, JPEG, or WebP with Cmd+S, or Save As with Shift+Cmd+S.
 • Customize filename templates, save folder, dark/light/system theme, UI language (11 options), and every global shortcut.
 
-100% FREE & PRIVACY-FIRST
-PinPaste has no ads, no subscriptions, and zero telemetry. Mac App Store builds update exclusively through the App Store (never contacting GitHub), and everything—captures, annotations, pins, and OCR—stays strictly on your Mac.
+PRIVACY AND UPDATES
+PinPaste processes captures, annotations, pins and text recognition on your Mac. It’s free to use without an account and has no ads, subscriptions or telemetry. This edition gets updates from the Mac App Store, not GitHub.
 ```
 
 - **What's New in 1.0.0** *(limit: 4,000 chars)*
@@ -100,10 +100,10 @@ Welcome to PinPaste 1.0.0!
   `PinPaste`
 
 - **副标题** *(limit: 30 chars)*
-  `轻量离线截图、标注与置顶贴图`
+  `把截图贴在窗口上方，随时对照`
 
 - **宣传文本** *(limit: 170 chars)*
-  `极速多屏截图、丰富矢量标注、Apple Vision 本地离线 OCR 识字，以及始终置顶的悬浮贴图窗口。免费无广告、零遥测，核心功能完全离线运行。`
+  `照着邮件填表，填完街道，又得切回去看邮编？用 PinPaste 截下整段地址，贴在表单旁边。换个窗口，地址也还在。`
 
 - **关键词** *(limit: 100 UTF-8 bytes; 汉字每字 3 字节，严格控制在 100 字节内)*
   `截图,贴图,标注,取色,马赛克,模糊,识字,OCR,剪贴板,置顶,悬浮窗,效率`
@@ -111,15 +111,15 @@ Welcome to PinPaste 1.0.0!
 - **描述** *(limit: 4,000 chars; 纯文本)*
 
 ```text
-PinPaste 是一款轻量、本地优先的 macOS 截图、标注与置顶贴图工具。启动后安静常驻顶部菜单栏，不占 Dock 空间，免费无广告、无需账号、零云端上传、零遥测统计。
+看教程时，试着把接下来要做的几步贴在手边。按 F1 框选那几行，再按 ⌘+T 贴到屏幕上。切回正在用的应用，步骤还在眼前。已经复制了文字或图片？按 F3 就能贴。
 
-极速多屏截图（F1）
+多屏截图（F1）
 • 冻结多台显示器的画面后，选择窗口或拖出截图区域。支持 Retina 显示器。
 • 悬停自动识别可见窗口边框，也可自由拖拽框选任意区域。
 • 内置像素放大镜与实时取色器：按 C 复制当前色值，按 Shift 切换 HEX、RGB、HSL 格式。
 • 支持 WASD 或方向键 1px 精调选区（按住 Shift 为 10px），⌘A 一键选中当前全屏，逗号/句号（, / .）快捷回溯历史截图选区与标注。
 
-专业级标注工具箱
+在截图上标出重点
 • 内置选择、矩形、椭圆、箭头（单向/双向/实心强调）、折线、画笔、荧光笔、聚光高亮、自动递增序号、像素马赛克、高斯模糊、文字（支持描边/投影/发光/立体特效）与橡皮擦。
 • 按住 Shift 轻松绘制正方形、正圆或 45° 方向箭头；选中后支持二次缩放、改色与四角外侧旋转。
 • 数值控件支持预设快选、拖拽滑动调节、鼠标滚轮与点击输入精确数字。
@@ -129,7 +129,7 @@ PinPaste 是一款轻量、本地优先的 macOS 截图、标注与置顶贴图�
 • 截图后一键贴在屏幕最上方，或按 F3 将剪贴板中的图片、本地图片文件（支持单张或多张批量）、纯文本、富文本 HTML、色值（#HEX / rgb / hsl）转为悬浮参考窗。
 • 支持以光标为中心滚轮缩放、⌘+滚轮或 - / = 调节透明度、顺/逆时针旋转（R / ⇧R）、水平/垂直翻转（1 / 2）、缩略图模式（T）以及重置 100%（0）。
 • 在图片贴图上按空格键（Space）即可开启无损二次标注。
-• 支持贴图分组（默认/工作/参考）、⇧F3 一键显隐全部贴图，以及鼠标穿透模式（随时按 ⇧F4 或通过菜单栏一键解除全部穿透）。
+• 支持贴图分组（默认/工作/参考）、⇧F3  显示或隐藏当前组的贴图，以及鼠标穿透模式（随时按 ⇧F4 或通过菜单栏一键解除全部穿透）。
 • 可选开启本地自动备份，重启后自动恢复上次未关闭的贴图。
 
 离线 Apple Vision 识字（O）
@@ -140,8 +140,8 @@ PinPaste 是一款轻量、本地优先的 macOS 截图、标注与置顶贴图�
 • Enter 或双击选区即可复制，⌘S 快速保存为 PNG / JPEG / WebP，⇧⌘S 另存为指定位置。
 • 支持自定义文件名模板、快速保存目录、跟随系统/深色/浅色主题、界面语言（11 种可选）与全部全局快捷键录制。
 
-完全免费，隐私优先
-PinPaste 无广告、无订阅、无遥测追踪，Mac App Store 版本交由商店更新（不请求 GitHub）。所有截图、标注、贴图与 OCR 识字均严格在本地离线处理。
+隐私与更新
+截图、标注、贴图和文字识别都在你的 Mac 上完成。PinPaste 免费使用，无需登录，没有广告或订阅，也不收集遥测数据。此版本通过 Mac App Store 更新，不访问 GitHub。
 ```
 
 - **1.0.0 版本新内容** *(limit: 4,000 chars)*
@@ -149,11 +149,11 @@ PinPaste 无广告、无订阅、无遥测追踪，Mac App Store 版本交由商
 ```text
 欢迎使用 PinPaste 1.0.0！
 
-• 多显示器 Retina 极速截图：支持窗口自动吸附、像素放大镜与 HEX/RGB/HSL 实时取色。
+• 多显示器 Retina 截图：支持窗口自动吸附、像素放大镜与 HEX/RGB/HSL 实时取色。
 • 完整标注工作流：矩形、椭圆、箭头、折线、画笔、荧光笔、聚光高亮、自动序号、马赛克、高斯模糊、特效文字与橡皮擦，并独立记忆各工具样式。
 • 置顶悬浮贴图：支持截图贴图与剪贴板贴图（图片、图片文件、纯文本、HTML、色值），具备缩放、透明度、旋转翻转、缩略图、贴图二次标注、鼠标穿透、分组管理与本地自动备份。
 • 本地离线 OCR 识字：基于 macOS 原生 Apple Vision（支持简繁中文、日文、英文）。
-• 常驻菜单栏、深浅色主题、自定义全局热键及11 种内置界面语言。
+• 常驻菜单栏、深浅色主题、自定义全局热键及 11 种内置界面语言。
 ```
 
 ---
@@ -197,12 +197,12 @@ Key Testing Notes:
   `PinPaste`
 
 - **Short Description** *(limit: 1,000 chars)*
-  `PinPaste is a free, lightweight, local-first screenshot, annotation, and always-on-top pin tool for Windows. Freeze multi-monitor displays, mark up screenshots with precision vector and privacy tools, and pin images, text, HTML, or colors above any window—with an offline core workflow, no ads, no accounts, and zero telemetry.`
+  `Pin a screenshot beside a form, a tutorial beside your work, or an error message beside your code. PinPaste keeps it visible while you switch windows. Capture and mark up images for free on Windows.`
 
 - **Description** *(limit: 10,000 chars)*
 
 ```text
-PinPaste is a fast, local-first screenshot, annotation, and always-on-top pin utility for Windows. Designed to stay quietly in your system tray without cluttering the taskbar, PinPaste is completely free, runs its core workflow 100% offline, and never collects telemetry or uploads your data.
+Working through a tutorial on one screen? Press F1 to select the next few steps, then Ctrl+T to keep them above your work. If you already copied the instructions, press F3 to pin them directly. Drag the pin to a corner and scroll to resize it.
 
 MULTI-MONITOR SCREENSHOT CAPTURE (F1)
 • Choose a window or region on a connected display. Supports Per-Monitor V2 DPI scaling.
@@ -227,8 +227,8 @@ OUTPUT & CUSTOMIZATION
 • Copy with Enter or double-click, quick-save as PNG, JPEG, or WebP with Ctrl+S, or Save As with Shift+Ctrl+S.
 • Customize filename templates, default save folder, dark/light/system theme, UI language (11 options), and every global hotkey.
 
-100% FREE & PRIVACY-FIRST
-No accounts, no ads, no subscriptions, and zero telemetry. Microsoft Store builds update exclusively through the Microsoft Store (never contacting GitHub), and your screenshots, pins, and settings remain strictly on your PC.
+PRIVACY AND UPDATES
+Your screenshots, pins and settings stay on your PC. PinPaste is free to use without an account and has no ads, subscriptions or telemetry. This edition gets updates from Microsoft Store, not GitHub.
 ```
 
 - **Product Features** *(up to 20 items, limit: 200 chars each)*
@@ -237,11 +237,11 @@ No accounts, no ads, no subscriptions, and zero telemetry. Microsoft Store build
   3. `12 annotation tools: shapes, arrows, polyline, brush, highlighter, spotlight, step numbers, mosaic, blur, styled text, eraser`
   4. `Independent per-tool style memory and interactive numeric scrubbers (drag, scroll, or type)`
   5. `Always-on-top floating pins from screenshots or clipboard: images, image files, text, HTML, and color codes (F3)`
-  6. `Pin controls: cursor-centered zoom, opacity, 90° rotate, flip, thumbnail mode, in-place annotation, and click-through (Shift+F4)`
+  6. `Pin controls: cursor-centered zoom, opacity, 90° rotate, flip, thumbnail mode, in-place annotation, and click-through (Shift+F4 turns it off)`
   7. `Pin groups (Default, Work, Reference) and optional local auto-backup across restarts`
   8. `Quick save and Save As in PNG, JPEG, and WebP with customizable filename templates`
   9. `Customizable global hotkeys, dark/light themes, and 11 built-in languages`
-  10. `Free with an offline core workflow, zero ads, zero accounts, and zero telemetry (updates managed by Microsoft Store)`
+  10. `Free to use without an account. Screenshots stay on your PC. Microsoft Store handles updates.`
 
 - **Search Terms** *(up to 7 terms, limit: 30 chars each)*
   1. `screenshot`
@@ -259,7 +259,7 @@ Initial 1.0.0 release of PinPaste for Windows:
 • Fast multi-monitor screenshot capture with Per-Monitor V2 DPI support, window detection, pixel magnifier, and HEX/RGB/HSL color picker.
 • Full annotation toolkit (shapes, arrows, polyline, brush, highlighter, spotlight, step numbers, mosaic, blur, styled text, eraser) with per-tool style memory.
 • Always-on-top floating pins for screenshots and clipboard items (images, files, text, HTML, colors) with zoom, opacity, rotate/flip, thumbnail mode, in-place annotation, click-through, groups, and auto-backup.
-• PNG/JPEG/WebP export, customizable global shortcuts, dark/light themes, and 11 UI languages—free with an offline core workflow and zero telemetry.
+• PNG/JPEG/WebP export, customizable global shortcuts, dark/light themes, and 11 interface languages. Capture and edit offline.
 ```
 
 - **Suggested Screenshot Captions** *(limit: 200 chars each)*
@@ -277,20 +277,20 @@ Initial 1.0.0 release of PinPaste for Windows:
   `PinPaste`
 
 - **简短说明** *(limit: 1,000 chars)*
-  `PinPaste 是一款免费、轻量、本地优先的 Windows 截图、标注与置顶贴图工具。核心工作流完全离线运行，支持多显示器高分屏截图、丰富矢量与隐私打码标注，以及将图片、文本、HTML 或色值始终置顶贴在屏幕上方——无广告、无需账号、零遥测。`
+  `一块屏幕也能边看教程边操作。把接下来的几步截下来，贴在正在用的软件旁边。PinPaste 免费，截图和标注都在本机完成。`
 
 - **说明** *(limit: 10,000 chars)*
 
 ```text
-PinPaste 是一款轻量、本地优先的 Windows 截图、标注与置顶贴图工具。常驻系统托盘不占任务栏空间，完全免费、核心功能 100% 离线运行，无广告、无账号登录、零遥测且不上传任何数据。
+刚看完教程，切回软件又忘了该点哪儿？按 F1 框选那几步，再按 Ctrl+T 贴到屏幕上。换窗口时，步骤一直看得见。已经复制了文字或图片，按 F3 就能贴。
 
-多显示器极速截图（F1）
+多显示器截图（F1）
 • 冻结多台显示器的画面，支持 Per-Monitor V2 高分屏感知。
 • 悬停自动识别可见应用窗口边框，也支持自由拖拽框选任意区域。
 • 内置像素放大镜与实时取色器：按 C 复制光标处色值，按 Shift 切换 HEX、RGB、HSL 格式。
 • 支持 WASD 或方向键 1px 精调选区（按住 Shift 为 10px），Ctrl+A 一键选中当前显示器全屏，逗号/句号（, / .）回溯历史截图选区与标注。
 
-专业级标注与隐私打码
+标出重点，遮住隐私
 • 完整工具箱：选择、矩形、椭圆、箭头（单向/双向/实心强调）、折线、画笔、荧光笔、聚光高亮、自动递增序号、像素马赛克、高斯模糊、文字（支持描边/投影/发光/立体特效）与橡皮擦。
 • 按住 Shift 绘制正方形、正圆或 45° 方向箭头；绘制后可随时选中调整大小、样式或旋转角度。
 • 数值控件支持预设快选、拖拽滑动、鼠标滚轮调节及点击直接输入数字。
@@ -300,15 +300,15 @@ PinPaste 是一款轻量、本地优先的 Windows 截图、标注与置顶贴�
 • 截图后一键贴图置顶，或按 F3 将剪贴板中的图片、本地图片文件（单张或多张批量）、纯文本、富文本 HTML、色值（#HEX / rgb / hsl）转为悬浮窗口。
 • 支持以光标为中心滚轮缩放、Ctrl+滚轮或 - / = 调节透明度、旋转（R / Shift+R）、翻转（1 / 2）、缩略图模式（T）与重置 100%（0）。
 • 在图片贴图上按空格键（Space）可进入无损二次标注模式。
-• 支持贴图分组（默认/工作/参考）、Shift+F3 一键显隐全部贴图，以及鼠标穿透模式（随时按 Shift+F4 或通过系统托盘菜单解除全部穿透）。
+• 支持贴图分组（默认/工作/参考）、Shift+F3  显示或隐藏当前组的贴图，以及鼠标穿透模式（随时按 Shift+F4 或通过系统托盘菜单解除全部穿透）。
 • 可选开启本地自动备份，重启后自动恢复上次未关闭的贴图。
 
 灵活导出与个性化设置
 • Enter 或双击选区复制，Ctrl+S 快速保存为 PNG / JPEG / WebP，Shift+Ctrl+S 另存为指定路径。
 • 支持自定义文件名模板、快速保存目录、深色/浅色/跟随系统主题、界面语言（11 种可选）以及全部全局快捷键录制。
 
-完全免费，隐私优先
-无账号、无广告、无订阅、零遥测追踪。Microsoft Store 版本交由商店更新（不请求 GitHub），您的每一张截图、贴图与配置均仅保存在本机。
+隐私与更新
+截图、贴图和设置保存在你的电脑上。PinPaste 免费使用，无需登录，没有广告或订阅，也不收集遥测数据。此版本通过 Microsoft Store 更新，不访问 GitHub。
 ```
 
 - **产品功能** *(up to 20 items, limit: 200 chars each)*
@@ -320,8 +320,8 @@ PinPaste 是一款轻量、本地优先的 Windows 截图、标注与置顶贴�
   6. `贴图支持滚轮缩放、透明度、90° 旋转、翻转、缩略图、空格二次标注与鼠标穿透（Shift+F4 解除）`
   7. `支持贴图分组管理（默认/工作/参考）及重启自动恢复本地备份`
   8. `支持 PNG / JPEG / WebP 快速保存与另存为，可自定义文件名模板`
-  9. `自定义全局快捷键、深浅主题与11 种内置语言`
-  10. `完全免费，核心工作流离线运行，零广告、零账号、零遥测（商店版交由 Microsoft Store 更新）`
+  9. `自定义全局快捷键、深浅主题与 11 种内置语言`
+  10. `免费使用，无需登录。截图在本机处理，更新由 Microsoft Store 提供`
 
 - **搜索词** *(up to 7 terms, limit: 30 chars each)*
   1. `截图`
@@ -336,10 +336,10 @@ PinPaste 是一款轻量、本地优先的 Windows 截图、标注与置顶贴�
 
 ```text
 PinPaste 1.0.0 Windows 首发版本：
-• 多显示器高分屏极速截图，支持窗口自动识别、像素放大镜与 HEX/RGB/HSL 取色。
+• 多显示器高分屏截图，支持窗口自动识别、像素放大镜与 HEX/RGB/HSL 取色。
 • 完整标注工具箱（形状、箭头、折线、画笔、荧光笔、聚光高亮、序号、马赛克、高斯模糊、特效文字、橡皮擦）并独立记忆各工具样式。
 • 始终置顶悬浮贴图，支持截图与剪贴板图片/文件/文本/HTML/色值，提供缩放、透明度、旋转翻转、缩略图、贴图二次标注、鼠标穿透、分组与本地自动备份。
-• 支持 PNG/JPEG/WebP 导出、自定义全局热键、深浅主题及11 种界面语言，完全免费、离线核心且零遥测。
+• 支持 PNG/JPEG/WebP 导出、自定义全局热键、深浅主题及 11 种界面语言，免费使用，截图在本机处理，不收集遥测数据。
 ```
 
 - **建议截图说明** *(limit: 200 chars each)*
