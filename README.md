@@ -1,116 +1,121 @@
-# PinPaste
+<p align="center">
+  <a href="https://pinpaste.top/en/"><img src="assets/icons/pinpaste.png" width="88" height="88" alt="PinPaste"></a>
+</p>
 
-English | [简体中文](README.zh-CN.md)
+<h1 align="center">PinPaste</h1>
 
-Need to see an error message while you fix the code? Press **F1** to capture the relevant lines, then **⌘+T** or **Ctrl+T** to pin them beside your editor. Already copied the error? Press **F3** to pin the text.
+<p align="center"><strong>Capture part of your screen. Mark it up or pin it above your other windows.</strong></p>
+<p align="center">
+  <a href="https://pinpaste.top/en/"><strong>Download at pinpaste.top</strong></a> ·
+  <a href="https://github.com/leaker/pinpaste/releases/latest">All downloads</a> ·
+  <a href="https://pinpaste.top/en/support/">Help</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-PinPaste is a free, open-source screenshot tool written in Rust. Capture, annotation and pinning run on your device.
+PinPaste is a free, open-source screenshot tool written in Rust for macOS, Windows, and Linux. Following a setup guide? Press **F1** to select the steps, then **Ctrl+T** (**⌘T** on Mac) to pin them. The instructions stay visible when you switch back to Settings.
 
-## Installation
+| <kbd>F1</kbd> Capture and annotate | <kbd>F3</kbd> Pin from the clipboard |
+| :--- | :--- |
+| ![A chart selection with a red circle and arrow marking the peak](packaging/site/features/snip.svg) | ![A reference image pinned over a code editor](packaging/site/features/pin.svg) |
+| Click a window or drag over a region. Press `3` to draw an arrow, then `Enter` to copy. Paste it into your chat. | Copy an image, text, or a color code, then press `F3`. Drag the pin to move it. Scroll to zoom around the pointer. |
 
-### Prerequisites
+## Install
 
-- [Rust](https://rustup.rs/) (toolchain version is automatically picked up from `rust-toolchain.toml`)
-- Optional: [`just`](https://github.com/casey/just) command runner
+[Download PinPaste](https://pinpaste.top/en/) for the computer you're using. Installing on another machine? [Choose a platform and processor](https://pinpaste.top/en/#downloads). All three platforms have x64 and ARM64 builds.
 
-### Build & Run from Source
+| System | Getting started |
+| :--- | :--- |
+| macOS 13 or later | Open the notarized DMG and drag PinPaste to Applications. Allow Screen Recording when prompted, then quit and reopen PinPaste. |
+| Windows | Run the installer or extract the portable ZIP and open `pinpaste.exe`. **Both builds are currently unsigned.** Windows may show an unknown publisher warning. |
+| Linux | Make the AppImage executable and run it, or choose the DEB or tar.gz archive. On Wayland, screen capture, global shortcuts, and always-on-top behavior depend on your desktop environment. |
 
-```bash
+Look for PinPaste in the menu bar or system tray. Click its icon to capture, pin, or open **Preferences**. If your keyboard uses the function keys for media controls, try holding `Fn`. You can reassign shortcuts in **Preferences → Hotkeys**.
+
+## Mark up a screenshot
+
+Select a region to open the toolbar. Here's what you'll see with the arrow tool selected.
+
+<p align="center">
+  <img src="packaging/site/toolbar/primary.png" width="636" alt="Capture toolbar with the arrow tool selected"><br>
+  <img src="packaging/site/toolbar/en-US.png" width="544" alt="Arrow style, color, stroke width, and opacity controls">
+</p>
+
+- **Show a sequence.** Press `N` and click each step in order. PinPaste numbers them as you go. Press `H` to spotlight one area.
+- **Adjust a shape.** Hold `Shift` to draw squares, circles, or arrows at 45° intervals. Scroll over the stroke width or click to type a value. Each tool remembers its own style.
+- **Hide distractions.** Press `7` for mosaic or `9` for blur. For sensitive details such as passwords or account numbers, cover them with a fully opaque solid shape and check the exported image before sharing.
+- **Copy text from an image on macOS.** Press `O` on a selection or pin. Apple Vision recognizes English, Japanese, and Simplified and Traditional Chinese on your Mac and copies the text to the clipboard.
+
+## Work with pins
+
+Copy multiple image files and press `F3` to compare them side by side. You can also pin HTML or a color such as `#007ACC`. To interact with a window underneath a pin, right-click the pin and enable click-through.
+
+| Action | Default shortcut |
+| :--- | :--- |
+| Start or finish annotating a pin | `Space` |
+| Adjust opacity / toggle thumbnail mode | `-`, `=` / `T` |
+| Hide / close the current pin | `Esc` / `Delete` |
+| Show or hide all pins in the active group | `Shift+F3` |
+| Turn off click-through for all pins | `Shift+F4` |
+
+<details>
+<summary><strong>More keyboard shortcuts</strong></summary>
+
+On macOS, use `⌘` in place of `Ctrl` below.
+
+| Context | Keys | Action |
+| :--- | :--- | :--- |
+| Capture | `Ctrl+A` / `Esc` | Select the current display / cancel |
+| Capture | Arrow keys or `WASD` | Nudge by 1 pixel, or 10 with `Shift` |
+| Capture | `,` / `.` | Revisit the previous / next selection |
+| Capture | `C` / `Shift` | Copy the pixel color / cycle HEX, RGB, HSL |
+| Annotate | `1` `2` `3` `4` | Rectangle, ellipse, arrow, polyline |
+| Annotate | `5` `6` `7` `8` `9` | Brush, highlighter, mosaic, text, blur |
+| Annotate | `V` / `0` / `Delete` | Select, erase, delete selected annotation |
+| Annotate | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
+| Output | `Enter`, double-click, or `Ctrl+C` | Copy the screenshot |
+| Output | `Ctrl+S` / `Ctrl+Shift+S` | Quick Save / Save As |
+| Output | `Ctrl+T` or middle-click | Pin the selection directly |
+| Pin | Arrow keys / `Shift` + arrow keys | Move by 1 / 10 pixels |
+| Pin | `R` / `Shift+R` | Rotate 90° clockwise / counterclockwise |
+| Pin | `1` / `2` / `0` | Flip horizontally, flip vertically, reset zoom to 100% |
+| Pin | `Alt+C` / `C` | Toggle the color picker / copy the color |
+| Pin | `Ctrl+C` / `Ctrl+S` | Copy / save the pin |
+
+</details>
+
+## Privacy and updates
+
+Capture, annotation, and pinning run locally. You don’t need an account. PinPaste has no ads or telemetry. Quick Save defaults to the `PinPaste` folder inside Pictures. Change it in **Preferences → Output**.
+
+Direct and portable builds check GitHub Releases at startup and roughly once a day. Eligible installations update when idle. An active capture, an annotation session, or an open pin delays the restart. You can turn off automatic checks or installation in **Preferences → General** and check manually from the tray.
+
+GitHub receives your IP address, a generic user agent, and a request path that may include the version, platform, and architecture. PinPaste never uploads screenshots, clipboard contents, or device IDs. Store builds use their respective stores for updates. PinPaste verifies update signatures and SHA-256 checksums before installation. [Privacy policy](https://pinpaste.top/en/privacy/)
+
+<details>
+<summary><strong>Settings, languages, and permissions</strong></summary>
+
+- Choose one of 11 languages or follow the system in **Preferences → General → Language**.
+- On macOS, the direct build can detect individual controls inside windows if you grant Accessibility access in **System Settings → Privacy & Security**. The store build doesn't request this permission.
+- If you enable pin backups, PinPaste keeps backup information in `pins_backup.toml` in the app cache directory.
+
+| System | Default configuration file for direct builds |
+| :--- | :--- |
+| macOS | `~/Library/Application Support/dev.pinpaste.PinPaste/config.toml` |
+| Windows | `%APPDATA%\pinpaste\PinPaste\config\config.toml` |
+| Linux | `${XDG_CONFIG_HOME:-~/.config}/pinpaste/config.toml` |
+
+</details>
+
+## Build from source
+
+Install [Rust](https://rustup.rs/) and [just](https://github.com/casey/just). The repository pins the toolchain in [rust-toolchain.toml](https://github.com/leaker/pinpaste/blob/main/rust-toolchain.toml). On macOS, install Xcode. On Ubuntu 24.04, see the [native dependency list](https://github.com/leaker/pinpaste/blob/main/packaging/ci/install-linux-deps.sh).
+
+```sh
 git clone https://github.com/leaker/pinpaste.git
 cd pinpaste
+just run-release
 ```
 
-**Using `just` (recommended — auto-selects macOS / Windows / Linux launch flow):**
+On macOS, this builds and launches `target/bundle/PinPaste.app`. On Windows and Linux, you can also use `cargo run --locked --release -p pinpaste`. Run `just ci` for formatting checks, Clippy, and tests.
 
-```bash
-just run-release          # Build and run in foreground
-just run-bg release       # Launch detached in background
-just stop                 # Stop background process
-```
-
-**Using `cargo` directly:**
-
-- **macOS** (package as `.app` so Screen Recording permission and menu bar behavior persist cleanly):
-  ```bash
-  just bundle release
-  open target/bundle/PinPaste.app
-  # Optionally copy to /Applications:
-  cp -R target/bundle/PinPaste.app /Applications/
-  ```
-- **Windows / Linux**:
-  ```bash
-  cargo build --release -p pinpaste
-  ./target/release/pinpaste   # Windows: .\target\release\pinpaste.exe
-  ```
-
-PinPaste runs quietly in the system tray / menu bar with no Dock or taskbar clutter. Click the tray icon → **Preferences...** to configure language, theme, launch at login, output directory, hotkeys, and optional update checks (direct / portable builds).
-
-## Usage
-
-### Core Workflow
-
-1. **Snip (`F1`)**: Freezes all monitors, auto-snaps to windows and UI elements on hover, or drag to select any region.
-2. **Annotate**: Pick a tool from the floating toolbar (`1`–`8`, `H`, `N`, `0`, `V`).
-   - Hold `Shift` while dragging for squares, circles, or 45° lines/arrows.
-   - All numeric pills (stroke width, font size, opacity, corner radius, mosaic/blur strength, step counter, and Preferences numeric fields) support **quick presets**, **drag up/down or left/right to scrub**, **mouse wheel**, and **click to type exact digits**.
-   - Every tool remembers its own style independently across restarts.
-3. **Output**: `Enter` / double-click to copy, `Cmd/Ctrl+S` to quick-save, `Shift+Cmd/Ctrl+S` for Save As, `O` for offline OCR, or `Cmd/Ctrl+T` / middle-click to pin directly to the screen.
-4. **Pin Clipboard (`F3`)**: Turns clipboard images, image file paths (single or multiple), plain text, HTML, or color codes (`#RRGGBB` / `rgb(...)`) into always-on-top floating windows.
-
-### Default Shortcuts
-
-| Context | Shortcut | Action |
-| :--- | :--- | :--- |
-| Global | `F1` | Start snip |
-| Global | `F3` | Pin clipboard content |
-| Global | `Shift+F3` | Show / hide all pins in active group |
-| Global | `Shift+F4` | Disable click-through on all pins |
-| Snipping | `Enter` / `Cmd/Ctrl+C` / Double-click | Copy selection to clipboard |
-| Snipping | `Cmd/Ctrl+S` / `Shift+Cmd/Ctrl+S` | Quick save / Save As |
-| Snipping | `Cmd/Ctrl+T` / Middle-click | Pin selection to screen |
-| Snipping | `O` | Offline OCR text to clipboard |
-| Snipping | `Cmd/Ctrl+A` | Select full current monitor |
-| Snipping | `C` / `Shift` | Copy pixel color / cycle HEX, RGB, HSL |
-| Snipping | `WASD` or Arrow keys (`+Shift`) | Nudge selection by 1px (10px with `Shift`) |
-| Snipping | `,` / `.` | Previous / next screenshot history |
-| Snipping | `V` / `1`–`9` / `H` / `N` / `0` | Select / Rect..Blur / Spotlight (`H`) / Step (`N`) / Eraser |
-| Snipping | `Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z` / `Del` | Undo / Redo / Delete selected annotation |
-| Snipping | `Esc` / Right-click | Cancel snip (`Esc`), or step back / re-select (Right-click) |
-| Pin Window | Scroll / `Cmd/Ctrl+Scroll` / `-` `=` | Zoom around cursor / adjust opacity |
-| Pin Window | Drag / Arrow keys (`+Shift`) | Move pin (1px / 10px nudge) |
-| Pin Window | `Space` | Toggle in-place pin annotation mode |
-| Pin Window | Right-click | Open pin context menu |
-| Pin Window | `R` / `Shift+R` / `1` / `2` / `0` | Rotate 90° CW/CCW / Flip H/V / Reset 100% |
-| Pin Window | `T` / `O` / `Alt+C` / `C` | Thumbnail mode / OCR / Color picker / Copy color |
-| Pin Window | `Cmd/Ctrl+C` / `Cmd/Ctrl+S` / `Esc` / `Del` | Copy / Save / Hide / Destroy pin |
-
-## FAQ
-
-**Q: Why does macOS show a blank desktop or ask for permissions when snipping?**  
-Open **System Settings → Privacy & Security → Screen Recording** and enable **PinPaste**, then restart the app. For hovering to snap onto individual UI controls inside windows, also enable PinPaste under **Accessibility**. Make sure you launch the bundled `PinPaste.app` (not the bare binary) so macOS keeps the permission grant stable.
-
-**Q: `F1` or `F3` does not trigger anything.**  
-Another app or the OS may already own that global shortcut. Open the tray icon → **Preferences... → Hotkeys** to pick a preset or click **Record** to bind any custom key combination.
-
-**Q: I enabled Click-Through on a pin — how do I interact with it again?**  
-Press the global escape shortcut `Shift+F4`, or open the tray menu and select **Disable All Click-Through**.
-
-**Q: Where are configuration files, pin backups, and screenshots stored?**
-- **Config (`config.toml`)**:
-  - macOS: `~/Library/Application Support/dev.pinpaste.PinPaste/config.toml`
-  - Windows: `%APPDATA%\pinpaste\PinPaste\config\config.toml`
-  - Linux: `${XDG_CONFIG_HOME:-~/.config}/pinpaste/config.toml`
-- **Quick Save Folder**: Defaults to `Pictures/PinPaste` (customizable in **Preferences → Output**).
-
-**Q: How do I change the UI language or contribute a new translation?**  
-Open **Preferences → General → Language** to follow the system or select one of 11 languages (Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, French, Italian, Brazilian Portuguese and Russian). To add a new language, drop a translation file at `assets/locales/<bcp47>.toml` (missing keys fall back to English automatically) and register it in `AVAILABLE_LOCALES` inside `crates/pinpaste-core/src/i18n.rs`.
-
-**Q: Does PinPaste connect to the network, auto-update, or upload any data?**
-PinPaste remains completely free, and its core workflow (snipping, annotation, pinning, and local Apple Vision OCR on macOS) runs 100% offline with zero telemetry, no accounts, and no cloud uploads.
-
-- Direct and portable builds check GitHub Releases over HTTPS at startup and roughly daily by default. Eligible installations download updates and restart when idle. Captures, annotations and open pins defer automatic restarts. Installations requiring authorization only notify you. Disable automatic checks or installation in Preferences → General, or check and install from the tray. PinPaste verifies the Ed25519 manifest signature and SHA-256 hashes and prefers available deltas. Requests expose the IP address, generic User-Agent and resource path (possibly versions, platform and architecture) to GitHub. Screenshots, clipboard contents and device IDs are never sent.
-- **Mac App Store / Microsoft Store builds**: Updates are handled by the respective store; these builds do not contact GitHub.
-
-## License
-
-Apache-2.0
+[Architecture](https://github.com/leaker/pinpaste/blob/main/docs/DESIGN.md) · [Translations](https://github.com/leaker/pinpaste/tree/main/assets/locales) · [Report an issue](https://github.com/leaker/pinpaste/issues) · [Apache-2.0 license](LICENSE)

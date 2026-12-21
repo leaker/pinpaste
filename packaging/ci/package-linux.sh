@@ -267,11 +267,7 @@ install -m 0755 "$BIN_PATH" "$TAR_STAGE/bin/pinpaste"
 install -m 0755 "$HELPER_BIN" "$TAR_STAGE/lib/pinpaste/pinpaste-update-helper"
 install -m 0644 "$DESKTOP_SRC" "$TAR_STAGE/share/applications/pinpaste.desktop"
 install -m 0644 "$RENDERED_METAINFO" "$TAR_STAGE/share/metainfo/dev.pinpaste.PinPaste.metainfo.xml"
-install -m 0644 "$REPO_ROOT/README.md" "$TAR_STAGE/share/doc/pinpaste/README.md"
-install -m 0644 "$REPO_ROOT/LICENSE" "$TAR_STAGE/share/doc/pinpaste/LICENSE"
-if [[ -f "$REPO_ROOT/README.zh-CN.md" ]]; then
-  install -m 0644 "$REPO_ROOT/README.zh-CN.md" "$TAR_STAGE/share/doc/pinpaste/README.zh-CN.md"
-fi
+python3 "$SCRIPT_DIR/stage-readme.py" "$TAR_STAGE/share/doc/pinpaste"
 if [[ -f "$REPO_ROOT/assets/fonts/LICENSE-OFL.txt" ]]; then
   install -m 0644 "$REPO_ROOT/assets/fonts/LICENSE-OFL.txt" "$TAR_STAGE/share/doc/pinpaste/LICENSE-OFL.txt"
 fi
@@ -373,11 +369,7 @@ if [[ "$SKIP_APPIMAGE" -eq 0 ]]; then
   install -m 0644 "$DESKTOP_SRC" "$APPDIR/pinpaste.desktop"
   install -m 0644 "$DESKTOP_SRC" "$APPDIR/usr/share/applications/pinpaste.desktop"
   install -m 0644 "$RENDERED_METAINFO" "$APPDIR/usr/share/metainfo/dev.pinpaste.PinPaste.metainfo.xml"
-  install -m 0644 "$REPO_ROOT/README.md" "$APPDIR/usr/share/doc/pinpaste/README.md"
-  install -m 0644 "$REPO_ROOT/LICENSE" "$APPDIR/usr/share/doc/pinpaste/LICENSE"
-  if [[ -f "$REPO_ROOT/README.zh-CN.md" ]]; then
-    install -m 0644 "$REPO_ROOT/README.zh-CN.md" "$APPDIR/usr/share/doc/pinpaste/README.zh-CN.md"
-  fi
+  python3 "$SCRIPT_DIR/stage-readme.py" "$APPDIR/usr/share/doc/pinpaste"
   if [[ -f "$REPO_ROOT/assets/fonts/LICENSE-OFL.txt" ]]; then
     install -m 0644 "$REPO_ROOT/assets/fonts/LICENSE-OFL.txt" "$APPDIR/usr/share/doc/pinpaste/LICENSE-OFL.txt"
   fi
@@ -443,8 +435,7 @@ if [[ "$SKIP_DEB" -eq 0 ]]; then
   install -m 0755 "$HELPER_BIN" "$DEB_ROOT/usr/lib/pinpaste/pinpaste-update-helper"
   install -m 0644 "$DESKTOP_SRC" "$DEB_ROOT/usr/share/applications/pinpaste.desktop"
   install -m 0644 "$RENDERED_METAINFO" "$DEB_ROOT/usr/share/metainfo/dev.pinpaste.PinPaste.metainfo.xml"
-  install -m 0644 "$REPO_ROOT/README.md" "$DEB_ROOT/usr/share/doc/pinpaste/README.md"
-  install -m 0644 "$REPO_ROOT/LICENSE" "$DEB_ROOT/usr/share/doc/pinpaste/LICENSE"
+  python3 "$SCRIPT_DIR/stage-readme.py" "$DEB_ROOT/usr/share/doc/pinpaste"
   if [[ -f "$REPO_ROOT/assets/fonts/LICENSE-OFL.txt" ]]; then
     install -m 0644 "$REPO_ROOT/assets/fonts/LICENSE-OFL.txt" "$DEB_ROOT/usr/share/doc/pinpaste/LICENSE-OFL.txt"
   fi

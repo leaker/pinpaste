@@ -64,6 +64,8 @@ Source: "{#PinPasteStageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PinPasteStageDir}\pinpaste.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PinPasteStageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PinPasteStageDir}\README.zh-CN.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PinPasteStageDir}\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs
+Source: "{#PinPasteStageDir}\packaging\*"; DestDir: "{app}\packaging"; Flags: ignoreversion recursesubdirs
 Source: "{#PinPasteStageDir}\LICENSE-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Dirs]

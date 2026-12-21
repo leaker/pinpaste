@@ -237,13 +237,8 @@ New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
 try {
     Copy-Item -LiteralPath $ExeSource -Destination (Join-Path $StageDir 'pinpaste.exe') -Force
-    Copy-Item -LiteralPath (Join-Path $RepoRoot 'README.md') -Destination (Join-Path $StageDir 'README.md') -Force
-
-    Copy-Item -LiteralPath (Join-Path $RepoRoot 'LICENSE') -Destination $StageDir
-    $ReadmeZh = Join-Path $RepoRoot 'README.zh-CN.md'
-    if (Test-Path -LiteralPath $ReadmeZh) {
-        Copy-Item -LiteralPath $ReadmeZh -Destination (Join-Path $StageDir 'README.zh-CN.md') -Force
-    }
+    & $PythonCmd.Source (Join-Path $ScriptDir 'stage-readme.py') $StageDir
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to stage README files and images.' }
     $FontLicense = Join-Path $RepoRoot 'assets\fonts\LICENSE-OFL.txt'
     if (Test-Path -LiteralPath $FontLicense) {
         Copy-Item -LiteralPath $FontLicense -Destination (Join-Path $StageDir 'LICENSE-OFL.txt') -Force
