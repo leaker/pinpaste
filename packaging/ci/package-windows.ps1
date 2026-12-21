@@ -156,7 +156,7 @@ function Resolve-WinSparkleArchive {
 
     $TempPath = Join-Path $CacheDir ("$($Manifest.archive)." + [System.Guid]::NewGuid().ToString('N') + '.tmp')
     try {
-        $CurlExe = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue
+        $CurlExe = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($CurlExe) {
             & $CurlExe.Source --fail --silent --show-error --location --retry 3 --retry-delay 2 --connect-timeout 30 --max-time 120 --output $TempPath $Manifest.url
             if ($LASTEXITCODE -ne 0) {
