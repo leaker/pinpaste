@@ -347,7 +347,7 @@
       <div class="hero">
         <span class="badge"><span class="badge-dot" aria-hidden="true"></span>离线核心 · 零遥测 · 免费开源</span>
         <h1>PinPaste 隐私政策</h1>
-        <p class="meta">适用版本：PinPaste 1.0.0（macOS / Windows） · 生效日期：2026-12-21 · 站点：pinpaste.top</p>
+        <p class="meta">适用版本：PinPaste 1.0.0（macOS / Windows / Linux） · 生效日期：2026-12-21 · 站点：pinpaste.top</p>
       </div>
 
       <div class="summary-grid">
@@ -397,7 +397,7 @@
           </thead>
           <tbody>
             <tr>
-              <td><strong>屏幕录制权限（macOS）</strong> / 桌面捕获（Windows）</td>
+              <td><strong>屏幕录制权限（macOS）</strong> / 桌面捕获（Windows 和 Linux）</td>
               <td>按下截图热键（默认 <code>F1</code>）时冻结多显示器画面，供您框选、取色、标注、保存或贴图。</td>
               <td>截图历史默认保存在本机。复制、保存、贴图或识别文字时，应用可能将截图及其标注写入本地历史。</td>
             </tr>
@@ -413,7 +413,7 @@
             </tr>
             <tr>
               <td><strong>桌面完整信任 / 开机启动（如启用）</strong></td>
-              <td>在 Windows 上注册全局热键、管理置顶悬浮窗及按您选择的偏好设置开机自启动。</td>
+              <td>在 Windows 上注册全局热键、管理置顶悬浮窗。仅直装和便携版提供可选的开机启动。</td>
               <td>仅在本机执行桌面交互，不收集或传输任何个人信息（符合 Microsoft Store 策略 10.5.1 说明要求）。</td>
             </tr>
             <tr>
@@ -429,13 +429,14 @@
         <h2>4. 本机存储的文件与删除方式</h2>
         <p>PinPaste 仅在您本机保存以下应用数据：</p>
         <ul>
-          <li><strong>偏好配置（<code>config.toml</code>）</strong>：语言、主题、热键、标注工具默认样式与保存目录设置。<br />
-            macOS（直装版）：<code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code>（Mac App Store 沙盒版位于应用专属容器 <code>~/Library/Containers/&lt;BundleID&gt;/Data/Library/Application Support/</code>）<br />
-            Windows：<code>%APPDATA%\pinpaste\PinPaste\config\config.toml</code></li>
+          <li><strong>偏好配置（<code>config.toml</code>）</strong>：语言、主题、热键、标注工具默认样式与保存目录设置。Mac App Store 版还会在本机保存您授权的目录书签。<br />
+            macOS（直装版）：<code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code>（Mac App Store 沙盒版位于应用专属容器 <code>~/Library/Containers/dev.pinpaste.app/Data/Library/Application Support/</code>）<br />
+            Windows：<code>%APPDATA%\pinpaste\PinPaste\config\config.toml</code><br />
+            Linux：<code>${XDG_CONFIG_HOME:-~/.config}/pinpaste/config.toml</code></li>
           <li><strong>本地贴图备份与截图历史</strong>：截图历史默认最多 20 条，贴图可自动备份。索引文件（<code>pins_backup.toml</code>、<code>history/index.toml</code>）与缓存图片仅存储在上述平台对应的本机缓存目录中。</li>
           <li><strong>主动保存的截图</strong>：仅在您执行快速保存或另存为时，写入您指定的输出目录（默认为图片目录下的 <code>PinPaste</code> 文件夹）。</li>
         </ul>
-        <p>您可以随时在<strong>偏好设置</strong>中关闭贴图自动备份，或直接删除上述本机目录及卸载 PinPaste，即可彻底清除全部本地数据。</p>
+        <p>您可以在偏好设置中关闭贴图自动备份。退出应用后，可删除 PinPaste 的配置及缓存目录。卸载后这些目录可能仍会保留，已导出的截图需单独删除。</p>
       </section>
 
       <section>
@@ -460,7 +461,7 @@
       <div class="hero">
         <span class="badge"><span class="badge-dot" aria-hidden="true"></span>Offline Core · Zero Telemetry · Free &amp; Open Source</span>
         <h1>PinPaste Privacy Policy</h1>
-        <p class="meta">Applies to: PinPaste 1.0.0 (macOS &amp; Windows) · Effective Date: December 21, 2026 · pinpaste.top</p>
+        <p class="meta">Applies to: PinPaste 1.0.0 (macOS, Windows &amp; Linux) · Effective Date: December 21, 2026 · pinpaste.top</p>
       </div>
 
       <div class="summary-grid">
@@ -510,7 +511,7 @@
           </thead>
           <tbody>
             <tr>
-              <td><strong>Screen Recording (macOS)</strong> / Desktop Capture (Windows)</td>
+              <td><strong>Screen Recording (macOS)</strong> / Desktop Capture (Windows and Linux)</td>
               <td>Freezes your displays when you press the Snip shortcut (default <code>F1</code>) so you can crop, pick colors, annotate, save, or pin.</td>
               <td>Screenshot history is stored locally by default. Copying, saving, pinning or recognizing text can write a screenshot and its annotations to local history.</td>
             </tr>
@@ -525,8 +526,8 @@
               <td>Runs 100% locally via macOS built-in Apple Vision framework with zero network calls.</td>
             </tr>
             <tr>
-              <td><strong>Desktop Full-Trust / Launch at Login (Windows, optional)</strong></td>
-              <td>Registers global hotkeys, displays always-on-top pin windows, and optionally starts PinPaste at login when enabled by you.</td>
+              <td><strong>Windows desktop access and optional launch at login</strong></td>
+              <td>Registers global hotkeys, displays always-on-top pin windows, and offers optional launch at login in direct and portable builds only.</td>
               <td>Used strictly for local desktop interaction; no personal data is collected or transmitted (disclosed per Microsoft Store Policy 10.5.1).</td>
             </tr>
             <tr>
@@ -542,13 +543,14 @@
         <h2>4. Local Storage &amp; Data Deletion</h2>
         <p>PinPaste stores only the following files locally on your computer:</p>
         <ul>
-          <li><strong>Configuration (<code>config.toml</code>)</strong>: Language, theme, hotkeys, per-tool annotation styles, and output preferences.<br />
-            macOS (direct build): <code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code> (Mac App Store sandboxed builds store data inside your app container under <code>~/Library/Containers/&lt;BundleID&gt;/Data/Library/Application Support/</code>)<br />
-            Windows: <code>%APPDATA%\pinpaste\PinPaste\config\config.toml</code></li>
+          <li><strong>Configuration (<code>config.toml</code>)</strong>: Language, theme, hotkeys, per-tool annotation styles, and output preferences. The Mac App Store build also keeps a local bookmark for the folder you authorize.<br />
+            macOS (direct build): <code>~/Library/Application Support/dev.pinpaste.PinPaste/config.toml</code> (Mac App Store sandboxed builds store data inside your app container under <code>~/Library/Containers/dev.pinpaste.app/Data/Library/Application Support/</code>)<br />
+            Windows: <code>%APPDATA%\pinpaste\PinPaste\config\config.toml</code><br />
+            Linux: <code>${XDG_CONFIG_HOME:-~/.config}/pinpaste/config.toml</code></li>
           <li><strong>Pin Backups &amp; Screenshot History</strong>: History keeps up to 20 entries by default. Pin backup is optional. Manifests (<code>pins_backup.toml</code>, <code>history/index.toml</code>) and cached PNGs are saved exclusively in your local cache folder.</li>
           <li><strong>Saved Screenshots</strong>: Written only when you trigger Quick Save or Save As into your chosen folder (default: <code>Pictures/PinPaste</code>).</li>
         </ul>
-        <p>You can disable pin auto-backup in <strong>Preferences</strong> or delete these local directories / uninstall PinPaste at any time to permanently erase all local data.</p>
+        <p>You can turn off pin backups in Preferences. Quit PinPaste before removing its configuration and cache folders. These folders can survive uninstallation. Delete exported screenshots separately.</p>
       </section>
 
       <section>

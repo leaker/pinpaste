@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Support &amp; FAQ / 支持与常见问题 — PinPaste</title>
-  <meta name="description" content="PinPaste 1.0.0 Support, Shortcuts, Permissions Setup, and FAQ for macOS and Windows (English & 简体中文)." />
+  <meta name="description" content="PinPaste 1.0.0 Support, Shortcuts, Permissions Setup, and FAQ for macOS, Windows and Linux (English & 简体中文)." />
   <meta name="theme-color" content="#1C1C1E" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
   <link rel="canonical" href="https://pinpaste.top/support/" />
@@ -369,7 +369,7 @@
       <div class="hero">
         <span class="badge"><span class="badge-dot" aria-hidden="true"></span>PinPaste 1.0.0 · 免费支持</span>
         <h1>支持与常见问题</h1>
-        <p class="meta">适用于 macOS 与 Windows · 开源免费、本地优先的截图、标注与置顶贴图工具</p>
+        <p class="meta">适用于 macOS、Windows 和 Linux · 开源免费、本地优先的截图、标注与置顶贴图工具</p>
       </div>
 
       <div class="contact-grid">
@@ -490,7 +490,12 @@
 
         <details>
           <summary>离线 OCR 识字支持哪些平台和语言？</summary>
-          <p>PinPaste 1.0.0 在 <strong>macOS</strong> 上通过系统原生 Apple Vision 引擎提供 100% 离线 OCR，支持简体中文、繁体中文、日文与英文。Windows 版本的离线 OCR 将在后续版本中提供。</p>
+          <p>PinPaste 1.0.0 在 <strong>macOS</strong> 上通过系统原生 Apple Vision 引擎提供 100% 离线 OCR，支持简体中文、繁体中文、日文与英文。Windows 和 Linux 版暂不提供 OCR。</p>
+        </details>
+
+        <details>
+          <summary>Linux 上无法截图或使用全局快捷键怎么办？</summary>
+          <p>请确认桌面环境允许屏幕捕获，并检查 F1 和 F3 是否已被其他应用占用。Wayland 的快捷键、置顶和鼠标穿透支持因桌面环境而异。可以尝试托盘菜单，反馈时请注明发行版、桌面环境以及 X11 或 Wayland 会话类型。</p>
         </details>
 
         <details>
@@ -510,7 +515,7 @@
 
       <section>
         <h2>反馈问题时建议附带的信息</h2>
-        <p>为帮助我们更快定位问题，在邮件或 GitHub Issue 中请尽量附上：操作系统版本（如 macOS 15.x / Windows 11 24H2）、PinPaste 版本号（1.0.0）、安装来源（Mac App Store / Microsoft Store / GitHub）、显示器数量与缩放比例，以及复现步骤。</p>
+        <p>为帮助我们更快定位问题，在 GitHub Issue 中请尽量附上：操作系统版本（如 macOS 15.x / Windows 11 24H2）、PinPaste 版本号（1.0.0）、安装来源（Mac App Store / Microsoft Store / GitHub）、显示器数量与缩放比例，以及复现步骤。</p>
       </section>
     </article>
 
@@ -521,7 +526,7 @@
       <div class="hero">
         <span class="badge"><span class="badge-dot" aria-hidden="true"></span>PinPaste 1.0.0 · Free Support</span>
         <h1>Support &amp; Frequently Asked Questions</h1>
-        <p class="meta">For macOS &amp; Windows · Free, lightweight, local-first screenshot, annotation, and pin utility</p>
+        <p class="meta">For macOS, Windows &amp; Linux · Free, lightweight, local-first screenshot, annotation, and pin utility</p>
       </div>
 
       <div class="contact-grid">
@@ -642,7 +647,12 @@
 
         <details>
           <summary>Which platforms and languages support offline OCR?</summary>
-          <p>In PinPaste 1.0.0, 100% offline OCR is powered by Apple Vision on <strong>macOS</strong> and supports Simplified Chinese, Traditional Chinese, Japanese, and English. Native offline OCR for Windows is planned for a future release.</p>
+          <p>In PinPaste 1.0.0, 100% offline OCR is powered by Apple Vision on <strong>macOS</strong> and supports Simplified Chinese, Traditional Chinese, Japanese, and English. Windows and Linux builds do not include OCR.</p>
+        </details>
+
+        <details>
+          <summary>Why are capture or global shortcuts unavailable on Linux?</summary>
+          <p>Check desktop capture permissions and conflicts with F1 or F3. Wayland support for shortcuts, always-on-top windows and click-through varies by desktop. Try the tray menu. When reporting an issue, include your distribution, desktop environment and X11 or Wayland session type.</p>
         </details>
 
         <details>
@@ -662,7 +672,7 @@
 
       <section>
         <h2>Reporting a Bug</h2>
-        <p>When reaching out via email or GitHub Issues, please include your OS version (e.g. macOS 15.x or Windows 11 24H2), PinPaste version (1.0.0), install source (Mac App Store, Microsoft Store, or GitHub), number of displays and DPI scaling, and steps to reproduce the issue.</p>
+        <p>When reaching out via GitHub Issues, please include your OS version (e.g. macOS 15.x or Windows 11 24H2), PinPaste version (1.0.0), install source (Mac App Store, Microsoft Store, or GitHub), number of displays and DPI scaling, and steps to reproduce the issue.</p>
       </section>
     </article>
   </main>
