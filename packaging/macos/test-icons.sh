@@ -7,6 +7,16 @@ trap 'rm -rf "$work"' EXIT
 app="$work/PinPaste.app"
 mkdir -p "$app/Contents" "$work/bin"
 cp assets/platform/macos/Info.plist "$app/Contents/"
+# Check the Mac App Store rendition before installing the mock toolchain.
+if xcrun --find ictool >/dev/null 2>&1; then
+    xcrun actool "$PWD/assets/icons/PinPaste.icon" --compile "$work" --app-icon PinPaste \
+        --output-partial-info-plist "$work/icons.plist" --platform macosx \
+        --minimum-deployment-target 13.0 --target-device mac --output-format human-readable-text
+    if [[ -s "$work/Assets.car" && -s "$work/PinPaste.icns" ]]; then
+        iconutil -c iconset "$work/PinPaste.icns" -o "$work/compiled.iconset"
+        swift packaging/macos/check-icon-corners.swift "$work/compiled.iconset/icon_128x128.png"
+    fi
+fi
 cat > "$work/bin/xcrun" <<'STUB'
 #!/bin/bash
 if [[ "$1" == --find ]]; then [[ "$MODE" != legacy ]]; exit; fi
