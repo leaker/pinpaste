@@ -23,10 +23,14 @@ foreach ($mode in 'portable','setup') {
     $env:PP_TARGET = Join-Path $live 'pinpaste.exe'
     Copy-Item "$env:SystemRoot/System32/whoami.exe" $env:PP_TARGET
     $env:PP_READY = Join-Path $stage 'ready'
-    $old = Start-Process "$env:SystemRoot/System32/ping.exe" -ArgumentList '-n 5 127.0.0.1' -WindowStyle Hidden -PassThru
+    # Mirror the app's ready handshake even on cold, slow runners.
+    $waitReady = 'for ($i=0; $i -lt 600; $i++) { if ([IO.File]::Exists($env:PP_READY)) { exit 0 }; Start-Sleep -Milliseconds 100 }; exit 1'
+    $old = Start-Process "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -ArgumentList '-NoProfile','-NonInteractive','-Command',$waitReady -WindowStyle Hidden -PassThru
     $env:PP_PID = $old.Id
     & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -Command $script
     if ($LASTEXITCODE) { throw "$mode helper failed" }
+    $old.WaitForExit()
+    if ($old.ExitCode -ne 0) { throw "$mode helper did not signal readiness" }
     for ($i=0; $i -lt 50 -and !(Test-Path "$live/pinpaste.started"); $i++) { Start-Sleep -Milliseconds 200 }
     if (!(Test-Path "$live/pinpaste.started") -or (Test-Path $stage) -or
         (Get-FileHash $probe).Hash -ne (Get-FileHash $env:PP_TARGET).Hash -or
