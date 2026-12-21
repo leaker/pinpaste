@@ -305,6 +305,17 @@ pub struct PermissionDialogStrings {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SettingsStrings {
+    pub auto_update: String,
+    pub check_update: String,
+    pub checking_update: String,
+    pub download_update: String,
+    pub downloading_update: String,
+    pub latest_update: String,
+    pub available_update: String,
+    pub update_failed: String,
+    pub update_saved: String,
+    pub show_update: String,
+    pub managed_update: String,
     pub tab_general: String,
     pub tab_snip: String,
     pub tab_pin: String,

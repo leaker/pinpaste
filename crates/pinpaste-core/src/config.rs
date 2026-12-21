@@ -341,6 +341,7 @@ impl Default for AppConfig {
 pub struct GeneralConfig {
     pub locale: Locale,
     pub theme: ThemeMode,
+    pub auto_check_updates: bool,
     pub launch_at_login: bool,
     pub show_tray_icon: bool,
     pub check_permissions_on_start: bool,
@@ -351,6 +352,7 @@ impl Default for GeneralConfig {
         Self {
             locale: Locale::system(),
             theme: ThemeMode::System,
+            auto_check_updates: false,
             launch_at_login: false,
             show_tray_icon: true,
             check_permissions_on_start: true,
