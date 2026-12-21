@@ -68,6 +68,8 @@ actions!(
         FlipPinHorizontal,
         FlipPinVertical,
         TogglePinClickThrough,
+        OpenPreferences,
+        CheckForUpdates,
         QuitApp,
     ]
 );
@@ -221,6 +223,17 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-right", PinNudgeRightFast, Some(CTX_PIN_ANNOTATE)),
     ];
     bindings.extend(primary_bindings);
+    let (settings, check, quit) = if cfg!(target_os = "macos") {
+        ("cmd-,", "cmd-shift-u", "cmd-q")
+    } else {
+        ("ctrl-,", "ctrl-shift-u", "ctrl-q")
+    };
+    let context = Some("!HotkeyRecorder");
+    bindings.push(KeyBinding::new(settings, OpenPreferences, context));
+    bindings.push(KeyBinding::new(quit, QuitApp, context));
+    if pinpaste_platform::updates::Channel::detect().direct() {
+        bindings.push(KeyBinding::new(check, CheckForUpdates, context));
+    }
     bindings
 }
 

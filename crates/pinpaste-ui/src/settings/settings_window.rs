@@ -2261,6 +2261,11 @@ impl Render for SettingsWindowView {
 
         div()
             .track_focus(&self.focus_handle)
+            .key_context(if self.recording_hotkey.is_some() {
+                "HotkeyRecorder"
+            } else {
+                "Settings"
+            })
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

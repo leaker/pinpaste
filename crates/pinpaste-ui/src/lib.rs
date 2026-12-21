@@ -48,6 +48,13 @@ pub fn run_app() {
         pinpaste_platform::configure_background_agent_policy();
         register_embedded_fonts(cx);
         register_default_keybindings(cx);
+        cx.on_action(|_: &actions::OpenPreferences, cx| {
+            dispatch_shortcut(TrayAction::OpenSettings, cx)
+        })
+        .on_action(|_: &actions::CheckForUpdates, cx| {
+            dispatch_shortcut(TrayAction::CheckUpdates, cx)
+        })
+        .on_action(|_: &actions::QuitApp, cx| dispatch_shortcut(TrayAction::Quit, cx));
 
         let paths = AppPaths::resolve().expect("failed to resolve platform application paths");
         let config = AppConfig::load_or_default(&paths.config_file).unwrap_or_else(|err| {
@@ -199,6 +206,19 @@ pub fn run_app() {
 
         tracing::info!("PinPaste is running in the background");
     });
+}
+
+fn dispatch_shortcut(action: TrayAction, cx: &mut App) {
+    let keys = &cx.global::<AppStore>().config.read(cx).config.hotkeys;
+    if action.app_shortcut(keys).is_none()
+        || (action == TrayAction::CheckUpdates
+            && cx
+                .try_global::<updates::Updater>()
+                .is_some_and(|u| u.installing))
+    {
+        return;
+    }
+    handle_system_event(SystemEvent::Tray(action), cx);
 }
 
 fn handle_system_event(event: SystemEvent, cx: &mut App) {

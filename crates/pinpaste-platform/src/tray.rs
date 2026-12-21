@@ -1,5 +1,7 @@
 use async_channel::Sender;
-use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use global_hotkey::hotkey::HotKey;
+use muda::accelerator::{Accelerator, CMD_OR_CTRL, Code, Modifiers};
+use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use pinpaste_core::config::HotkeyConfig;
 use pinpaste_core::i18n::Strings;
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -65,46 +67,82 @@ pub fn format_tray_hotkey_label(template: &str, hotkey: &str) -> String {
     }
 }
 
+fn configured_key(raw: &str) -> Option<Accelerator> {
+    let key = raw.trim().parse::<HotKey>().ok()?;
+    Some(Accelerator::new(key.mods, key.key))
+}
+
+impl TrayAction {
+    /// Application shortcuts yield to any user-configured global binding.
+    pub fn app_shortcut(self, keys: &HotkeyConfig) -> Option<Accelerator> {
+        let shortcut = match self {
+            Self::OpenSettings => Accelerator::new(CMD_OR_CTRL, Code::Comma),
+            Self::CheckUpdates => Accelerator::new(CMD_OR_CTRL | Modifiers::SHIFT, Code::KeyU),
+            Self::Quit => Accelerator::new(CMD_OR_CTRL, Code::KeyQ),
+            _ => return None,
+        };
+        let taken = [
+            keys.snip.as_str(),
+            &keys.paste_pin,
+            &keys.toggle_all_pins,
+            &keys.toggle_click_through,
+            keys.quick_snip_copy.as_deref().unwrap_or_default(),
+            keys.replay_last_snip.as_deref().unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter_map(configured_key)
+        .any(|key| key == shortcut);
+        (!taken).then_some(shortcut)
+    }
+}
+
 fn build_tray_menu(
     strings: &Strings,
     hotkeys: &HotkeyConfig,
     update: Option<&UpdateMenu>,
 ) -> PlatformResult<Menu> {
     let menu = Menu::new();
-    let snip_label = format_tray_hotkey_label(&strings.tray.snip, &hotkeys.snip);
-    let paste_label = format_tray_hotkey_label(&strings.tray.paste, &hotkeys.paste_pin);
-    let item_snip = MenuItem::with_id(MenuId::new(MENU_SNIP), &snip_label, true, None);
-    let item_paste = MenuItem::with_id(MenuId::new(MENU_PASTE), &paste_label, true, None);
-    let item_toggle = MenuItem::with_id(
-        MenuId::new(MENU_TOGGLE_PINS),
+    let append = |id: &str, label: &str, enabled: bool, shortcut| {
+        menu.append(&MenuItem::with_id(id, label, enabled, shortcut))
+            .map_err(|e| PlatformError::Tray(e.to_string()))
+    };
+    let global = |id: &str, label: &str, raw: &str| {
+        let item = MenuItem::with_id(id, format_tray_hotkey_label(label, ""), true, None);
+        menu.append(&item)
+            .map_err(|e| PlatformError::Tray(e.to_string()))?;
+        // AppIndicator hosts may drop GTK accelerators. Also keep the menu usable
+        // if a registered key has no equivalent on the native menu backend.
+        if let Some(key) = configured_key(raw)
+            && (cfg!(target_os = "linux") || item.set_accelerator(Some(key)).is_err())
+        {
+            item.set_text(format_tray_hotkey_label(label, raw));
+        }
+        Ok::<_, PlatformError>(())
+    };
+    let separator = || {
+        menu.append(&PredefinedMenuItem::separator())
+            .map_err(|e| PlatformError::Tray(e.to_string()))
+    };
+    global(MENU_SNIP, &strings.tray.snip, &hotkeys.snip)?;
+    global(MENU_PASTE, &strings.tray.paste, &hotkeys.paste_pin)?;
+    separator()?;
+    global(
+        MENU_TOGGLE_PINS,
         &strings.tray.toggle_pins,
-        true,
-        None,
-    );
-    let item_escape = MenuItem::with_id(
-        MenuId::new(MENU_DISABLE_CLICK_THROUGH),
+        &hotkeys.toggle_all_pins,
+    )?;
+    global(
+        MENU_DISABLE_CLICK_THROUGH,
         &strings.tray.disable_click_through,
-        true,
-        None,
-    );
-    let item_settings = MenuItem::with_id(
-        MenuId::new(MENU_SETTINGS),
+        &hotkeys.toggle_click_through,
+    )?;
+    separator()?;
+    append(
+        MENU_SETTINGS,
         &strings.tray.settings,
         true,
-        None,
-    );
-    let item_quit = MenuItem::with_id(MenuId::new(MENU_QUIT), &strings.tray.quit, true, None);
-
-    menu.append_items(&[
-        &item_snip,
-        &item_paste,
-        &PredefinedMenuItem::separator(),
-        &item_toggle,
-        &item_escape,
-        &PredefinedMenuItem::separator(),
-        &item_settings,
-    ])
-    .map_err(|e| PlatformError::Tray(e.to_string()))?;
+        TrayAction::OpenSettings.app_shortcut(hotkeys),
+    )?;
     if crate::updates::Channel::detect().direct() {
         if let Some(state) = update {
             let st = &strings.settings;
@@ -114,10 +152,7 @@ fn build_tray_menu(
                 (_, _, true) => format!("{} v{}", st.retry_update, state.version),
                 _ => format!("{} v{}", st.install_update, state.version),
             };
-            let add = |id: &'static str, label: &str, enabled: bool| {
-                menu.append(&MenuItem::with_id(MenuId::new(id), label, enabled, None))
-                    .map_err(|e| PlatformError::Tray(e.to_string()))
-            };
+            let add = |id, label: &str, enabled| append(id, label, enabled, None);
             add(MENU_INSTALL, &label, !state.installing)?;
             if state.cancellable {
                 add(MENU_CANCEL, &st.cancel_update, true)?;
@@ -127,16 +162,19 @@ fn build_tray_menu(
                 add(MENU_SKIP, &st.skip_update, true)?;
             }
         }
-        menu.append(&MenuItem::with_id(
-            MenuId::new(MENU_UPDATE),
+        append(
+            MENU_UPDATE,
             &strings.settings.check_update,
             !update.is_some_and(|state| state.installing),
-            None,
-        ))
-        .map_err(|e| PlatformError::Tray(e.to_string()))?;
+            TrayAction::CheckUpdates.app_shortcut(hotkeys),
+        )?;
     }
-    menu.append(&item_quit)
-        .map_err(|e| PlatformError::Tray(e.to_string()))?;
+    append(
+        MENU_QUIT,
+        &strings.tray.quit,
+        true,
+        TrayAction::Quit.app_shortcut(hotkeys),
+    )?;
     Ok(menu)
 }
 
@@ -236,6 +274,29 @@ fn build_default_tray_icon() -> PlatformResult<Icon> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_keys_follow_live_bindings() {
+        let mut keys = HotkeyConfig::default();
+        assert_eq!(
+            configured_key(&keys.snip),
+            Some(Accelerator::new(Modifiers::empty(), Code::F1))
+        );
+        assert_eq!(
+            configured_key(&keys.toggle_all_pins),
+            Some(Accelerator::new(Modifiers::SHIFT, Code::F3))
+        );
+        assert_eq!(
+            configured_key(&keys.toggle_click_through),
+            Some(Accelerator::new(Modifiers::SHIFT, Code::F4))
+        );
+        assert_eq!(configured_key(" "), None);
+        assert_eq!(configured_key("invalid"), None);
+        assert!(TrayAction::Quit.app_shortcut(&keys).is_some());
+        keys.quick_snip_copy = Some("CmdOrCtrl+Q".into());
+        assert!(TrayAction::Quit.app_shortcut(&keys).is_none());
+        assert!(TrayAction::OpenSettings.app_shortcut(&keys).is_some());
+    }
 
     #[test]
     fn formats_tray_labels_with_custom_hotkeys_across_locales() {
