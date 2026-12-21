@@ -92,6 +92,32 @@ async fn wait_for_window_count(
     own_windows()
 }
 
+// Opt into a private clipboard when testing on an interactive workstation.
+#[derive(Default)]
+struct TestClipboard(std::sync::Mutex<Option<ClipboardPayload>>);
+
+impl pinpaste_platform::clipboard::ClipboardService for TestClipboard {
+    fn read_pinnable_content(&self) -> pinpaste_platform::PlatformResult<Option<ClipboardPayload>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn write_image_png(&self, bytes: &[u8]) -> pinpaste_platform::PlatformResult<()> {
+        let frame = pinpaste_render::codec::decode_image_bytes(bytes)
+            .map_err(|e| pinpaste_platform::PlatformError::Clipboard(e.to_string()))?;
+        *self.0.lock().unwrap() = Some(ClipboardPayload::Image(frame));
+        Ok(())
+    }
+    fn write_text(&self, text: &str) -> pinpaste_platform::PlatformResult<()> {
+        *self.0.lock().unwrap() = Some(match Rgba8::parse_str(text) {
+            Some(color) => ClipboardPayload::Color {
+                color,
+                source_text: text.into(),
+            },
+            None => ClipboardPayload::PlainText(text.into()),
+        });
+        Ok(())
+    }
+}
+
 fn main() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter("info,gpui=warn,pinpaste=debug")
@@ -125,7 +151,12 @@ fn main() {
         let mut config = AppConfig::default();
         config.output.quick_save_dir = temp_save_dir.clone();
 
-        let platform = Arc::new(PlatformBundle::default_native());
+        let mut platform = PlatformBundle::default_native();
+        if std::env::var("PINPASTE_E2E_ISOLATED_CLIPBOARD").as_deref() == Ok("1") {
+            println!("Using isolated E2E clipboard");
+            platform.clipboard = Arc::new(TestClipboard::default());
+        }
+        let platform = Arc::new(platform);
         let saved_clipboard_text = match platform.clipboard.read_pinnable_content() {
             Ok(Some(ClipboardPayload::PlainText(t))) => Some(t),
             _ => None,
@@ -187,6 +218,159 @@ fn main() {
     });
 }
 
+/// Measure GPUI callback cadence under a repeatable input load, including the release frame.
+/// This includes scheduling jitter and is not a hardware mouse-to-photon measurement.
+async fn measure_brush_frames(
+    cx: &mut AsyncApp,
+    snip: &gpui::Entity<SnipCoordinator>,
+) -> Result<(), String> {
+    use gpui::{
+        MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px,
+    };
+    use std::time::Instant;
+    let (session, handle, rect) = cx.update(|cx| {
+        let coordinator = snip.read(cx);
+        let session = coordinator.active_session().unwrap();
+        let rect = session
+            .read(cx)
+            .displays
+            .values()
+            .find(|d| d.monitor.is_primary)
+            .unwrap()
+            .monitor
+            .logical_bounds;
+        let handle = coordinator
+            .overlay_windows()
+            .into_iter()
+            .find(|h| h.read(cx).is_ok_and(|v| v.is_primary_monitor()))
+            .unwrap();
+        (session, handle, rect)
+    });
+    let position = |i: usize| {
+        let f = i as f32 / 1601.;
+        point(
+            px(rect.width * (0.1 + 0.8 * f)),
+            px(rect.height * (0.4 + 0.14 * (f * 32.).sin())),
+        )
+    };
+    for tool in [
+        AnnotationTool::Brush,
+        AnnotationTool::Highlighter,
+        AnnotationTool::GaussianBlur,
+    ] {
+        cx.update(|cx| {
+            session.update(cx, |s, cx| {
+                s.clear_selection();
+                s.select_rect(rect);
+                s.set_active_tool(Some(tool));
+                cx.notify();
+            })
+        });
+        sleep_ms(cx, 100).await;
+        let mut times = Vec::new();
+        let mut last = Instant::now();
+        for batch in 0..=101 {
+            let (tx, rx) = async_channel::bounded(1);
+            cx.update_window(handle.into(), |_, w, cx| {
+                match batch {
+                    0 => {
+                        w.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                position: position(0),
+                                button: MouseButton::Left,
+                                click_count: 1,
+                                first_mouse: false,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                    }
+                    101 => {
+                        w.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                position: position(1601),
+                                button: MouseButton::Left,
+                                click_count: 1,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                    }
+                    _ => {
+                        // A passive hover event must not become a point in the active stroke.
+                        w.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: point(px(50.), px(60.)),
+                                pressed_button: None,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                        for i in (batch - 1) * 16 + 1..=batch * 16 {
+                            w.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: position(i),
+                                    pressed_button: Some(MouseButton::Left),
+                                    modifiers: Default::default(),
+                                }),
+                                cx,
+                            );
+                        }
+                    }
+                }
+                w.on_next_frame(move |_, _| {
+                    let _ = tx.try_send(Instant::now());
+                });
+            })
+            .map_err(|err| err.to_string())?;
+            let now = rx.recv().await.map_err(|err| err.to_string())?;
+            if batch > 0 {
+                times.push(now.duration_since(last).as_secs_f64() * 1000.);
+            }
+            last = now;
+        }
+        let release = times.pop().unwrap();
+        times.sort_by(f64::total_cmp);
+        let samples = cx.update(|cx| {
+            let s = session.read(cx);
+            match s.annotations.items.last().map(|item| &item.geometry) {
+                Some(AnnotationGeometry::Freehand { points, .. }) => {
+                    points.iter().map(|p| p.pos).collect::<Vec<_>>()
+                }
+                Some(
+                    AnnotationGeometry::GaussianBlur { strokes, .. }
+                    | AnnotationGeometry::Mosaic { strokes, .. },
+                ) => strokes.clone(),
+                _ => Vec::new(),
+            }
+        });
+        let count = samples.len();
+        if rect.width >= 3100.
+            && samples.iter().enumerate().any(|(i, p)| {
+                let expected = position(i);
+                (p.x - f32::from(expected.x)).abs() > 0.01
+                    || (p.y - f32::from(expected.y)).abs() > 0.01
+            })
+        {
+            return Err(format!("{tool:?} changed the injected path"));
+        }
+        println!(
+            "FRAME {tool:?} {count} points, 100 intervals: median={:.2}ms p95={:.2}ms max={:.2}ms release={release:.2}ms",
+            times[49], times[94], times[99]
+        );
+        if !(100..=1602).contains(&count) || (rect.width >= 3100. && count != 1602) {
+            return Err(format!("{tool:?} unexpected sample count: {count}"));
+        }
+    }
+    cx.update(|cx| {
+        session.update(cx, |s, cx| {
+            s.clear_selection();
+            cx.notify();
+        })
+    });
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_all_passes(
     cx: &mut AsyncApp,
@@ -233,6 +417,9 @@ async fn run_all_passes(
             }
         }
 
+        if pass == 1 && std::env::var("PINPASTE_E2E_FRAME_TIMINGS").as_deref() == Ok("1") {
+            measure_brush_frames(cx, snip).await?;
+        }
         let mon0 = &monitors[0];
         let sel0 = LogicalRect::new(
             mon0.logical_bounds.x + 120.0,
@@ -408,12 +595,12 @@ async fn run_all_passes(
                 .and_then(|s| s.read(cx).selection)
         });
         let expected_after_move_nudge = LogicalRect::new(
-            target_mon.logical_bounds.x + 121.0,
-            target_mon.logical_bounds.y + 116.0,
+            target_mon.logical_bounds.x + 110.0 + 11.0 / target_mon.scale_factor,
+            target_mon.logical_bounds.y + 115.0 + 1.0 / target_mon.scale_factor,
             120.0,
             80.0,
         );
-        if nudged_sel.is_none_or(|r| !approx_rect(r, expected_after_move_nudge, 1.0)) {
+        if nudged_sel.is_none_or(|r| !approx_rect(r, expected_after_move_nudge, 0.01)) {
             return Err(format!(
                 "S4: move+nudge mismatch: got {nudged_sel:?}, expected {expected_after_move_nudge:?}"
             ));
@@ -709,6 +896,22 @@ async fn run_all_passes(
             w.dispatch_action(Box::new(UndoAnnotation), cx);
         });
 
+        // A shortcut can arrive between the last pointer sample and mouse-up.
+        // This opaque stroke must survive the actual action -> PNG -> clipboard path.
+        let ink = Rgba8::rgb(23, 157, 213);
+        cx.update(|cx| {
+            let sess = snip.read(cx).active_session().expect("session");
+            sess.update(cx, |s, cx| {
+                s.set_active_tool(Some(AnnotationTool::Brush));
+                s.current_style.color = ink;
+                s.current_style.opacity = 1.;
+                s.current_style.stroke_width = 10.;
+                let rect = s.selection.unwrap();
+                s.begin_drag(LogicalPoint::new(rect.x + 80., rect.y + 250.));
+                s.update_drag(LogicalPoint::new(rect.x + 150., rect.y + 250.));
+                cx.notify();
+            });
+        });
         // Commit annotated snip to clipboard (exercises full compositor: vector + mosaic + blur + CJK text!)
         let _ = cx.update_window(annot_overlay.into(), |_, w, cx| {
             w.dispatch_action(Box::new(CommitCopy), cx);
@@ -730,6 +933,13 @@ async fn run_all_passes(
                 && (frame.width as i32 - exp_w as i32).abs() <= 2
                 && (frame.height as i32 - exp_h as i32).abs() <= 2
             {
+                if frame.pixel_at(
+                    (110. * mon0.scale_factor) as u32,
+                    (250. * mon0.scale_factor) as u32,
+                ) != Some(ink)
+                {
+                    return Err("S4b: missing active stroke in exported PNG".into());
+                }
                 exported_ok = true;
                 break;
             }
@@ -780,7 +990,7 @@ async fn run_all_passes(
             }
         }
 
-        // S4d: Screenshot History Replay (`,` HistoryPrev restores S4b selection & 9 annotations)
+        // S4d: Screenshot History Replay (`,` HistoryPrev restores S4b selection and all annotations)
         println!("[Pass {pass}] S4d: Screenshot History Replay (HistoryPrev `,`)");
         let hist_count = cx.update(|cx| snip.read(cx).history_len());
         if hist_count == 0 {
@@ -801,7 +1011,7 @@ async fn run_all_passes(
             (g.selection, g.annotations.items.len(), g.text_bold)
         });
         if replayed_sel.is_none_or(|r| !approx_rect(r, expected_resized, 1.5))
-            || replayed_annots != 11
+            || replayed_annots != 12
             || !remembered_bold
         {
             return Err(format!(
@@ -1017,6 +1227,43 @@ async fn run_all_passes(
         if !is_annot_on {
             return Err("S6b: TogglePinAnnotate (Space) failed to enter annotation mode".into());
         }
+        // Release outside the window with no intervening move. This must finish
+        // the arrow at the release coordinate and leave no active draft.
+        sleep_ms(cx, 80).await;
+        cx.update_window(pin_handle.into(), |_, window, cx| {
+            use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position: point(px(100.), px(100.)),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    first_mouse: false,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: point(px(-20.), px(105.)),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        })
+        .map_err(|err| err.to_string())?;
+        let release_ok = cx.update(|cx| {
+            let layer = &pin_ent.read(cx).annotations;
+            layer.draft.is_none() && matches!(layer.items.last().map(|item|&item.geometry),Some(AnnotationGeometry::Arrow {end,..}) if end.x < 0.)
+        });
+        if !release_ok {
+            return Err("S6b: missing arrow endpoint on outside release".into());
+        }
+        cx.update_window(pin_handle.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(UndoPinAnnotation), cx)
+        })
+        .map_err(|err| err.to_string())?;
         cx.update(|cx| {
             pin_ent.update(cx, |p, cx| {
                 p.annotations.push_item(AnnotationItem {
