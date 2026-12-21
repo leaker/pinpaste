@@ -1,0 +1,21 @@
+{
+  "fill-specializations": [
+    {"value":{"solid":"srgb:1,1,1,1"}},
+    {"appearance":"dark","value":{"solid":"srgb:0.12549,0.12941,0.14118,1"}}
+  ],
+  "groups": [{
+    "name":"Selection",
+    "layers":[{
+      "image-name":"Cursor.svg",
+      "name":"Cursor",
+      "glass":false,
+      "fill-specializations":[
+        {"value":{"solid":"srgb:0,0.47843,0.8,1"}},
+        {"appearance":"dark","value":{"solid":"srgb:0.21176,0.67451,1,1"}}
+      ]
+    }],
+    "specular":false,
+    "translucency":{"enabled":false,"value":0.5}
+  }],
+  "supported-platforms":{"squares":["macOS"]}
+}

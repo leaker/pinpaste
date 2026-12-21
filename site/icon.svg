@@ -1,8 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 16 16">
-<rect x=".25" y=".25" width="15.5" height="15.5" rx="3.6" fill="#ffffff"/>
+<style>
+rect { fill: #202124 }
+g, path { color: #36acff }
+@media (prefers-color-scheme: light) {
+    rect { fill: #fff }
+    g, path { color: #007acc }
+}
+</style>
+<rect x=".25" y=".25" width="15.5" height="15.5" rx="3.6" fill="#202124"/>
 <g transform="translate(8 8) scale(0.69) translate(-8 -8)">
-<g fill="#007acc">
-<path stroke="#007acc" d="M1 6V3Q1 1 3 1H6 M10 1H13Q15 1 15 3V6 M15 10V13Q15 15 13 15H10 M6 15H3Q1 15 1 13V10" stroke-width="2" fill="none" stroke-linecap="round"/>
+<g fill="currentColor">
+<path stroke="currentColor" d="M1 6V3Q1 1 3 1H6 M10 1H13Q15 1 15 3V6 M15 10V13Q15 15 13 15H10 M6 15H3Q1 15 1 13V10" stroke-width="2" fill="none" stroke-linecap="round"/>
 <g transform="translate(4 4)scale(.56)">
 <path d="M2 1L15 8L9 9L6 15Z"/>
 </g>

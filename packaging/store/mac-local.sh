@@ -12,7 +12,7 @@ for arch in arm64 x64 universal; do
     app="$dst/$arch/PinPaste.app"
     mkdir -p "$app/Contents/"{MacOS,Resources}
     cp assets/platform/macos/Info.plist "$app/Contents/"
-    cp assets/icons/PinPaste.icns LICENSE assets/fonts/LICENSE-OFL.txt "$app/Contents/Resources/"
+    bash packaging/mac-icons.sh "$app"
     bin="$app/Contents/MacOS/pinpaste"
     case $arch in
         x64) cp target/x86_64-apple-darwin/release/pinpaste "$bin";;

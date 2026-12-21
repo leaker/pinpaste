@@ -30,6 +30,7 @@ try {
     }
     foreach ($size in 16,24,32,48,256) {
         Copy-Item "$icons/linux/$size.png" "$stage/Assets/Square44x44Logo.targetsize-${size}_altform-unplated.png"
+        Copy-Item "$icons/light/$size.png" "$stage/Assets/Square44x44Logo.targetsize-${size}_altform-lightunplated.png"
     }
     $out = "$root/target/candidates"
     New-Item -ItemType Directory -Force -Path $out | Out-Null
