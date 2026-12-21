@@ -68,20 +68,25 @@ Verify the live privacy and support URLs after deployment to pinpaste.top.
 ## Updates after 1.0.0
 
 Publish a stable tag such as `v1.0.1` on leaker/pinpaste only after approval.
-Collect all fourteen final artifacts in a single directory. Verify platform
+Collect all fourteen final artifacts, their SHA256SUMS.txt and the manifest in a single directory. Verify platform
 signatures and notarization first. Supply the notarized Developer ID app
 to `package-macos.sh --app-bundle` for distribution. Never publish ad hoc builds.
 
 1. Run `packaging/sign-update.sh target/manifest/build-manifest.json` locally
-   with OpenSSL 3 after reviewing the final artifact hashes. Preserve the
+   on the release Mac with OpenSSL 3, the existing APT signing key and Docker
+   after reviewing the final artifact hashes. The script uses local zsyncmake
+   when available and otherwise runs it inside Docker. Preserve the
    signing key at `~/.local/share/pinpaste-signing/update.pem` in a secure
    offline backup. Never commit or upload the key. The script checks that
    the key matches the embedded public key. Rotation requires a transition
    release signed by the old key before switching to the new key.
 2. Upload the original packages, unchanged `build-manifest.json` and detached
-   `build-manifest.json.sig`, `appcast-arm64.xml` and `appcast-x64.xml` to a
-   draft release. Confirm GitHub's SHA-256
-   digests and sizes before marking the release Latest. Do not reformat JSON.
+   `build-manifest.json.sig` to a draft release. Include all four `appcast-*.xml`
+   files, both `PinPaste-linux-*.AppImage.zsync` files and the five APT assets
+   (`InRelease`, `Packages`, `Packages.gz`, `pinpaste.sources` and
+   `pinpaste-archive-keyring.gpg`). Keep the fixed-name website downloads too.
+   Confirm GitHub's SHA-256 digests and sizes before marking the release Latest.
+   Do not reformat JSON or change any package after generating its feed.
 3. Test an installed older version. Click Install Update once. Verify that
    the new build opens from the same location with its settings and backed-up
    pins. Also test offline operation, failed signature checks and cancelled
@@ -127,6 +132,20 @@ through the native dialog, including relaunch acknowledgement. Run
 Also check the current-version alert and defer restart during a capture.
 Sparkle may apply a staged update on normal quit even if an automatic restart
 has been deferred.
+
+Windows Inno Setup builds include WinSparkle 0.9.4 from the pinned SDK in
+`packaging/ci/windows/winsparkle.json`. Use `-WinSparkleZipPath` for an offline
+SDK. Keep the DLL out of the portable ZIP and Store builds. Manual checks use
+WinSparkle's dialog. The tray's explicit install action uses its automatic
+download and install command. Both pass the downloaded EXE to PinPaste for
+signed manifest verification, activity checks and the existing Inno Setup helper.
+Scheduled checks use PinPaste's timer to avoid a second background scheduler.
+The Ed25519 release signature is independent of Windows Authenticode.
+Exercise manual check, cancellation and install on both native Windows runners.
+Run `python3 -B packaging/ci/test-update-feeds.py` for offline feed tests.
+On the release Mac, `bash packaging/ci/local-updates.sh dist/linux-arm64 dist/linux-x64`
+also checks package hashes, zsync URLs, PowerShell syntax and the local macOS
+update rehearsals. It requires PowerShell 7 and a logged-in macOS session.
 
 For Windows and Linux follow [the delta guide](delta-updates.md) before
 signing the combined manifest. Run the generic generator first and keep

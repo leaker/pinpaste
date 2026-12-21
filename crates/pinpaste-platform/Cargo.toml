@@ -44,3 +44,5 @@ objc2-foundation.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys.workspace = true
+libloading = "0.8.9"
+base64 = "0.23"

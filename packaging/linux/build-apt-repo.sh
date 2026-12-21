@@ -318,6 +318,32 @@ EOF
   chmod 0644 "$STAGE_REPO/pinpaste.sources" "$STAGE_REPO/pinpaste.list"
 fi
 
+# GitHub Releases serves a flat repository. Put only metadata here, reusing
+# the exact versioned .debs already uploaded with each stable release.
+flat="$STAGE_REPO/github"
+mkdir "$flat"
+for arch in amd64 arm64; do
+  sed 's|^Filename: .*/|Filename: |' "$DIST_DIR/$COMPONENT/binary-$arch/Packages"
+done > "$flat/Packages"
+gzip -9nc "$flat/Packages" > "$flat/Packages.gz"
+(
+  cd "$flat"
+  run_timed 60 apt-ftparchive -o APT::FTPArchive::Release::Origin=PinPaste \
+    -o APT::FTPArchive::Release::Label=PinPaste \
+    -o "APT::FTPArchive::Release::Architectures=amd64 arm64" release .
+) > "$WORK_DIR/flat-release"
+run_timed 30 gpg "${GPG_BASE_ARGS[@]}" --local-user "$GPG_KEY" \
+  --clearsign --output "$flat/InRelease" "$WORK_DIR/flat-release"
+run_timed 15 gpgv --keyring "$STAGE_REPO/pinpaste-archive-keyring.gpg" "$flat/InRelease"
+cp "$STAGE_REPO/pinpaste-archive-keyring.gpg" "$flat/"
+cat > "$flat/pinpaste.sources" <<EOF
+Types: deb
+URIs: https://github.com/leaker/pinpaste/releases/latest/download/
+Suites: ./
+Architectures: amd64 arm64
+Signed-By: /usr/share/keyrings/pinpaste-archive-keyring.gpg
+EOF
+
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 if [[ -n "$(ls -A "$OUT_DIR")" ]]; then

@@ -100,6 +100,10 @@ pub fn start(cx: &mut App, healthy: bool) {
     }
     #[cfg(all(target_os = "macos", not(feature = "mas")))]
     let native = mac::start(cx);
+    #[cfg(target_os = "windows")]
+    if Channel::detect() == Channel::WindowsInstaller {
+        start_windows(cx);
+    }
     let pending = cx
         .global::<AppStore>()
         .config
@@ -178,7 +182,48 @@ pub fn sync_preferences(_cx: &mut App) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn start_windows(cx: &mut App) {
+    let files = match updates::winsparkle::start() {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::warn!(%error, "WinSparkle unavailable, using signed release updater");
+            return;
+        }
+    };
+    cx.on_app_quit(|_| async { updates::winsparkle::cleanup() })
+        .detach();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while let Ok(file) = files.recv().await {
+            // Obtain the expected package independently of the native dialog.
+            // A new Latest release during download must never change the file we execute.
+            let next = cx
+                .background_executor()
+                .spawn(async { updates::check() })
+                .await;
+            cx.update(|cx| {
+                let state = cx.global_mut::<Updater>();
+                if state.transfer.is_some() {
+                    return;
+                }
+                let Ok(Some(update)) = next else {
+                    ToastManager::error(strings(cx).update_failed, None, cx);
+                    return;
+                };
+                state.available = Some(update);
+                state.checking = false;
+                begin(cx, true, Some(file));
+            });
+        }
+    })
+    .detach();
+}
+
 pub fn check(cx: &mut App, manual: bool) {
+    #[cfg(target_os = "windows")]
+    if manual && updates::winsparkle::show(false) {
+        return;
+    }
     #[cfg(all(target_os = "macos", not(feature = "mas")))]
     if cx.global::<Updater>().sparkle {
         if manual {
@@ -211,6 +256,9 @@ fn request_check(cx: &mut App, manual: bool) {
             .await;
         cx.update(|cx| {
             let state = cx.global_mut::<Updater>();
+            if state.transfer.is_some() {
+                return;
+            }
             state.checking = false;
             let manual = std::mem::take(&mut state.manual_check);
             state.check_failed = result.is_err();
@@ -248,7 +296,7 @@ fn request_check(cx: &mut App, manual: bool) {
                     sync_tray(cx);
                     if let Some(v) = version {
                         if automatic {
-                            begin(cx, false);
+                            begin(cx, false, None);
                         } else if !manual {
                             ToastManager::info(st.available_update, Some(v), cx);
                         }
@@ -376,7 +424,11 @@ pub fn install(cx: &mut App) {
         cx.refresh_windows();
         return;
     }
-    begin(cx, true);
+    #[cfg(target_os = "windows")]
+    if updates::winsparkle::show(true) {
+        return;
+    }
+    begin(cx, true, None);
 }
 
 #[derive(PartialEq, Debug)]
@@ -450,7 +502,7 @@ fn finish(cx: &mut App, failed: bool) {
     cx.refresh_windows();
 }
 
-fn begin(cx: &mut App, manual: bool) {
+fn begin(cx: &mut App, manual: bool, installer: Option<std::fs::File>) {
     let state = cx.global_mut::<Updater>();
     if state.checking || state.transfer.is_some() {
         return;
@@ -474,7 +526,7 @@ fn begin(cx: &mut App, manual: bool) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         let task = cx
             .background_executor()
-            .spawn(async move { updates::prepare(&update, &transfer, &cache) });
+            .spawn(async move { updates::prepare(&update, &transfer, &cache, installer) });
         while !task.is_ready() {
             cx.background_executor()
                 .timer(Duration::from_millis(300))

@@ -18,6 +18,8 @@ param(
 
     [string]$BinaryPath = '',
 
+    [string]$WinSparkleZipPath = '',
+
     [switch]$SkipInstaller
 )
 
@@ -88,27 +90,176 @@ function Resolve-FxcPath {
 
 function Assert-PeArchitecture {
     param(
-        [Parameter(Mandatory = $true)][string]$ExePath,
+        [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][uint16]$ExpectedMachine,
         [Parameter(Mandatory = $true)][string]$ArchLabel
     )
-    $Bytes = [System.IO.File]::ReadAllBytes($ExePath)
+    $Bytes = [System.IO.File]::ReadAllBytes($Path)
     if ($Bytes.Length -lt 64 -or $Bytes[0] -ne 0x4D -or $Bytes[1] -ne 0x5A) {
-        throw "Invalid PE executable (missing MZ header): $ExePath"
+        throw "Invalid PE binary (missing MZ header): $Path"
     }
     $PeOffset = [System.BitConverter]::ToInt32($Bytes, 0x3C)
     if ($PeOffset -lt 0 -or ($PeOffset + 6) -gt $Bytes.Length) {
-        throw "Corrupt PE header offset in $ExePath"
+        throw "Corrupt PE header offset in $Path"
     }
     if ($Bytes[$PeOffset] -ne 0x50 -or $Bytes[$PeOffset + 1] -ne 0x45 -or $Bytes[$PeOffset + 2] -ne 0 -or $Bytes[$PeOffset + 3] -ne 0) {
-        throw "Missing PE\\0\\0 signature in $ExePath"
+        throw "Missing PE\\0\\0 signature in $Path"
     }
     $Machine = [System.BitConverter]::ToUInt16($Bytes, $PeOffset + 4)
     if ($Machine -ne $ExpectedMachine) {
         $ActualHex = ('0x{0:X4}' -f $Machine)
         $ExpectedHex = ('0x{0:X4}' -f $ExpectedMachine)
-        throw "PE machine mismatch for ${ArchLabel}: expected $ExpectedHex, found $ActualHex in $ExePath"
+        throw "PE machine mismatch for ${ArchLabel}: expected $ExpectedHex, found $ActualHex in $Path"
     }
+}
+
+function Assert-FileSha256 {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$ExpectedSha256,
+        [Parameter(Mandatory = $true)][string]$Label
+    )
+    $Actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $Expected = $ExpectedSha256.ToLowerInvariant()
+    if ($Actual -ne $Expected) {
+        throw "SHA-256 mismatch for ${Label} ($Path): expected $Expected, got $Actual"
+    }
+}
+
+function Resolve-WinSparkleArchive {
+    param(
+        [Parameter(Mandatory = $true)]$Manifest,
+        [Parameter(Mandatory = $true)][string]$RepoRootPath,
+        [string]$OverrideZipPath = ''
+    )
+    $ExplicitPath = $OverrideZipPath
+    if ([string]::IsNullOrWhiteSpace($ExplicitPath) -and -not [string]::IsNullOrWhiteSpace($env:PINPASTE_WINSPARKLE_ZIP)) {
+        $ExplicitPath = $env:PINPASTE_WINSPARKLE_ZIP
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        $Resolved = (Resolve-Path -LiteralPath $ExplicitPath).Path
+        Assert-FileSha256 -Path $Resolved -ExpectedSha256 $Manifest.sha256 -Label $Manifest.archive
+        return $Resolved
+    }
+
+    $CacheDir = Join-Path $RepoRootPath 'target\winsparkle'
+    New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
+    $CachePath = Join-Path $CacheDir $Manifest.archive
+    if (Test-Path -LiteralPath $CachePath) {
+        $ExistingHash = (Get-FileHash -LiteralPath $CachePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($ExistingHash -eq $Manifest.sha256.ToLowerInvariant()) {
+            return $CachePath
+        }
+        Write-Warning "Cached WinSparkle archive hash mismatch ($ExistingHash); re-downloading $($Manifest.archive)."
+        Remove-Item -LiteralPath $CachePath -Force
+    }
+
+    $TempPath = Join-Path $CacheDir ("$($Manifest.archive)." + [System.Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        $CurlExe = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue
+        if ($CurlExe) {
+            & $CurlExe.Source --fail --silent --show-error --location --retry 3 --retry-delay 2 --connect-timeout 30 --max-time 120 --output $TempPath $Manifest.url
+            if ($LASTEXITCODE -ne 0) {
+                throw "curl.exe failed to download $($Manifest.url) with exit code $LASTEXITCODE"
+            }
+        } else {
+            if ([System.Enum]::IsDefined([System.Net.SecurityProtocolType], 'Tls12')) {
+                [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+            }
+            $PrevProgress = $ProgressPreference
+            $ProgressPreference = 'SilentlyContinue'
+            try {
+                $Downloaded = $false
+                for ($Attempt = 1; $Attempt -le 3; $Attempt++) {
+                    try {
+                        Invoke-WebRequest -Uri $Manifest.url -OutFile $TempPath -TimeoutSec 120 -UseBasicParsing
+                        $Downloaded = $true
+                        break
+                    } catch {
+                        if ($Attempt -eq 3) { throw }
+                        Start-Sleep -Seconds 2
+                    }
+                }
+                if (-not $Downloaded) {
+                    throw "Failed to download $($Manifest.url)"
+                }
+            } finally {
+                $ProgressPreference = $PrevProgress
+            }
+        }
+
+        Assert-FileSha256 -Path $TempPath -ExpectedSha256 $Manifest.sha256 -Label $Manifest.archive
+        Move-Item -LiteralPath $TempPath -Destination $CachePath -Force
+    } finally {
+        if (Test-Path -LiteralPath $TempPath) {
+            Remove-Item -LiteralPath $TempPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $CachePath
+}
+
+function Expand-ZipEntryToFile {
+    param(
+        [Parameter(Mandatory = $true)][System.IO.Compression.ZipArchive]$ZipArchive,
+        [Parameter(Mandatory = $true)][string]$EntryName,
+        [Parameter(Mandatory = $true)][string]$DestinationPath
+    )
+    $Entry = $ZipArchive.GetEntry($EntryName)
+    if ($null -eq $Entry) {
+        throw "Required entry '$EntryName' not found in WinSparkle SDK archive."
+    }
+    $InStream = $Entry.Open()
+    try {
+        $OutStream = [System.IO.File]::Open($DestinationPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+        try {
+            $InStream.CopyTo($OutStream)
+        } finally {
+            $OutStream.Dispose()
+        }
+    } finally {
+        $InStream.Dispose()
+    }
+}
+
+function Stage-WinSparkleForInstaller {
+    param(
+        [Parameter(Mandatory = $true)][string]$ManifestPath,
+        [Parameter(Mandatory = $true)][string]$TargetArch,
+        [Parameter(Mandatory = $true)][uint16]$ExpectedMachine,
+        [Parameter(Mandatory = $true)][string]$RepoRootPath,
+        [Parameter(Mandatory = $true)][string]$DestinationDir,
+        [string]$OverrideZipPath = ''
+    )
+    $Manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
+    $DllProp = $Manifest.dll.PSObject.Properties[$TargetArch]
+    if ($null -eq $DllProp) {
+        throw "WinSparkle manifest does not define architecture '$TargetArch'."
+    }
+    $DllSpec = $DllProp.Value
+    $ManifestMachine = [System.Convert]::ToUInt16($DllSpec.pe_machine, 16)
+    if ($ManifestMachine -ne $ExpectedMachine) {
+        throw "WinSparkle manifest PE machine ($($DllSpec.pe_machine)) does not match expected architecture $TargetArch."
+    }
+
+    $ArchivePath = Resolve-WinSparkleArchive -Manifest $Manifest -RepoRootPath $RepoRootPath -OverrideZipPath $OverrideZipPath
+    New-Item -ItemType Directory -Force -Path $DestinationDir | Out-Null
+
+    $Archive = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        $DllDest = Join-Path $DestinationDir 'WinSparkle.dll'
+        Expand-ZipEntryToFile -ZipArchive $Archive -EntryName $DllSpec.entry -DestinationPath $DllDest
+        Assert-FileSha256 -Path $DllDest -ExpectedSha256 $DllSpec.sha256 -Label "WinSparkle.dll ($TargetArch)"
+        Assert-PeArchitecture -Path $DllDest -ExpectedMachine $ExpectedMachine -ArchLabel "WinSparkle.dll ($TargetArch)"
+
+        foreach ($Lic in @($Manifest.licenses)) {
+            $LicDest = Join-Path $DestinationDir $Lic.filename
+            Expand-ZipEntryToFile -ZipArchive $Archive -EntryName $Lic.entry -DestinationPath $LicDest
+            Assert-FileSha256 -Path $LicDest -ExpectedSha256 $Lic.sha256 -Label $Lic.filename
+        }
+    } finally {
+        $Archive.Dispose()
+    }
+    Write-Host "Staged WinSparkle $($Manifest.version) ($TargetArch) for Inno Setup installer only."
 }
 
 function Convert-PngToIco {
@@ -229,7 +380,7 @@ if (-not (Test-Path -LiteralPath $ExeSource)) {
     throw "Compiled Windows executable not found at $ExeSource"
 }
 
-Assert-PeArchitecture -ExePath $ExeSource -ExpectedMachine $ExpectedPeMachine -ArchLabel $Arch
+Assert-PeArchitecture -Path $ExeSource -ExpectedMachine $ExpectedPeMachine -ArchLabel $Arch
 
 $WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("pinpaste-win-$Arch-" + [System.Guid]::NewGuid().ToString('N'))
 $StageDir = Join-Path $WorkDir 'stage'
@@ -256,10 +407,16 @@ try {
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     $ResolvedOutDir = (Resolve-Path -LiteralPath $OutDir).Path
 
-    # 1. Portable .zip archive
+    # 1. Portable .zip archive (must never include WinSparkle.dll or WinSparkle licenses)
     $ZipPath = Join-Path $ResolvedOutDir "PinPaste-$Version-windows-$Arch-portable.zip"
     if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath }
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $UnexpectedWinSparkle = @(Get-ChildItem -LiteralPath $StageDir -Recurse -File | Where-Object { $_.Name -match 'winsparkle' })
+    if ($UnexpectedWinSparkle.Count -gt 0) {
+        $UnexpectedList = ($UnexpectedWinSparkle | ForEach-Object { $_.FullName }) -join ', '
+        throw "Portable staging directory unexpectedly contains WinSparkle files: $UnexpectedList"
+    }
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
         $StageDir,
         $ZipPath,
@@ -268,8 +425,18 @@ try {
     )
     Write-Sha256File -ArtifactPath $ZipPath
 
-    # 2. Inno Setup installer (.exe)
+    # 2. Inno Setup installer (.exe) - includes arch-matched WinSparkle.dll and its licenses beside pinpaste.exe
     if (-not $SkipInstaller) {
+        $WinSparkleManifestPath = Join-Path $ScriptDir 'windows\winsparkle.json'
+        $WinSparkleStageDir = Join-Path $WorkDir 'winsparkle'
+        Stage-WinSparkleForInstaller `
+            -ManifestPath $WinSparkleManifestPath `
+            -TargetArch $Arch `
+            -ExpectedMachine $ExpectedPeMachine `
+            -RepoRootPath $RepoRoot `
+            -DestinationDir $WinSparkleStageDir `
+            -OverrideZipPath $WinSparkleZipPath
+
         $Iscc = Find-IsccPath
         $IssPath = Join-Path $ScriptDir 'windows\pinpaste.iss'
         & $Iscc `
@@ -278,6 +445,7 @@ try {
             "/DPinPasteStageDir=$StageDir" `
             "/DPinPasteOutDir=$ResolvedOutDir" `
             "/DPinPasteIconFile=$SetupIconPath" `
+            "/DPinPasteWinSparkleDir=$WinSparkleStageDir" `
             $IssPath
         if ($LASTEXITCODE -ne 0) {
             throw "ISCC.exe failed with exit code $LASTEXITCODE"

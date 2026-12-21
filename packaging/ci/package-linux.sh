@@ -396,6 +396,7 @@ if [[ "$SKIP_APPIMAGE" -eq 0 ]]; then
     done
   fi
 
+  bash "$REPO_ROOT/packaging/linux/appimage-update.sh" "$ARCH" "$APPDIR"
   SQUASHFS_PAYLOAD="$WORK_DIR/pinpaste.squashfs"
   SQFS_COMP_ARGS=(-comp gzip -b 128K)
   if mksquashfs -help 2>&1 | grep -q 'zstd'; then
@@ -410,6 +411,7 @@ if [[ "$SKIP_APPIMAGE" -eq 0 ]]; then
 
   APPIMAGE_PATH="$OUT_DIR/PinPaste-${VERSION}-linux-${ARCH}.AppImage"
   cat "$RUNTIME_PATH" "$SQUASHFS_PAYLOAD" > "$APPIMAGE_PATH"
+  python3 "$REPO_ROOT/packaging/linux/appimage-info.py" "$APPIMAGE_PATH" "$ARCH"
   chmod 0755 "$APPIMAGE_PATH"
   verify_elf_header "$APPIMAGE_PATH" 1
   write_sha256 "$APPIMAGE_PATH"

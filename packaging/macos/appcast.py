@@ -32,6 +32,24 @@ def enclosure(parent, path, asset, version, key, base=None):
     })
     if base:
         node.set(S + "deltaFrom", str(base))
+    return node
+
+
+def windows_feed(root, data, arch, key):
+    version = data["version"]
+    name = f"PinPaste-{version}-windows-{arch}-setup.exe"
+    asset = next(a for a in data["artifacts"] if a["filename"] == name)
+    rss = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(rss, "channel")
+    ET.SubElement(channel, "title").text = "PinPaste"
+    item = ET.SubElement(channel, "item")
+    ET.SubElement(item, "title").text = f"PinPaste {version}"
+    ET.SubElement(item, S + "version").text = version
+    ET.SubElement(item, S + "shortVersionString").text = version
+    node = enclosure(item, root / name, asset, version, key)
+    node.set(S + "os", f"windows-{arch}")
+    ET.indent(rss)
+    return ET.tostring(rss, encoding="utf-8", xml_declaration=True)
 
 
 def feed(root, data, arch, key, public):
@@ -90,6 +108,8 @@ def stage(manifest, key):
         for arch in ("arm64", "x64"):
             build, xml = feed(root, data, arch, key, public)
             builds.add(build)
+            windows = windows_feed(root, data, arch, key)
+            (Path(tmp) / f"appcast-windows-{arch}.xml").write_bytes(windows)
             (Path(tmp) / f"appcast-{arch}.xml").write_bytes(xml)
         if len(builds) != 1:
             raise ValueError("Mismatched macOS build numbers")

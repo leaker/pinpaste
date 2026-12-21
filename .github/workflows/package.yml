@@ -95,6 +95,10 @@ jobs:
         with:
           shared-key: package-${{ matrix.id }}
 
+      - name: Verify WinSparkle appcast signatures with a disposable key
+        if: matrix.id == 'linux-x64'
+        run: python3 -B packaging/ci/test-update-feeds.py
+
       - name: Build and package Linux deliverables
         if: matrix.os == 'linux'
         shell: bash

@@ -14,6 +14,9 @@
 #ifndef PinPasteIconFile
   #error "PinPasteIconFile preprocessor define is required"
 #endif
+#ifndef PinPasteWinSparkleDir
+  #error "PinPasteWinSparkleDir preprocessor define is required"
+#endif
 
 #if PinPasteArch == "arm64"
   #define ArchAllowed "arm64"
@@ -67,6 +70,9 @@ Source: "{#PinPasteStageDir}\README.zh-CN.md"; DestDir: "{app}"; Flags: ignoreve
 Source: "{#PinPasteStageDir}\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs
 Source: "{#PinPasteStageDir}\packaging\*"; DestDir: "{app}\packaging"; Flags: ignoreversion recursesubdirs
 Source: "{#PinPasteStageDir}\LICENSE-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#PinPasteWinSparkleDir}\WinSparkle.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PinPasteWinSparkleDir}\LICENSE-WinSparkle.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PinPasteWinSparkleDir}\LICENSE-WinSparkle-Expat.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]
 Name: "{app}\.pinpaste-installed"

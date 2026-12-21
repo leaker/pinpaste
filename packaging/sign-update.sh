@@ -33,3 +33,12 @@ openssl pkeyutl -sign -rawin -inkey "$key" -in "$manifest" -out "$manifest.sig"
 openssl pkeyutl -verify -rawin -pubin -inkey <(openssl pkey -in "$key" -pubout) -sigfile "$manifest.sig" -in "$manifest"
 python3 -B packaging/site/stage_latest.py "$manifest"
 PINPASTE_UPDATE_KEY="$key" python3 -B packaging/macos/appcast.py "$manifest"
+bash packaging/linux/stage-zsync.sh "$manifest"
+# The release Mac owns the APT archive key. Include the repository metadata
+# in the same draft release as the .debs without changing the signed manifest.
+if [[ "$(uname)" == Darwin ]]; then
+  apt_tmp=$(mktemp -d)
+  trap 'rm -rf "$apt_tmp"' EXIT
+  bash packaging/linux/apt-macos.sh "$(dirname "$manifest")" "$apt_tmp/repo"
+  cp "$apt_tmp/repo/github/"* "$(dirname "$manifest")/"
+fi

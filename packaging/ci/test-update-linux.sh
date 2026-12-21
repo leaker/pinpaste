@@ -112,12 +112,23 @@ sh_offset, sh_size = struct.unpack("<QQ", last_sh[24:40])
 offset = max(sht_end, sh_offset + sh_size)
 if data[offset : offset + 4] != b"hsqs":
     raise SystemExit(f"error: missing SquashFS superblock ('hsqs') at offset {offset} in {path}")
+arch = "arm64" if e_machine == 183 else "x64"
+info = f"zsync|https://github.com/leaker/pinpaste/releases/latest/download/PinPaste-linux-{arch}.AppImage.zsync"
+if (info.encode() + b"\0") not in data[:offset]:
+    raise SystemExit("missing or wrong-architecture AppImage update URL")
 print(offset)
 PY
 )"
   if command -v unsquashfs >/dev/null 2>&1; then
+    if [[ "$(uname -m)" == aarch64 && "$APPIMAGE" == *-arm64.AppImage ]] ||
+       [[ "$(uname -m)" == x86_64 && "$APPIMAGE" == *-x64.AppImage ]]; then
+      run_timed 30 unsquashfs -no-progress -o "$SQFS_OFFSET" -d "$WORK/native" "$APPIMAGE" usr/lib/pinpaste/update
+      run_timed 15 "$WORK/native/usr/lib/pinpaste/update/usr/bin/appimageupdatetool" --describe "$APPIMAGE"
+    fi
     SQFS_LIST="$(run_timed 30 unsquashfs -o "$SQFS_OFFSET" -l "$APPIMAGE")"
     for entry in \
+      "squashfs-root/usr/lib/pinpaste/update/usr/bin/appimageupdatetool" \
+      "squashfs-root/usr/lib/pinpaste/update/usr/lib/libappimageupdate.so" \
       "squashfs-root/AppRun" \
       "squashfs-root/pinpaste.desktop" \
       "squashfs-root/pinpaste.png" \
@@ -160,6 +171,9 @@ if [[ -n "$DEB" && -f "$DEB" ]] && command -v dpkg-deb >/dev/null 2>&1; then
     test -s "$APT_OUT/dists/stable/InRelease"
     test -s "$APT_OUT/dists/stable/Release.gpg"
     test -s "$APT_OUT/pinpaste.sources"
+    run_timed 15 gpgv --keyring "$APT_OUT/github/pinpaste-archive-keyring.gpg" "$APT_OUT/github/InRelease"
+    grep -Fxq "Filename: $(basename "$DEB")" "$APT_OUT/github/Packages"
+    gzip -dc "$APT_OUT/github/Packages.gz" | cmp - "$APT_OUT/github/Packages"
     run_timed 15 gpgv --keyring "$APT_OUT/pinpaste-archive-keyring.gpg" "$APT_OUT/dists/stable/InRelease" >/dev/null
     deb_arch=$(dpkg-deb --field "$DEB" Architecture)
     grep -qx "Package: pinpaste" "$APT_OUT/dists/stable/main/binary-$deb_arch/Packages"

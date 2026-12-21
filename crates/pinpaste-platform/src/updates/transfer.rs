@@ -153,7 +153,12 @@ fn from_patch(
     Ok(path)
 }
 
-pub fn prepare(update: &Update, transfer: &Transfer, cache_root: &Path) -> Result<Prepared> {
+pub fn prepare(
+    update: &Update,
+    transfer: &Transfer,
+    cache_root: &Path,
+    installer: Option<std::fs::File>,
+) -> Result<Prepared> {
     let channel = Channel::detect();
     ensure!(
         channel.filename(&update.version, std::env::consts::ARCH)? == update.name,
@@ -188,6 +193,35 @@ pub fn prepare(update: &Update, transfer: &Transfer, cache_root: &Path) -> Resul
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let dir = builder.tempdir()?;
+    if let Some(installer) = installer {
+        ensure!(channel == Channel::WindowsInstaller, "unexpected installer");
+        let file = store(update, installer, dir.path())?;
+        transfer.check()?;
+        transfer.percent.store(100, Relaxed);
+        return Ok(Prepared {
+            update: update.clone(),
+            dir,
+            file,
+        });
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(channel, Channel::AppImage | Channel::Debian) {
+        match linux_fetch::fetch(channel, update, transfer, dir.path()) {
+            Ok(file) => {
+                transfer.check()?;
+                transfer.percent.store(100, Relaxed);
+                return Ok(Prepared {
+                    update: update.clone(),
+                    dir,
+                    file,
+                });
+            }
+            Err(error) => {
+                transfer.check()?;
+                tracing::debug!(%error, "native download unavailable, using signed release");
+            }
+        }
+    }
     let cache = cache_root.join("updates");
     let index: Index = serde_json::from_slice(&manifest)?;
     #[cfg(target_os = "macos")]

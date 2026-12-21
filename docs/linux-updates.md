@@ -4,7 +4,7 @@ PinPaste targets 64-bit Linux desktops on `x64` (`x86_64`) and `arm64` (`aarch64
 
 | Channel | Artifact naming | Installation scope | In-app update mechanism |
 | :--- | :--- | :--- | :--- |
-| `Channel::AppImage` | `PinPaste-{version}-linux-{cpu}.AppImage` (`cpu` = `x64` \| `arm64`) | Single-file user executable (`$APPIMAGE`) | Native Rust update helper with startup confirmation and automatic rollback |
+| `Channel::AppImage` | `PinPaste-{version}-linux-{cpu}.AppImage` (`cpu` = `x64` \| `arm64`) | Single-file user executable (`$APPIMAGE`) | AppImageUpdate zsync reconstruction and verified helper replacement |
 | `Channel::LinuxArchive` | `pinpaste-{version}-linux-{cpu}.tar.gz` (`cpu` = `x64` \| `arm64`) | User-writable directory or `~/.local` prefix | Native Rust update helper with startup confirmation and automatic rollback |
 | `Channel::Debian` | `pinpaste_{version}_{arch}.deb` (`arch` = `amd64` \| `arm64`) | System package (`/usr/bin/pinpaste`) | Polkit-gated (`pkexec`) system `apt-get install` using the Ed25519-verified `.deb` |
 
@@ -21,7 +21,11 @@ PinPaste targets 64-bit Linux desktops on `x64` (`x86_64`) and `arm64` (`aarch64
      - Debian package: `/usr/lib/pinpaste/pinpaste-update-helper`
 2. **Type 2 AppImage (`PinPaste-{version}-linux-{cpu}.AppImage`)**:
    - Built with `mksquashfs` (`squashfs-tools`) and the pinned `AppImage/type2-runtime` release (`20251108`), verified against immutable SHA-256 digests (`runtime-x86_64` and `runtime-aarch64`).
-   - Pass `--appimage-runtime <path>` (or `PINPASTE_APPIMAGE_RUNTIME`) for air-gapped builds.
+   - Pass `--appimage-runtime <path>` (or `PINPASTE_APPIMAGE_RUNTIME`) for an offline runtime. Prepopulate the pinned CLI archive in
+     `$XDG_CACHE_HOME/pinpaste/appimageupdate-2.0.0-alpha-1-20251018/` for fully offline builds.
+   - `packaging/linux/appimage-update.sh` extracts the CLI and required libraries
+     from the pinned AppImageUpdate archive. `appimage-info.py` writes a per-CPU
+     zsync URL into the reserved ELF section before hashing the final image.
    - Uses `packaging/linux/AppRun` as entrypoint, keeping host `glibc`, Wayland/X11, GTK 3, and Vulkan/Mesa drivers native while optionally appending Ayatana AppIndicator libraries as a low-priority `LD_LIBRARY_PATH` fallback.
 3. **Portable `.tar.gz` and Debian `.deb`**:
    - Retained with FreeDesktop `.desktop`, AppStream metainfo (`dev.pinpaste.PinPaste.metainfo.xml`), and `hicolor` icon hierarchy.
@@ -38,6 +42,14 @@ Before `updates::install` invokes `linux::apply`, PinPaste has already verified:
 
 1. `build-manifest.json` against the embedded Ed25519 publisher public key (`update-public.hex`).
 2. Exact artifact filename, byte length, and SHA-256 digest inside a private `0700` temporary directory (`pinpaste-update-*`).
+
+The client runs the bundled AppImageUpdate CLI against a temporary copy of
+the live AppImage. Its zsync control file uses the stable GitHub Latest URL
+and references a versioned release. APT users with current package lists
+first fetch the exact version via `apt-get download`. Missing tools, unavailable
+sources or invalid results fall back to PinPaste's signed release download.
+Cancellation stops the native downloader and its workers. Every candidate must
+match the signed manifest before installation.
 
 ### AppImage and Portable Tarball Updates
 
@@ -131,3 +143,17 @@ Only package and index data are mounted read-only in the isolated containers.
 Signing runs on macOS. A separate offline APT client verifies the signed index,
 downloads each architecture and compares the result byte for byte. The output
 uses `https://apt.pinpaste.top` as its proposed public URL. No files are deployed.
+
+
+## 6. GitHub Latest APT repository
+
+The `github/` directory contains a flat signed index and a DEB822 source for
+GitHub Releases Latest. Publish its five files alongside the two versioned
+DEBs. This layout works independently of the optional apt.pinpaste.top host.
+The release Mac tests both layouts in isolated APT clients before staging.
+Keep the same APT signing identity across releases.
+
+Enabling the source is optional. After authenticating the archive key against
+a trusted fingerprint, install the keyring in `/usr/share/keyrings/` and
+`pinpaste.sources` in `/etc/apt/sources.list.d/`, then run `apt-get update`.
+The app never adds a trusted key or changes system sources automatically.

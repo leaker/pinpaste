@@ -357,6 +357,28 @@ fn main() {
         throw 'Probe packaging failed'
     }
 
+    $winSparkleManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows\winsparkle.json') -Raw | ConvertFrom-Json
+    $winSparkleDllSpec = $winSparkleManifest.dll.PSObject.Properties[$Arch].Value
+    $expectedWinSparkleMachine = [System.Convert]::ToUInt16($winSparkleDllSpec.pe_machine, 16)
+
+    # Verify the portable archive is not polluted with WinSparkle.dll or its license files.
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $portableZipArtifact = Get-ChildItem "$packages/*-portable.zip" | Select-Object -First 1
+    if (-not $portableZipArtifact) {
+        throw 'Missing packaged portable .zip artifact'
+    }
+    $portableZip = [System.IO.Compression.ZipFile]::OpenRead($portableZipArtifact.FullName)
+    try {
+        $leakedWinSparkle = @($portableZip.Entries | Where-Object { $_.FullName -match 'winsparkle' })
+        if ($leakedWinSparkle.Count -gt 0) {
+            $leakedList = ($leakedWinSparkle | ForEach-Object { $_.FullName }) -join ', '
+            throw "Portable archive unexpectedly contains WinSparkle files: $leakedList"
+        }
+    } finally {
+        $portableZip.Dispose()
+    }
+
     $oldHash = (Get-FileHash -LiteralPath $oldProbe -Algorithm SHA256).Hash
     $newHash = (Get-FileHash -LiteralPath $newProbe -Algorithm SHA256).Hash
 
@@ -493,6 +515,54 @@ fn main() {
             }
             if ((Test-Path -LiteralPath (Join-Path $live '.pinpaste-installed')) -ne ($Mode -eq 'setup')) {
                 throw "$Mode .pinpaste-installed marker invariant violated"
+            }
+            $winSparkleDllPath = Join-Path $live 'WinSparkle.dll'
+            if ($Mode -eq 'setup') {
+                if (-not (Test-Path -LiteralPath $winSparkleDllPath)) {
+                    throw "Inno Setup install did not place WinSparkle.dll beside pinpaste.exe"
+                }
+                $dllHash = (Get-FileHash -LiteralPath $winSparkleDllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($dllHash -ne $winSparkleDllSpec.sha256.ToLowerInvariant()) {
+                    throw "Installed WinSparkle.dll SHA-256 mismatch for ${Arch}: expected $($winSparkleDllSpec.sha256), got $dllHash"
+                }
+                $dllBytes = [System.IO.File]::ReadAllBytes($winSparkleDllPath)
+                $dllPeOffset = [System.BitConverter]::ToInt32($dllBytes, 0x3C)
+                $dllMachine = [System.BitConverter]::ToUInt16($dllBytes, $dllPeOffset + 4)
+                if ($dllMachine -ne $expectedWinSparkleMachine) {
+                    throw "Installed WinSparkle.dll PE machine mismatch for ${Arch}: expected $('0x{0:X4}' -f $expectedWinSparkleMachine), got $('0x{0:X4}' -f $dllMachine)"
+                }
+                if ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -eq $Arch) {
+                    $module = [Runtime.InteropServices.NativeLibrary]::Load($winSparkleDllPath)
+                    try {
+                        $bridge = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'crates/pinpaste-platform/src/updates/winsparkle.rs')
+                        $symbols = [regex]::Matches($bridge, 'b"(win_sparkle_[a-z_]+)"')
+                        if ($symbols.Count -lt 9) { throw 'WinSparkle API coverage missing' }
+                        foreach ($symbol in $symbols) {
+                            [void][Runtime.InteropServices.NativeLibrary]::GetExport($module, $symbol.Groups[1].Value)
+                        }
+                    } finally {
+                        [Runtime.InteropServices.NativeLibrary]::Free($module)
+                    }
+                }
+                foreach ($lic in @($winSparkleManifest.licenses)) {
+                    $licPath = Join-Path $live $lic.filename
+                    if (-not (Test-Path -LiteralPath $licPath)) {
+                        throw "Inno Setup install missing WinSparkle license file: $($lic.filename)"
+                    }
+                    $licHash = (Get-FileHash -LiteralPath $licPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ($licHash -ne $lic.sha256.ToLowerInvariant()) {
+                        throw "Installed $($lic.filename) SHA-256 mismatch: expected $($lic.sha256), got $licHash"
+                    }
+                }
+            } else {
+                if (Test-Path -LiteralPath $winSparkleDllPath) {
+                    throw 'Portable upgrade unexpectedly placed WinSparkle.dll in app directory'
+                }
+                foreach ($lic in @($winSparkleManifest.licenses)) {
+                    if (Test-Path -LiteralPath (Join-Path $live $lic.filename)) {
+                        throw "Portable upgrade unexpectedly placed $($lic.filename) in app directory"
+                    }
+                }
             }
             Write-Host "Verified $Mode healthy replacement, READY ACK, and cleanup"
         } else {

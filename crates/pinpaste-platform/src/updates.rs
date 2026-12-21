@@ -11,7 +11,11 @@ use std::{
 
 mod delta;
 mod install;
+#[cfg(target_os = "linux")]
+mod linux_fetch;
 mod transfer;
+#[cfg(target_os = "windows")]
+pub mod winsparkle;
 pub use transfer::{Prepared, Transfer, prepare};
 
 const LATEST: &str = "https://api.github.com/repos/leaker/pinpaste/releases/latest";

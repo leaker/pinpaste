@@ -87,3 +87,20 @@ for arch in arm64 amd64; do
     file="pinpaste_${VERSION}_${arch}.deb"
     cmp "$file" "/repo/pool/main/p/pinpaste/$file"
 done'
+
+# Verify the flat GitHub Latest layout separately, including both exact versions.
+docker run --rm --platform linux/amd64 --network none -v "$(cd "$out" && pwd):/repo:ro" \
+    -e VERSION="$version" pinpaste-apt-tools:local bash -ec '
+dpkg --add-architecture arm64
+rm -f /etc/apt/sources.list.d/ubuntu.sources
+mkdir /flat
+cp /repo/github/* /repo/pool/main/p/pinpaste/*.deb /flat/
+cp /flat/pinpaste-archive-keyring.gpg /usr/share/keyrings/
+sed "s|^URIs: .*|URIs: file:/flat/|" /flat/pinpaste.sources >/etc/apt/sources.list.d/pinpaste.sources
+apt-get update -o APT::Update::Error-Mode=any
+cd /tmp
+for arch in amd64 arm64; do
+    apt-get download "pinpaste:$arch=$VERSION"
+    file="pinpaste_${VERSION}_${arch}.deb"
+    cmp "$file" "/flat/$file"
+done'
