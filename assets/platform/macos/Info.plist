@@ -2,34 +2,44 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleDisplayName</key>
-    <string>PinPaste</string>
-    <key>CFBundleExecutable</key>
-    <string>pinpaste</string>
-    <key>CFBundleIdentifier</key>
-    <string>dev.pinpaste.app</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>PinPaste</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
-    <key>CFBundleVersion</key>
-    <string>1</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
-    <!-- Run as menu bar / tray accessory agent without a Dock icon -->
-    <key>LSUIElement</key>
-    <true/>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>NSScreenCaptureUsageDescription</key>
-    <string>PinPaste requires Screen Recording permission to capture your screen for screenshots and color picking.</string>
-    <key>NSAccessibilityUsageDescription</key>
-    <string>PinPaste uses Accessibility permission to detect and snap to UI controls inside windows while taking screenshots.</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>PinPaste</string>
+	<key>CFBundleExecutable</key>
+	<string>pinpaste</string>
+	<key>CFBundleIconFile</key>
+	<string>PinPaste.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.pinpaste.app</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+		<string>ja</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>PinPaste</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAccessibilityUsageDescription</key>
+	<string>PinPaste uses Accessibility permission to detect and snap to UI controls inside windows while taking screenshots.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>PinPaste requires Screen Recording permission to capture your screen for screenshots and color picking.</string>
 </dict>
 </plist>

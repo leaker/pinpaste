@@ -147,31 +147,12 @@ impl TrayGuard {
     }
 }
 
-/// Generate a crisp 22x22 procedural tray icon (scissors/frame emblem) so Phase 0 starts
-/// reliably with zero external image file dependency.
 fn build_default_tray_icon() -> PlatformResult<Icon> {
-    const SIZE: u32 = 22;
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let on_outer_frame = ((x == 2 || x == 3 || x == SIZE - 4 || x == SIZE - 3)
-                && (2..=SIZE - 3).contains(&y))
-                || ((y == 2 || y == 3 || y == SIZE - 4 || y == SIZE - 3)
-                    && (2..=SIZE - 3).contains(&x));
-            let on_inner_pin = (8..=13).contains(&x) && (8..=13).contains(&y);
-            if on_outer_frame || on_inner_pin {
-                let idx = ((y * SIZE + x) * 4) as usize;
-                // Monochrome opaque mask renders crisply as a macOS template icon and taskbar icon.
-                rgba[idx] = 240;
-                rgba[idx + 1] = 244;
-                rgba[idx + 2] = 248;
-                rgba[idx + 3] = 255;
-            }
-        }
-    }
-
-    Icon::from_rgba(rgba, SIZE, SIZE).map_err(|e| PlatformError::Tray(e.to_string()))
+    #[cfg(target_os = "macos")]
+    let (size, rgba) = (44, include_bytes!("../../../assets/icons/tray-mac.rgba"));
+    #[cfg(not(target_os = "macos"))]
+    let (size, rgba) = (32, include_bytes!("../../../assets/icons/tray.rgba"));
+    Icon::from_rgba(rgba.to_vec(), size, size).map_err(|e| PlatformError::Tray(e.to_string()))
 }
 
 #[cfg(test)]

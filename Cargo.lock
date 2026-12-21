@@ -4235,9 +4235,10 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pinpaste"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "pinpaste-core",
  "pinpaste-platform",
  "pinpaste-render",
@@ -4249,7 +4250,7 @@ dependencies = [
 
 [[package]]
 name = "pinpaste-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "directories",
  "serde",
@@ -4259,7 +4260,7 @@ dependencies = [
 
 [[package]]
 name = "pinpaste-platform"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -4283,7 +4284,7 @@ dependencies = [
 
 [[package]]
 name = "pinpaste-render"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "fontdb 0.24.0",
  "image",
@@ -4296,7 +4297,7 @@ dependencies = [
 
 [[package]]
 name = "pinpaste-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",

@@ -111,7 +111,8 @@ bundle profile="debug":
     mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
     cp "$BIN" "$APP_DIR/Contents/MacOS/pinpaste"
     cp "assets/platform/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
-    codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+    cp assets/icons/PinPaste.icns "$APP_DIR/Contents/Resources/"
+    codesign --force --sign - "$APP_DIR"
 
 [windows]
 bundle profile="debug":
