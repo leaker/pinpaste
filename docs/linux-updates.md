@@ -115,3 +115,19 @@ bash packaging/ci/test-update-linux.sh dist/linux-x64/*.tar.gz
 ```
 
 Exercises `.tar.gz`, `.AppImage`, and `.deb` layouts, SHA-256 sidecars, startup confirmation, crash/timeout/version-mismatch rollbacks (`PINPASTE_UPDATE_FAILED=1` and `PINPASTE_FAILED_VERSION`), Debian relaunch cleanup, path-deletion guards, and offline APT repository signing under per-command timeouts.
+
+## 5. Build on the release Mac
+
+Use `bash packaging/linux/apt-macos.sh target/manifest target/apt-1.0.0`
+with a fresh output directory. Run `--init` only for a brand new signing
+identity. Restore the original key on a replacement machine. The dedicated
+GPG home is `~/.local/share/pinpaste-signing/apt`. Back it up offline along
+with the recovery material for the local Keychain item
+`dev.pinpaste.apt-signing` (account `PinPaste`). The signing key has a two-year
+expiry. Extend it and distribute the refreshed public key before expiry.
+
+The script checks both DEB hashes and builds an Ubuntu tools image if absent.
+Only package and index data are mounted read-only in the isolated containers.
+Signing runs on macOS. A separate offline APT client verifies the signed index,
+downloads each architecture and compares the result byte for byte. The output
+uses `https://apt.pinpaste.top` as its proposed public URL. No files are deployed.
