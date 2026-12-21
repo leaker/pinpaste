@@ -1,0 +1,5 @@
+{
+ "en":["en","English"], "zh":["zh-Hans","简体中文"], "zh-tw":["zh-Hant","繁體中文"],
+ "ja":["ja","日本語"], "ko":["ko","한국어"], "de":["de","Deutsch"], "es":["es","Español"],
+ "fr":["fr","Français"], "it":["it","Italiano"], "pt-br":["pt-BR","Português (Brasil)"], "ru":["ru","Русский"]
+}
