@@ -5,14 +5,14 @@
       const button = document.createElement("button");
       button.type = "button";
       button.setAttribute("aria-haspopup", "dialog");
-      const image = link.querySelector("img");
-      button.append(image);
+      button.append(...link.childNodes);
       link.replaceWith(button);
       button.onclick = () => {
-        preview.querySelector("strong").textContent = image.alt;
+        preview.querySelector("strong").textContent = button.textContent;
         preview.querySelector("img")?.remove();
-        const full = image.cloneNode();
-        full.loading = "eager";
+        const full = new Image(1290, 850);
+        full.alt = button.textContent;
+        full.src = link.href;
         preview.append(full);
         preview.showModal();
       };

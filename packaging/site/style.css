@@ -355,8 +355,7 @@ p {
   border-radius: 50%;
   margin-left: 4px;
 }
-.hero img,
-.cards img {
+.hero img {
   display: block;
   width: 100%;
   height: auto;
@@ -457,27 +456,54 @@ section {
   gap: 48px 4%;
 }
 .cards {
-  margin-top: 42px;
+  margin-top: 36px;
+  gap: 18px;
+}
+.cards article {
+  position: relative;
+  padding: clamp(18px, 2.2vw, 32px);
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+.cards article:is(:hover, :focus-within) {
+  border-color: var(--blue);
+  box-shadow: var(--shadow);
 }
 .cards :is(a, button) {
+  display: flex;
   width: 100%;
-  display: block;
+  gap: 14px;
+  align-items: center;
+  text-align: start;
+  color: var(--fg);
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: none;
+  border: 0;
+  background: none;
   cursor: zoom-in;
-  border-radius: 20px;
-  background: var(--soft);
-  padding: 6%;
-  background-image: radial-gradient(var(--line) 1px, transparent 1px);
-  background-size: 14px 14px;
 }
-.cards img {
-  border-radius: 10px;
-  box-shadow: 0 10px 22px #10244126;
+.cards :is(a, button)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 18px;
+}
+.cards svg:first-child {
+  width: 44px;
+  height: 44px;
+  padding: 10px;
+  background: var(--soft);
+  color: var(--blue);
+  border-radius: 12px;
+}
+.cards svg:last-child {
+  margin-inline-start: auto;
+  color: var(--muted);
 }
 .cards h3 {
-  margin-top: 24px;
-}
-.cards p {
-  margin-top: 9px;
+  font-size: clamp(1.18rem, 2vw, 1.45rem);
 }
 .pair {
   border-top: 1px solid var(--line);
@@ -678,7 +704,7 @@ main details p {
 @media (max-width: 700px) {
   .cards {
     grid-template-columns: minmax(0, 1fr);
-    gap: 34px;
+    gap: 14px;
   }
   .strip {
     align-items: start;

@@ -97,10 +97,10 @@ test("localized section links and screenshot fallbacks work without JavaScript",
   for (const code of Object.keys(languages)) {
     const home = fs.readFileSync(`dist/${code}/index.html`, "utf8");
     const images = [
-      ...home.matchAll(/<article [^>]*><a href="([^"]+)"><img src="([^"]+)"/g),
+      ...home.matchAll(/<article [^>]*><h3><a href="([^"]+\.webp)"/g),
     ];
     assert.equal(images.length, 4, code);
-    for (const [, href, src] of images) assert.equal(href, src);
+    assert.equal(new Set(images.map(([, href]) => href)).size, 4);
     for (const page of ["", "support/", "privacy/"]) {
       const html = fs.readFileSync(`dist/${code}/${page}index.html`, "utf8");
       const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(

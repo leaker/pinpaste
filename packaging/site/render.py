@@ -134,10 +134,18 @@ Linux    ~/.config/pinpaste/</pre>"""
         )
 
     first = "mac-snip-annotate-" + ("zh" if lang.startswith("zh") else "en")
+    icons = {
+        "snip": "M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M7 8h10v8H7Z",
+        "pin": "M14 3l7 7m-8-6-4 6-4 1 8 8 1-4 6-4M9 15l-6 6",
+        "mark": "M4 5l2-1v6m-2 0h4M4 16c0-3 5-3 4 0l-4 4h4m4-13h9m-9 10h9",
+        "blur": "M3 3h6v6H3ZM9 9h6v6H9Zm6-6h6v6h-6ZM3 15h6v6H3Zm12 0h6v6h-6Z",
+    }
     cards = "".join(
-        f'<article id="{key}"><a href="{media[name]}"><img src="{media[name]}" alt="{t[key]}" '
-        f'loading="lazy" width="1290" height="850"></a>'
-        f'<h3>{t[key]}</h3><p>{t[key + "Text"]}</p></article>'
+        f'<article id="{key}"><h3><a href="{media[name]}">'
+        f'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="{icons[key]}"/></svg>'
+        f'{t[key]}<svg aria-hidden="true" viewBox="0 0 24 24">'
+        '<path d="M15 3h6v6m0-6-7 7M9 21H3v-6m0 6 7-7"/></svg></a></h3>'
+        f'<p>{t[key + "Text"]}</p></article>'
         for name, key in [
             (first, "snip"),
             ("mac-pins-workspace", "pin"),
