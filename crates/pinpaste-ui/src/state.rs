@@ -1058,6 +1058,8 @@ pub struct PinManager {
     pending_opens: HashSet<PinId>,
     context_menu: Option<WindowHandle<PinContextMenuView>>,
     backup_generation: u64,
+    backup_timer: Option<gpui::Task<()>>,
+    backup_write: Option<gpui::Task<()>>,
 }
 
 impl PinManager {
@@ -1229,11 +1231,22 @@ impl PinManager {
         let pins_cache_dir = cx.global::<AppServices>().paths.cache_dir.join("pins");
         let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
 
-        cx.spawn(async move |cx: &mut AsyncApp| {
+        let weak = entity.downgrade();
+        let timer = cx.spawn(async move |cx: &mut AsyncApp| {
             cx.background_executor()
                 .timer(Duration::from_millis(500))
                 .await;
 
+            let Some(entity) = weak.upgrade() else {
+                return;
+            };
+            cx.update(|cx| {
+                entity.update(cx, |this, _| {
+                    if let Some(task) = this.backup_timer.take() {
+                        task.detach();
+                    }
+                })
+            });
             // Re-check `auto_backup_pins` after the 500ms debounce in case the user just turned it off!
             let still_enabled = cx.update(|cx| {
                 cx.global::<AppStore>()
@@ -1293,8 +1306,14 @@ impl PinManager {
                 return;
             };
 
-            cx.background_executor()
+            // A large image may take longer than the debounce interval to encode.
+            // Serialize writes so an older snapshot cannot overwrite a newer one.
+            let previous = cx.update(|cx| entity.update(cx, |this, _| this.backup_write.take()));
+            let write = cx.background_executor()
                 .spawn(async move {
+                    if let Some(task) = previous {
+                        task.await;
+                    }
                     let _ = std::fs::create_dir_all(&pins_cache_dir);
                     let mut manifest = PinBackupManifest {
                         active_group,
@@ -1312,10 +1331,17 @@ impl PinManager {
                             } => {
                                 let img_path = pins_cache_dir
                                     .join(format!("pin_{}_{}.png", item.created_at_ms, item.id.0));
-                                if !img_path.exists()
-                                    && let Ok(png) = encode_frame(frame, OutputImageFormat::Png, 92)
-                                {
-                                    let _ = std::fs::write(&img_path, png);
+                                if !img_path.exists() {
+                                    let tmp = img_path.with_extension("png.tmp");
+                                    let result = encode_frame(frame, OutputImageFormat::Png, 92)
+                                        .map_err(std::io::Error::other)
+                                        .and_then(|png| std::fs::write(&tmp, png))
+                                        .and_then(|()| std::fs::rename(&tmp, &img_path));
+                                    if let Err(err) = result {
+                                        let _ = std::fs::remove_file(tmp);
+                                        tracing::warn!(%err, "keeping previous pin backup after cache write failure");
+                                        return;
+                                    }
                                 }
                                 referenced_cache_files.insert(img_path.clone());
                                 PersistedPinPayload::CachedImage {
@@ -1376,25 +1402,24 @@ impl PinManager {
                             annotations: item.annotations.items.clone(),
                         });
                     }
+                    let old = PinBackupManifest::load_or_default(&backup_file);
                     if let Err(err) = manifest.save_atomic(&backup_file) {
                         tracing::warn!(%err, "failed to persist pin backup manifest");
-                    } else if let Ok(entries) = std::fs::read_dir(&pins_cache_dir) {
-                        // Sweep orphaned `pin_*.png` cache files from destroyed pins!
-                        for entry in entries.flatten() {
-                            let path = entry.path();
-                            let is_pin_cache = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .is_some_and(|n| n.starts_with("pin_") && n.ends_with(".png"));
-                            if is_pin_cache && !referenced_cache_files.contains(&path) {
+                    } else {
+                        // Only evict files owned by the previous manifest.
+                        for record in old.pins {
+                            if let PersistedPinPayload::CachedImage { path, .. } = record.payload
+                                && path.parent() == Some(pins_cache_dir.as_path())
+                                && !referenced_cache_files.contains(&path)
+                            {
                                 let _ = std::fs::remove_file(&path);
                             }
                         }
                     }
-                })
-                .await;
-        })
-        .detach();
+                });
+            cx.update(|cx| entity.update(cx, |this, _| this.backup_write = Some(write)));
+        });
+        entity.update(cx, |this, _| this.backup_timer = Some(timer));
     }
 
     /// Restore previously backed-up pins on app launch — preserving ALL groups and hidden pins

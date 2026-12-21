@@ -110,6 +110,19 @@ impl PinWindowView {
             .supports_native_reticle_cursor();
         cx.observe(&cfg, |_, _, cx| cx.notify()).detach();
         cx.observe(&pin, |_, _, cx| cx.notify()).detach();
+        // A native titleless drag can consume mouse-up. Debounce moves independently
+        // of pointer events so the final native origin is included in the backup.
+        let mut previous = window.bounds().origin;
+        cx.observe_window_bounds(window, move |this, window, cx| {
+            let origin = window.bounds().origin;
+            if origin != previous {
+                previous = origin;
+                if let Some(manager) = this.manager.upgrade() {
+                    PinManager::schedule_backup(manager, cx);
+                }
+            }
+        })
+        .detach();
         Self {
             pin,
             manager,
