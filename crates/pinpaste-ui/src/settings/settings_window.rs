@@ -717,6 +717,7 @@ impl SettingsWindowView {
         };
         let st = &strings.settings;
 
+        let update_channel = pinpaste_platform::updates::Channel::detect();
         let seg_group = || {
             div()
                 .p_0p5()
@@ -1032,6 +1033,76 @@ impl SettingsWindowView {
                         },
                         cx,
                     ))
+                    .when(update_channel.direct(), |el| {
+                        el.child(self.render_toggle_row(
+                            st.auto_update.clone(),
+                            cfg.general.auto_check_updates,
+                            st.on.clone(),
+                            st.off.clone(),
+                            palette,
+                            |this, cx| {
+                                this.update_config(cx, |s| {
+                                    s.config.general.auto_check_updates =
+                                        !s.config.general.auto_check_updates
+                                });
+                                if this.config.read(cx).config.general.auto_check_updates {
+                                    crate::updates::check(cx, false);
+                                }
+                            },
+                            cx,
+                        ))
+                    })
+                    .when(update_channel.direct(), |el| {
+                        let updater = cx.try_global::<crate::updates::Updater>();
+                        let mut buttons = div().flex().items_center().gap_2();
+                        if let Some(u) = updater
+                            && let Some(next) = u.available.as_ref()
+                        {
+                            let label = if u.downloading {
+                                st.downloading_update.clone()
+                            } else if u.saved.is_some() {
+                                st.show_update.clone()
+                            } else {
+                                format!("{} v{}", st.download_update, next.version())
+                            };
+                            buttons = buttons.child(
+                                action_btn(true)
+                                    .child(label)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        crate::updates::download(cx)
+                                    }),
+                            );
+                        }
+                        let label = if updater.is_some_and(|u| u.checking) {
+                            st.checking_update.clone()
+                        } else {
+                            st.check_update.clone()
+                        };
+                        buttons = buttons.child(
+                            action_btn(false)
+                                .child(label)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    crate::updates::check(cx, true)
+                                }),
+                        );
+                        el.child(Self::setting_row(
+                            format!("PinPaste v{}", env!("CARGO_PKG_VERSION")),
+                            buttons,
+                            palette,
+                            true,
+                        ))
+                    })
+                    .when(
+                        update_channel == pinpaste_platform::updates::Channel::Store,
+                        |el| {
+                            el.child(Self::setting_row(
+                                format!("PinPaste v{}", env!("CARGO_PKG_VERSION")),
+                                div().text_xs().child(st.managed_update.clone()),
+                                palette,
+                                true,
+                            ))
+                        },
+                    )
                     .child(self.render_permission_row(
                         st.perm_screen.clone(),
                         self.screen_perm,

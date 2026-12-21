@@ -11,6 +11,7 @@ const MENU_PASTE: &str = "tray.paste";
 const MENU_TOGGLE_PINS: &str = "tray.toggle_pins";
 const MENU_DISABLE_CLICK_THROUGH: &str = "tray.disable_click_through";
 const MENU_SETTINGS: &str = "tray.settings";
+const MENU_UPDATE: &str = "tray.update";
 const MENU_QUIT: &str = "tray.quit";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +21,7 @@ pub enum TrayAction {
     ToggleAllPins,
     DisableAllClickThrough,
     OpenSettings,
+    CheckUpdates,
     Quit,
 }
 
@@ -78,9 +80,19 @@ fn build_tray_menu(strings: &Strings, hotkeys: &HotkeyConfig) -> PlatformResult<
         &item_escape,
         &PredefinedMenuItem::separator(),
         &item_settings,
-        &item_quit,
     ])
     .map_err(|e| PlatformError::Tray(e.to_string()))?;
+    if crate::updates::Channel::detect().direct() {
+        menu.append(&MenuItem::with_id(
+            MenuId::new(MENU_UPDATE),
+            &strings.settings.check_update,
+            true,
+            None,
+        ))
+        .map_err(|e| PlatformError::Tray(e.to_string()))?;
+    }
+    menu.append(&item_quit)
+        .map_err(|e| PlatformError::Tray(e.to_string()))?;
     Ok(menu)
 }
 
@@ -104,6 +116,7 @@ impl TrayGuard {
                 MENU_TOGGLE_PINS => Some(TrayAction::ToggleAllPins),
                 MENU_DISABLE_CLICK_THROUGH => Some(TrayAction::DisableAllClickThrough),
                 MENU_SETTINGS => Some(TrayAction::OpenSettings),
+                MENU_UPDATE => Some(TrayAction::CheckUpdates),
                 MENU_QUIT => Some(TrayAction::Quit),
                 _ => None,
             };

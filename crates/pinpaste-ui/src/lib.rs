@@ -12,6 +12,7 @@ pub mod snip;
 pub mod state;
 pub mod theme;
 pub mod toast;
+mod updates;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -128,6 +129,7 @@ pub fn run_app() {
             permission_window: None,
         });
 
+        updates::start(cx);
         if !startup_hotkey_conflicts.is_empty() {
             let t = cx
                 .global::<AppStore>()
@@ -202,6 +204,7 @@ fn handle_system_event(event: SystemEvent, cx: &mut App) {
         | SystemEvent::Tray(TrayAction::DisableAllClickThrough) => {
             PinManager::disable_all_click_through(pins, cx);
         }
+        SystemEvent::Tray(TrayAction::CheckUpdates) => updates::check(cx, true),
         SystemEvent::Tray(TrayAction::OpenSettings) => {
             AppStore::open_or_focus_settings(cx);
         }
