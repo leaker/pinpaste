@@ -234,6 +234,37 @@ mod tests {
                 assert_eq!(e.to_string(), "Gatekeeper rejected update");
             }
             let error = validate_mac(&live, &ad_hoc, version).unwrap_err();
+            assert_eq!(error.to_string(), "incorrect bundle metadata");
+            // Even a copy claiming the production ID must pass the team check.
+            let tmp = tempfile::tempdir()?;
+            let forged = tmp.path().join("PinPaste.app");
+            ensure!(
+                Command::new("ditto")
+                    .arg(&ad_hoc)
+                    .arg(&forged)
+                    .status()?
+                    .success()
+            );
+            ensure!(
+                Command::new("plutil")
+                    .args([
+                        "-replace",
+                        "CFBundleIdentifier",
+                        "-string",
+                        "top.pinpaste.app"
+                    ])
+                    .arg(forged.join("Contents/Info.plist"))
+                    .status()?
+                    .success()
+            );
+            ensure!(
+                Command::new("codesign")
+                    .args(["--force", "--sign", "-"])
+                    .arg(&forged)
+                    .status()?
+                    .success()
+            );
+            let error = validate_mac(&live, &forged, version).unwrap_err();
             assert_eq!(error.to_string(), "invalid bundle signature");
         }
         Ok(())

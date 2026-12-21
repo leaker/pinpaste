@@ -8,6 +8,17 @@ use crate::PlatformResult;
 
 pub const MACOS_LAUNCH_AGENT_LABEL: &str = "dev.pinpaste.PinPaste";
 
+fn macos_login_identity() -> (&'static str, &'static str) {
+    #[cfg(target_os = "macos")]
+    if objc2_foundation::NSBundle::mainBundle()
+        .bundleIdentifier()
+        .is_some_and(|id| id.to_string() == "top.pinpaste.app.dev")
+    {
+        return ("top.pinpaste.app.dev", "top.pinpaste.app.dev");
+    }
+    (MACOS_LAUNCH_AGENT_LABEL, "top.pinpaste.app")
+}
+
 /// Enable or disable launching PinPaste automatically when the user logs in.
 pub fn set_launch_at_login(enabled: bool) -> PlatformResult<()> {
     #[cfg(all(target_os = "macos", feature = "mas"))]
@@ -78,6 +89,7 @@ fn xml_escape(input: &str) -> String {
 
 /// Render a clean macOS LaunchAgent `.plist` pointing directly at `exe_path`.
 pub fn render_macos_launch_agent_plist(exe_path: &Path) -> String {
+    let (label, identifier) = macos_login_identity();
     let escaped_exe = xml_escape(&exe_path.to_string_lossy());
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -85,7 +97,7 @@ pub fn render_macos_launch_agent_plist(exe_path: &Path) -> String {
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>{MACOS_LAUNCH_AGENT_LABEL}</string>
+    <string>{label}</string>
     <key>ProgramArguments</key>
     <array>
         <string>{escaped_exe}</string>
@@ -98,7 +110,7 @@ pub fn render_macos_launch_agent_plist(exe_path: &Path) -> String {
     <string>Interactive</string>
     <key>AssociatedBundleIdentifiers</key>
     <array>
-        <string>top.pinpaste.app</string>
+        <string>{identifier}</string>
     </array>
 </dict>
 </plist>
@@ -133,7 +145,7 @@ fn macos_launch_agent_path() -> Option<PathBuf> {
         base.home_dir()
             .join("Library")
             .join("LaunchAgents")
-            .join(format!("{MACOS_LAUNCH_AGENT_LABEL}.plist")),
+            .join(format!("{}.plist", macos_login_identity().0)),
     )
 }
 

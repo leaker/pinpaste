@@ -18,6 +18,7 @@ for pair in "aarch64:arm64" "x86_64:x64"; do
     app="$dst/$arch/PinPaste.app"
     mkdir -p "$app/Contents/"{MacOS,Resources}
     cp assets/platform/macos/Info.plist "$app/Contents/"
+    bash packaging/macos/bundle-identity.sh "$app" dev
     bash packaging/mac-icons.sh "$app"
     cp "target/$cpu-apple-darwin/release/pinpaste" "$app/Contents/MacOS/pinpaste"
     bash packaging/macos/update-tools.sh "$app" "${cpu/aarch64/arm64}"
@@ -42,7 +43,9 @@ build_number=$(cat packaging/store/mac-build-number)
 plutil -replace CFBundleVersion -string "$build_number" "$mas_app/Contents/Info.plist"
 plutil -remove NSAccessibilityUsageDescription "$mas_app/Contents/Info.plist"
 # Export compliance must be decided on the final binary in App Store Connect.
+bash packaging/macos/bundle-identity.sh "$mas_app" dev
 if [[ -n "${MAS_BUNDLE_ID:-}" ]]; then
+    [[ "$MAS_BUNDLE_ID" != top.pinpaste.app ]] || { echo "Reserved distribution identifier" >&2; exit 1; }
     plutil -replace CFBundleIdentifier -string "$MAS_BUNDLE_ID" "$mas_app/Contents/Info.plist"
 fi
 plutil -lint "$mas_app/Contents/Info.plist" >/dev/null

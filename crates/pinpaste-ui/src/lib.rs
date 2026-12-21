@@ -23,7 +23,6 @@ use pinpaste_core::config::{AppConfig, AppPaths};
 use pinpaste_core::history::SnipHistoryStore;
 use pinpaste_core::i18n::Strings;
 use pinpaste_platform::hotkey::{HotkeyAction, HotkeyGuard};
-use pinpaste_platform::permission::{PermissionKind, PermissionState};
 use pinpaste_platform::tray::{TrayAction, TrayGuard};
 use pinpaste_platform::{PlatformBundle, SystemEvent};
 
@@ -61,13 +60,7 @@ pub fn run_app() {
         );
         let platform = Arc::new(PlatformBundle::default_native());
 
-        let needs_permission_prompt = if config.general.check_permissions_on_start {
-            let screen_perm = platform.permissions.check(PermissionKind::ScreenRecording);
-            tracing::info!(?screen_perm, "startup screen recording permission check");
-            screen_perm == PermissionState::Denied
-        } else {
-            false
-        };
+        let check_on_start = cfg!(target_os = "macos") && config.general.check_permissions_on_start;
 
         // Zero-polling event channel pushed directly by OS tray & hotkey callbacks.
         let (event_tx, event_rx) = async_channel::unbounded::<SystemEvent>();
@@ -156,9 +149,24 @@ pub fn run_app() {
             ToastManager::warning(t.hotkey_conflict, Some(detail), cx);
         }
 
-        if needs_permission_prompt {
-            AppStore::open_or_focus_permission_dialog(cx);
-        } else if !has_tray {
+        #[cfg(target_os = "macos")]
+        if check_on_start {
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                let granted = cx
+                    .background_executor()
+                    .spawn(async { pinpaste_platform::macos::ensure_screen_capture_access() })
+                    .await;
+                cx.update(|cx| {
+                    if !granted {
+                        AppStore::open_or_focus_permission_dialog(cx);
+                    } else if !has_tray {
+                        AppStore::open_or_focus_settings(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        if !check_on_start && !has_tray {
             // Safeguard: when launched without a system tray icon (`show_tray_icon = false`),
             // surface Preferences immediately so the user is never locked out of settings or Quit!
             AppStore::open_or_focus_settings(cx);

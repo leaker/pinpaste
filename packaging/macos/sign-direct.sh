@@ -21,10 +21,10 @@ for arch in arm64 x64; do
     mkdir "$out/$arch"
     ditto "target/candidates/$arch/PinPaste.app" "$app"
     plist="$app/Contents/Info.plist"
-    [[ $(plutil -extract CFBundleIdentifier raw "$plist") == top.pinpaste.app ]]
+    codesign --verify --deep --strict "$app"
+    bash packaging/macos/bundle-identity.sh "$app" distribution
     [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$version" ]]
     [[ ! -e "$app/Contents/Resources/store-managed" ]]
-    codesign --verify --deep --strict "$app"
     cpu=$arch
     if [[ "$cpu" == x64 ]]; then cpu=x86_64; fi
     for path in MacOS/pinpaste Frameworks/PinPasteUpdater.dylib Helpers/BinaryDelta Helpers/PinPasteRelaunch; do

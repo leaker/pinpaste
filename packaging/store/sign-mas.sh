@@ -15,6 +15,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 app="$tmp/PinPaste.app"
 ditto "$src" "$app"
+bash packaging/macos/bundle-identity.sh "$app" distribution
 install -m 0644 "$profile" "$app/Contents/embedded.provisionprofile"
 security cms -D -i "$app/Contents/embedded.provisionprofile" > "$tmp/profile.plist"
 python3 - "$tmp" "$version" <<'PY'

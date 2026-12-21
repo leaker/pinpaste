@@ -66,6 +66,7 @@ unsafe extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 #[cfg(not(feature = "mas"))]
@@ -771,6 +772,41 @@ pub fn list_onscreen_windows_for_pid(pid: u32) -> Vec<LogicalRect> {
         .filter(|(_, layer)| *layer != NS_TOAST_WINDOW_LEVEL as i32)
         .map(|(rect, _)| rect)
         .collect()
+}
+
+/// Only request on startup or explicit capture, never from the status watcher.
+/// CoreGraphics can return wallpaper without other apps' windows when denied.
+pub fn ensure_screen_capture_access() -> bool {
+    ensure_access(
+        || check_permission(PermissionKind::ScreenRecording) == PermissionState::Granted,
+        || {
+            // SAFETY: This CoreGraphics request takes no arguments and captures no media.
+            unsafe { CGRequestScreenCaptureAccess() }
+        },
+        &SCREEN_ACCESS_REQUESTED,
+    )
+}
+
+static SCREEN_ACCESS_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn ensure_access(
+    check: impl FnOnce() -> bool,
+    request: impl FnOnce() -> bool,
+    requested: &std::sync::atomic::AtomicBool,
+) -> bool {
+    check() || (!requested.swap(true, std::sync::atomic::Ordering::Relaxed) && request())
+}
+
+#[test]
+fn screen_access_requests_once_but_keeps_checking_for_changes() {
+    let requested = std::sync::atomic::AtomicBool::new(false);
+    assert!(ensure_access(|| true, || panic!(), &requested));
+    assert!(!ensure_access(|| false, || false, &requested));
+    assert!(!ensure_access(|| false, || panic!(), &requested));
+    assert!(ensure_access(|| true, || panic!(), &requested));
+    let fresh = std::sync::atomic::AtomicBool::new(false);
+    assert!(ensure_access(|| false, || true, &fresh));
 }
 
 pub fn check_permission(kind: PermissionKind) -> PermissionState {

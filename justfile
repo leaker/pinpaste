@@ -111,9 +111,17 @@ bundle profile="debug":
     mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
     cp "$BIN" "$APP_DIR/Contents/MacOS/pinpaste"
     cp "assets/platform/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
+    bash packaging/macos/bundle-identity.sh "$APP_DIR" dev
     bash packaging/mac-icons.sh "$APP_DIR"
     if [[ "{{profile}}" == "release" ]]; then bash packaging/macos/update-tools.sh "$APP_DIR" "$(uname -m)"; fi
-    codesign --force --sign - "$APP_DIR"
+    # A stable development signature lets macOS recognize subsequent rebuilds.
+    identity="${PINPASTE_DEV_SIGN_IDENTITY:-}"
+    if [[ -z "$identity" ]]; then
+      identities=$(security find-identity -v -p codesigning | awk '/"Apple Development: / {print $2}')
+      if [[ -n "$identities" && "$identities" != *$'\n'* ]]; then identity="$identities"; fi
+    fi
+    codesign --force --sign "${identity:--}" "$APP_DIR"
+    codesign --verify --strict "$APP_DIR"
 
 [windows]
 bundle profile="debug":
@@ -170,7 +178,7 @@ fmt-check:
 
 # Run full local CI checks (format + clippy + tests)
 ci: fmt-check clippy test
-    @{{ if os() == "macos" { "bash packaging/macos/test-icons.sh" } else { "echo Skipping macOS icon tests" } }}
+    @{{ if os() == "macos" { "bash packaging/macos/test-identity.sh && bash packaging/macos/test-icons.sh" } else { "echo Skipping macOS icon tests" } }}
 
 # Run headed dual-screen E2E regression suite (2 full passes + WindowServer verification)
 e2e:

@@ -125,6 +125,12 @@ impl ScreenCapturer for XcapScreenCapturer {
     }
 
     async fn capture_all_displays(&self) -> PlatformResult<Vec<CapturedDisplay>> {
+        #[cfg(target_os = "macos")]
+        if !crate::macos::ensure_screen_capture_access() {
+            return Err(PlatformError::Permission(
+                "screen capture access required".into(),
+            ));
+        }
         let monitors = xcap::Monitor::all().map_err(|e| PlatformError::Capture(e.to_string()))?;
         if monitors.len() <= 1 {
             return monitors.iter().map(capture_one_monitor).collect();

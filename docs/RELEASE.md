@@ -26,6 +26,21 @@ requires a separate decision after reviewing the candidate builds.
 
 ## Local Apple signing
 
+Local bundles, including `just bundle release` and unsigned distribution
+rehearsals, use `top.pinpaste.app.dev` and display as PinPaste Dev. Only the
+distribution signing scripts restore `top.pinpaste.app` on a verified copy.
+Rebuild old candidates before signing. Do not grant screen capture to a
+locally re-signed copy with the shipping identifier. macOS can bind an ad hoc
+grant to one build's code hash, leaving the switch on for an incompatible build.
+
+For local development, `just bundle` selects a unique Apple Development
+identity or accepts `PINPASTE_DEV_SIGN_IDENTITY`. With no unambiguous identity
+it uses ad hoc signing. A new ad hoc build may need permission again.
+Check a clean launch with startup permission checks enabled, denial followed
+by approval in System Settings, and F1 with startup checks disabled. Verify
+that another app's window is visible in the screenshot.
+
+
 After regenerating the candidates with `bash packaging/store/mac-local.sh`,
 run `bash packaging/macos/sign-direct.sh`. The script selects the only
 Developer ID Application identity or accepts `PINPASTE_SIGN_IDENTITY` if there
