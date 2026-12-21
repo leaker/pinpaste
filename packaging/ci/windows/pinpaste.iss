@@ -66,6 +66,9 @@ Source: "{#PinPasteStageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PinPasteStageDir}\README.zh-CN.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#PinPasteStageDir}\LICENSE-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
+[Dirs]
+Name: "{app}\.pinpaste-installed"
+
 [Icons]
 Name: "{autoprograms}\PinPaste"; Filename: "{app}\pinpaste.exe"
 Name: "{autodesktop}\PinPaste"; Filename: "{app}\pinpaste.exe"; Tasks: desktopicon

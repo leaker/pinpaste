@@ -18,6 +18,7 @@ for arch in arm64 x64 universal; do
         x64) cp target/x86_64-apple-darwin/release/pinpaste "$bin";;
         arm64) cp target/aarch64-apple-darwin/release/pinpaste "$bin";;
         universal)
+            touch "$app/Contents/Resources/store-managed"
             lipo -create "$dst/"{arm64,x64}"/PinPaste.app/Contents/MacOS/pinpaste" -output "$bin"
             archs=$(lipo -archs "$bin")
             [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]

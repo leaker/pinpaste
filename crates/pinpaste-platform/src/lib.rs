@@ -6,6 +6,7 @@ pub mod inspector;
 pub mod ocr;
 pub mod permission;
 pub mod tray;
+pub mod updates;
 pub mod window_ext;
 
 #[cfg(target_os = "macos")]
