@@ -51,7 +51,7 @@
   "linux": "¿Qué funciona en Linux?",
   "linuxText": "Comprueba los permisos de captura del escritorio. Los atajos globales, las ventanas siempre encima, la opacidad y el paso de clics dependen del escritorio y del compositor, especialmente en Wayland. Indica X11 o Wayland en los informes de errores.",
   "prefs": "¿Cómo cambio el idioma de la aplicación?",
-  "prefsText": "Abre Preferencias → General → Idioma. La aplicación es compatible con inglés, chino simplificado, chino tradicional y japonés. El sitio web ofrece idiomas adicionales.",
+  "prefsText": "En Preferencias → General → Idioma, puedes usar el idioma del sistema o elegir entre 11 idiomas.",
   "files": "¿Dónde están mis capturas de pantalla?",
   "filesText": "El guardado rápido usa la carpeta seleccionada en los ajustes de Salida. La predeterminada es Pictures/PinPaste. En la compilación en sandbox para Mac, elige una carpeta cuando se te indique. Guardar como te permite elegir una ubicación distinta cada vez.",
   "report": "Informar de un problema",

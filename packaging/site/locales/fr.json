@@ -51,7 +51,7 @@
   "linux": "Qu’est-ce qui fonctionne sur Linux ?",
   "linuxText": "Vérifiez les autorisations de capture de votre bureau. Les raccourcis globaux, les fenêtres toujours au premier plan, l’opacité et le passage des clics dépendent de l’environnement de bureau et du compositeur, en particulier sous Wayland. Précisez X11 ou Wayland dans les rapports de bug.",
   "prefs": "Comment changer la langue de l’application ?",
-  "prefsText": "Ouvrez Préférences → Général → Langue. L’application prend en charge l’anglais, le chinois simplifié, le chinois traditionnel et le japonais. Le site web propose d’autres langues.",
+  "prefsText": "Dans Préférences → Général → Langue, utilisez la langue du système ou choisissez parmi les 11 langues proposées.",
   "files": "Où se trouvent mes captures d’écran ?",
   "filesText": "L’enregistrement rapide utilise le dossier choisi dans les réglages de sortie. Par défaut, il s’agit de Pictures/PinPaste. Dans la version Mac en bac à sable, choisissez un dossier lorsque vous y êtes invité. Enregistrer sous vous permet de choisir un emplacement différent à chaque fois.",
   "report": "Signaler un problème",

@@ -51,7 +51,7 @@
   "linux": "What works on Linux?",
   "linuxText": "Check the desktop capture permissions. Global shortcuts, always-on-top windows, opacity and click-through depend on the desktop and compositor, especially on Wayland. Include X11 or Wayland in bug reports.",
   "prefs": "How do I change the app language?",
-  "prefsText": "Open Preferences → General → Language. The app supports English, Simplified Chinese, Traditional Chinese and Japanese. The website offers additional languages.",
+  "prefsText": "Open Preferences → General → Language to follow your system settings or choose one of 11 languages.",
   "files": "Where are my screenshots?",
   "filesText": "Quick Save uses the folder selected in Output settings. The default is Pictures/PinPaste. In the sandboxed Mac build, choose a folder when prompted. Save As lets you choose a different location each time.",
   "report": "Report a problem",

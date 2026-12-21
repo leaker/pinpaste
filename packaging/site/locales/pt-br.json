@@ -51,7 +51,7 @@
   "linux": "O que funciona no Linux?",
   "linuxText": "Verifique as permissões de captura da área de trabalho. Atalhos globais, janelas sempre no topo, opacidade e passagem de cliques dependem do ambiente de desktop e do compositor, especialmente no Wayland. Informe X11 ou Wayland nos relatos de bugs.",
   "prefs": "Como alterar o idioma do aplicativo?",
-  "prefsText": "Abra Preferências → Geral → Idioma. O aplicativo oferece suporte a inglês, chinês simplificado, chinês tradicional e japonês. O site oferece idiomas adicionais.",
+  "prefsText": "Em Preferências → Geral → Idioma, você pode usar o idioma do sistema ou escolher entre 11 idiomas.",
   "files": "Onde estão minhas capturas de tela?",
   "filesText": "O Salvamento rápido usa a pasta selecionada nas configurações de Saída. O padrão é Pictures/PinPaste. Na versão em sandbox para Mac, escolha uma pasta quando solicitado. Salvar como permite escolher um local diferente a cada vez.",
   "report": "Relatar um problema",

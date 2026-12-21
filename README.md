@@ -101,7 +101,7 @@ Press the global escape shortcut `Shift+F4`, or open the tray menu and select **
 - **Quick Save Folder**: Defaults to `Pictures/PinPaste` (customizable in **Preferences → Output**).
 
 **Q: How do I change the UI language or contribute a new translation?**  
-Open **Preferences → General → Language** to choose from built-in languages (`System`, `简体中文`, `繁體中文`, `English`, `日本語`). To add a new language, drop a translation file at `assets/locales/<bcp47>.toml` (missing keys fall back to English automatically) and register it in `AVAILABLE_LOCALES` inside `crates/pinpaste-core/src/i18n.rs`.
+Open **Preferences → General → Language** to follow the system or select one of 11 languages (Simplified Chinese, Traditional Chinese, English, Japanese, Korean, German, Spanish, French, Italian, Brazilian Portuguese and Russian). To add a new language, drop a translation file at `assets/locales/<bcp47>.toml` (missing keys fall back to English automatically) and register it in `AVAILABLE_LOCALES` inside `crates/pinpaste-core/src/i18n.rs`.
 
 **Q: Does PinPaste connect to the network, auto-update, or upload any data?**
 PinPaste remains completely free, and its core workflow (snipping, annotation, pinning, and local Apple Vision OCR on macOS) runs 100% offline with zero telemetry, no accounts, and no cloud uploads.

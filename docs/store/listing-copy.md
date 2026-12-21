@@ -26,7 +26,7 @@
 | **Privacy Policy URL** | `https://pinpaste.top/en/privacy/` |
 | **Support URL** | `https://pinpaste.top/en/support/` |
 | **Marketing URL** | `https://pinpaste.top/en/` |
-| **Supported App UI Locales** | English (`en-US`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Japanese (`ja-JP`) |
+| **Supported App UI Locales** | English (`en-US`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Japanese (`ja-JP`), Korean (`ko-KR`), German (`de-DE`), Spanish (`es-ES`), French (`fr-FR`), Italian (`it-IT`), Brazilian Portuguese (`pt-BR`), Russian (`ru-RU`) |
 
 ---
 
@@ -74,7 +74,7 @@ OFFLINE APPLE VISION OCR (O)
 
 FLEXIBLE OUTPUT & PERSONALIZATION
 • Copy with Enter or double-click, quick-save as PNG, JPEG, or WebP with Cmd+S, or Save As with Shift+Cmd+S.
-• Customize filename templates, save folder, dark/light/system theme, UI language (English, Simplified Chinese, Traditional Chinese, Japanese), and every global shortcut.
+• Customize filename templates, save folder, dark/light/system theme, UI language (11 options), and every global shortcut.
 
 100% FREE & PRIVACY-FIRST
 PinPaste has no ads, no subscriptions, and zero telemetry. Mac App Store builds update exclusively through the App Store (never contacting GitHub), and everything—captures, annotations, pins, and OCR—stays strictly on your Mac.
@@ -89,7 +89,7 @@ Welcome to PinPaste 1.0.0!
 • Complete vector and privacy annotation toolkit: shapes, arrows, polylines, brush, highlighter, spotlight, auto-incrementing step numbers, mosaic, Gaussian blur, styled text, and eraser, with per-tool remembered styles.
 • Always-on-top floating pins from screenshots or clipboard (images, image files, text, HTML, and color swatches) with zoom, opacity, rotate/flip, thumbnail mode, in-place annotation, click-through, pin groups, and local backup.
 • 100% offline text recognition powered by Apple Vision OCR (Simplified/Traditional Chinese, Japanese, English).
-• Native menu bar integration, dark/light themes, custom global hotkeys, and 4 built-in interface languages.
+• Native menu bar integration, dark/light themes, custom global hotkeys, and 11 built-in interface languages.
 ```
 
 ---
@@ -138,7 +138,7 @@ PinPaste 是一款轻量、本地优先的 macOS 截图、标注与置顶贴图�
 
 灵活输出与个性化设置
 • Enter 或双击选区即可复制，⌘S 快速保存为 PNG / JPEG / WebP，⇧⌘S 另存为指定位置。
-• 支持自定义文件名模板、快速保存目录、跟随系统/深色/浅色主题、界面语言（简体中文、繁體中文、English、日本語）与全部全局快捷键录制。
+• 支持自定义文件名模板、快速保存目录、跟随系统/深色/浅色主题、界面语言（11 种可选）与全部全局快捷键录制。
 
 完全免费，隐私优先
 PinPaste 无广告、无订阅、无遥测追踪，Mac App Store 版本交由商店更新（不请求 GitHub）。所有截图、标注、贴图与 OCR 识字均严格在本地离线处理。
@@ -153,7 +153,7 @@ PinPaste 无广告、无订阅、无遥测追踪，Mac App Store 版本交由商
 • 完整标注工作流：矩形、椭圆、箭头、折线、画笔、荧光笔、聚光高亮、自动序号、马赛克、高斯模糊、特效文字与橡皮擦，并独立记忆各工具样式。
 • 置顶悬浮贴图：支持截图贴图与剪贴板贴图（图片、图片文件、纯文本、HTML、色值），具备缩放、透明度、旋转翻转、缩略图、贴图二次标注、鼠标穿透、分组管理与本地自动备份。
 • 本地离线 OCR 识字：基于 macOS 原生 Apple Vision（支持简繁中文、日文、英文）。
-• 常驻菜单栏、深浅色主题、自定义全局热键及四种内置界面语言。
+• 常驻菜单栏、深浅色主题、自定义全局热键及11 种内置界面语言。
 ```
 
 ---
@@ -187,7 +187,7 @@ Key Testing Notes:
 | **Privacy Policy URL** | `https://pinpaste.top/en/privacy/` *(Mandatory for Win32 / `runFullTrust` apps under Store Policy 10.5.1)* |
 | **Support Contact / URL** | `https://pinpaste.top/en/support/` |
 | **Website** | `https://pinpaste.top/en/` |
-| **Supported App UI Locales** | English (`en-US`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Japanese (`ja-JP`) |
+| **Supported App UI Locales** | English (`en-US`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Japanese (`ja-JP`), Korean (`ko-KR`), German (`de-DE`), Spanish (`es-ES`), French (`fr-FR`), Italian (`it-IT`), Brazilian Portuguese (`pt-BR`), Russian (`ru-RU`) |
 
 ---
 
@@ -225,7 +225,7 @@ ALWAYS-ON-TOP FLOATING PINS (F3 / Ctrl+T)
 
 OUTPUT & CUSTOMIZATION
 • Copy with Enter or double-click, quick-save as PNG, JPEG, or WebP with Ctrl+S, or Save As with Shift+Ctrl+S.
-• Customize filename templates, default save folder, dark/light/system theme, UI language (English, Simplified Chinese, Traditional Chinese, Japanese), and every global hotkey.
+• Customize filename templates, default save folder, dark/light/system theme, UI language (11 options), and every global hotkey.
 
 100% FREE & PRIVACY-FIRST
 No accounts, no ads, no subscriptions, and zero telemetry. Microsoft Store builds update exclusively through the Microsoft Store (never contacting GitHub), and your screenshots, pins, and settings remain strictly on your PC.
@@ -240,7 +240,7 @@ No accounts, no ads, no subscriptions, and zero telemetry. Microsoft Store build
   6. `Pin controls: cursor-centered zoom, opacity, 90° rotate, flip, thumbnail mode, in-place annotation, and click-through (Shift+F4)`
   7. `Pin groups (Default, Work, Reference) and optional local auto-backup across restarts`
   8. `Quick save and Save As in PNG, JPEG, and WebP with customizable filename templates`
-  9. `Customizable global hotkeys, dark/light themes, and 4 built-in languages (EN, zh-CN, zh-TW, JA)`
+  9. `Customizable global hotkeys, dark/light themes, and 11 built-in languages`
   10. `Free with an offline core workflow, zero ads, zero accounts, and zero telemetry (updates managed by Microsoft Store)`
 
 - **Search Terms** *(up to 7 terms, limit: 30 chars each)*
@@ -259,7 +259,7 @@ Initial 1.0.0 release of PinPaste for Windows:
 • Fast multi-monitor screenshot capture with Per-Monitor V2 DPI support, window detection, pixel magnifier, and HEX/RGB/HSL color picker.
 • Full annotation toolkit (shapes, arrows, polyline, brush, highlighter, spotlight, step numbers, mosaic, blur, styled text, eraser) with per-tool style memory.
 • Always-on-top floating pins for screenshots and clipboard items (images, files, text, HTML, colors) with zoom, opacity, rotate/flip, thumbnail mode, in-place annotation, click-through, groups, and auto-backup.
-• PNG/JPEG/WebP export, customizable global shortcuts, dark/light themes, and 4 UI languages—free with an offline core workflow and zero telemetry.
+• PNG/JPEG/WebP export, customizable global shortcuts, dark/light themes, and 11 UI languages—free with an offline core workflow and zero telemetry.
 ```
 
 - **Suggested Screenshot Captions** *(limit: 200 chars each)*
@@ -305,7 +305,7 @@ PinPaste 是一款轻量、本地优先的 Windows 截图、标注与置顶贴�
 
 灵活导出与个性化设置
 • Enter 或双击选区复制，Ctrl+S 快速保存为 PNG / JPEG / WebP，Shift+Ctrl+S 另存为指定路径。
-• 支持自定义文件名模板、快速保存目录、深色/浅色/跟随系统主题、界面语言（简体中文、繁體中文、English、日本語）以及全部全局快捷键录制。
+• 支持自定义文件名模板、快速保存目录、深色/浅色/跟随系统主题、界面语言（11 种可选）以及全部全局快捷键录制。
 
 完全免费，隐私优先
 无账号、无广告、无订阅、零遥测追踪。Microsoft Store 版本交由商店更新（不请求 GitHub），您的每一张截图、贴图与配置均仅保存在本机。
@@ -320,7 +320,7 @@ PinPaste 是一款轻量、本地优先的 Windows 截图、标注与置顶贴�
   6. `贴图支持滚轮缩放、透明度、90° 旋转、翻转、缩略图、空格二次标注与鼠标穿透（Shift+F4 解除）`
   7. `支持贴图分组管理（默认/工作/参考）及重启自动恢复本地备份`
   8. `支持 PNG / JPEG / WebP 快速保存与另存为，可自定义文件名模板`
-  9. `自定义全局快捷键、深浅主题与四种内置语言（简体中文/繁體中文/English/日本語）`
+  9. `自定义全局快捷键、深浅主题与11 种内置语言`
   10. `完全免费，核心工作流离线运行，零广告、零账号、零遥测（商店版交由 Microsoft Store 更新）`
 
 - **搜索词** *(up to 7 terms, limit: 30 chars each)*
@@ -339,7 +339,7 @@ PinPaste 1.0.0 Windows 首发版本：
 • 多显示器高分屏极速截图，支持窗口自动识别、像素放大镜与 HEX/RGB/HSL 取色。
 • 完整标注工具箱（形状、箭头、折线、画笔、荧光笔、聚光高亮、序号、马赛克、高斯模糊、特效文字、橡皮擦）并独立记忆各工具样式。
 • 始终置顶悬浮贴图，支持截图与剪贴板图片/文件/文本/HTML/色值，提供缩放、透明度、旋转翻转、缩略图、贴图二次标注、鼠标穿透、分组与本地自动备份。
-• 支持 PNG/JPEG/WebP 导出、自定义全局热键、深浅主题及四种界面语言，完全免费、离线核心且零遥测。
+• 支持 PNG/JPEG/WebP 导出、自定义全局热键、深浅主题及11 种界面语言，完全免费、离线核心且零遥测。
 ```
 
 - **建议截图说明** *(limit: 200 chars each)*

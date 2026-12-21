@@ -51,7 +51,7 @@
   "linux": "Cosa funziona su Linux?",
   "linuxText": "Controlla i permessi di cattura del desktop. Scorciatoie globali, finestre sempre in primo piano, opacità e passaggio dei clic dipendono dall'ambiente desktop e dal compositor, soprattutto su Wayland. Indica X11 o Wayland nelle segnalazioni di bug.",
   "prefs": "Come cambio la lingua dell'app?",
-  "prefsText": "Apri Preferenze → Generali → Lingua. L'app supporta inglese, cinese semplificato, cinese tradizionale e giapponese. Il sito web offre lingue aggiuntive.",
+  "prefsText": "In Preferenze → Generali → Lingua puoi usare la lingua di sistema o scegliere tra 11 lingue.",
   "files": "Dove sono i miei screenshot?",
   "filesText": "Salvataggio rapido usa la cartella selezionata nelle impostazioni di Output. Quella predefinita è Pictures/PinPaste. Nella build sandbox per Mac, scegli una cartella quando richiesto. Salva con nome ti permette di scegliere ogni volta una posizione diversa.",
   "report": "Segnala un problema",

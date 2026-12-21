@@ -101,7 +101,7 @@ just stop                 # 停止后台进程
 - **快速保存目录**：默认位于系统图片目录下的 `PinPaste` 文件夹，可在 **偏好设置 → 输出** 中自由修改。
 
 **Q：如何切换语言或贡献新的语言翻译？**  
-在 **偏好设置 → 常规 → 界面语言** 中可直接切换（支持跟随系统、简体中文、繁體中文、English、日本語）。如需新增语言，只需在 `assets/locales/` 下新增 `<bcp47>.toml`（缺漏词条会自动回退英文）并在 `crates/pinpaste-core/src/i18n.rs` 的 `AVAILABLE_LOCALES` 中注册即可。
+在 **偏好设置 → 常规 → 界面语言** 中可直接切换（支持跟随系统、简体中文、繁體中文、English、日本語、한국어、Deutsch、Español、Français、Italiano、Português (Brasil)、Русский）。如需新增语言，只需在 `assets/locales/` 下新增 `<bcp47>.toml`（缺漏词条会自动回退英文）并在 `crates/pinpaste-core/src/i18n.rs` 的 `AVAILABLE_LOCALES` 中注册即可。
 
 **Q：PinPaste 会联网、自动更新或上传数据吗？**
 PinPaste 继续保持免费，核心工作流（截图、标注、贴图与 macOS 本地 Apple Vision OCR 识字）完全离线运行，无遥测、无账号、无云端上传。

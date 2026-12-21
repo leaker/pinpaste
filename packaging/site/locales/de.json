@@ -51,7 +51,7 @@
   "linux": "Was funktioniert unter Linux?",
   "linuxText": "Prüfen Sie die Berechtigungen für Bildschirmaufnahmen Ihres Desktops. Globale Tastenkürzel, Fenster im Vordergrund, Deckkraft und Durchklicken hängen von Desktop-Umgebung und Compositor ab, insbesondere unter Wayland. Geben Sie bei Fehlerberichten X11 oder Wayland an.",
   "prefs": "Wie ändere ich die Sprache der App?",
-  "prefsText": "Öffnen Sie Einstellungen → Allgemein → Sprache. Die App unterstützt Englisch, vereinfachtes Chinesisch, traditionelles Chinesisch und Japanisch. Die Website bietet weitere Sprachen an.",
+  "prefsText": "Unter Einstellungen → Allgemein → Sprache können Sie die Systemsprache übernehmen oder eine von 11 Sprachen auswählen.",
   "files": "Wo befinden sich meine Screenshots?",
   "filesText": "Schnellspeichern verwendet den in den Ausgabeeinstellungen gewählten Ordner. Standardmäßig ist das Pictures/PinPaste. Wählen Sie in der Sandbox-Version für macOS bei Aufforderung einen Ordner aus. Mit Speichern unter können Sie jedes Mal einen anderen Speicherort wählen.",
   "report": "Problem melden",
