@@ -92,3 +92,32 @@ test("all published pages link back to every translation and have canonical URLs
       }
     }
 });
+
+test("localized section links and screenshot fallbacks work without JavaScript", () => {
+  for (const code of Object.keys(languages)) {
+    const home = fs.readFileSync(`dist/${code}/index.html`, "utf8");
+    const images = [
+      ...home.matchAll(/<article [^>]*><a href="([^"]+)"><img src="([^"]+)"/g),
+    ];
+    assert.equal(images.length, 4, code);
+    for (const [, href, src] of images) assert.equal(href, src);
+    for (const page of ["", "support/", "privacy/"]) {
+      const html = fs.readFileSync(`dist/${code}/${page}index.html`, "utf8");
+      const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(
+        (match) => match[1],
+      );
+      assert.equal(new Set(ids).size, ids.length, code + page);
+      for (const [, path, anchor] of html.matchAll(
+        /href="([^"#]*)#([^"]+)"/g,
+      )) {
+        const target = path
+          ? fs.readFileSync(`dist${path}index.html`, "utf8")
+          : html;
+        assert.ok(
+          target.includes(`id="${anchor}"`),
+          code + page + "#" + anchor,
+        );
+      }
+    }
+  }
+});
