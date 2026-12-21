@@ -1,13 +1,13 @@
 //! Only called with a publisher-authorized, hash-verified package.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use super::{Channel, Update};
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use anyhow::{Context, Result, ensure};
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use std::path::Path;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use std::process::Command;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use tempfile::TempDir;
 
 #[cfg(target_os = "macos")]
@@ -211,45 +211,10 @@ mod linux;
 pub(super) use linux::apply;
 
 #[cfg(windows)]
-pub(super) fn apply(channel: Channel, _: &Update, dir: TempDir, file: &Path) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    let exe = std::env::current_exe()?;
-    let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").context("no SystemRoot")?)
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let ready = dir.path().join("ready");
-    let mut child = Command::new(shell)
-        .creation_flags(0x08000000)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("install.ps1"),
-        ])
-        .env("PP_PID", std::process::id().to_string())
-        .env("PP_TARGET", exe)
-        .env("PP_FILE", file)
-        .env("PP_READY", &ready)
-        .env(
-            "PP_MODE",
-            match channel {
-                Channel::WindowsInstaller => "setup",
-                Channel::WindowsPortable => "portable",
-                _ => anyhow::bail!("unsupported channel"),
-            },
-        )
-        .spawn()?;
-    for _ in 0..600 {
-        ensure!(child.try_wait()?.is_none(), "update helper failed");
-        if ready.exists() {
-            let _ = dir.keep();
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    anyhow::bail!("update helper timed out")
-}
+#[path = "windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub(super) use windows::apply;
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
