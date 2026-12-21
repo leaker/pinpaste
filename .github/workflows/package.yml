@@ -1,0 +1,170 @@
+name: Package Release Artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Target platform(s) to package (x64 and arm64 only)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - linux
+          - windows
+          - macos
+          - linux-x64
+          - linux-arm64
+          - windows-x64
+          - windows-arm64
+          - macos-arm64
+          - macos-x64
+      locked:
+        description: "Enforce Cargo.lock reproducibility (--locked)"
+        required: false
+        default: true
+        type: boolean
+      retention_days:
+        description: "Workflow artifact retention period in days"
+        required: false
+        default: "14"
+        type: choice
+        options:
+          - "7"
+          - "14"
+          - "30"
+          - "90"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Resolve Metadata & Matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      rust_channel: ${{ steps.meta.outputs.rust_channel }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Read workspace metadata and verify master icon
+        id: meta
+        run: python3 packaging/ci/read-metadata.py --github-output "$GITHUB_OUTPUT"
+
+      - name: Resolve target matrix
+        id: matrix
+        run: python3 packaging/ci/resolve-matrix.py --target "${{ inputs.target }}" --github-output "$GITHUB_OUTPUT"
+
+  package:
+    name: Package (${{ matrix.id }})
+    needs: prepare
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build and packaging dependencies
+        if: matrix.os == 'linux'
+        run: bash packaging/ci/install-linux-deps.sh
+
+      - name: Install just command runner (macOS)
+        if: matrix.os == 'macos'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.prepare.outputs.rust_channel }}
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Cargo registry and target dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package-${{ matrix.id }}
+
+      - name: Build and package Linux deliverables
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          bash packaging/ci/package-linux.sh \
+            --arch "${{ matrix.arch }}" \
+            --target "${{ matrix.rust_target }}" \
+            --out-dir "dist/${{ matrix.id }}" \
+            --locked "${{ inputs.locked }}"
+
+      - name: Build and package Windows deliverables
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/ci/package-windows.ps1 `
+            -Arch "${{ matrix.arch }}" `
+            -RustTarget "${{ matrix.rust_target }}" `
+            -OutDir "dist/${{ matrix.id }}" `
+            -Locked "${{ inputs.locked }}"
+
+      - name: Build and package macOS deliverables
+        if: matrix.os == 'macos'
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          bash packaging/ci/package-macos.sh \
+            --arch "${{ matrix.arch }}" \
+            --out-dir "dist/${{ matrix.id }}" \
+            --locked "${{ inputs.locked }}"
+
+      - name: Upload packaged artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: pinpaste-${{ needs.prepare.outputs.version }}-${{ matrix.id }}
+          path: dist/${{ matrix.id }}/*
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+  checksums:
+    name: Verify Checksums & Build Manifest
+    needs:
+      - prepare
+      - package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download all packaged target artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: pinpaste-${{ needs.prepare.outputs.version }}-*
+          path: downloaded-artifacts
+
+      - name: Verify SHA-256 checksums and write manifest
+        run: |
+          python3 packaging/ci/collect-artifacts.py \
+            --input-dir downloaded-artifacts \
+            --output-dir release-bundle \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unified SHA256SUMS and build manifest
+        uses: actions/upload-artifact@v7
+        with:
+          name: pinpaste-${{ needs.prepare.outputs.version }}-checksums
+          path: |
+            release-bundle/SHA256SUMS.txt
+            release-bundle/build-manifest.json
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}

@@ -6,3 +6,6 @@ Thumbs.db
 *.log
 .idea/
 .vscode/
+
+/dist/
+__pycache__/

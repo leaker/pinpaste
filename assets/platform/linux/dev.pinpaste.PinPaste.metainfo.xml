@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.pinpaste.PinPaste</id>
+  <name>PinPaste</name>
+  <summary>Lightweight screenshot, annotation, and always-on-top pin tool</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <developer id="dev.pinpaste">
+    <name>PinPaste Contributors</name>
+  </developer>
+  <description>
+    <p>
+      PinPaste is a local-first screenshot, vector annotation, and floating pin utility built with Rust and GPUI.
+    </p>
+    <p>
+      Freeze displays instantly with a global shortcut, annotate captures with shapes, arrows, text, step badges, spotlight, pixelate, and blur tools, then copy, quick-save, or pin captures and clipboard items above other windows.
+    </p>
+  </description>
+  <launchable type="desktop-id">pinpaste.desktop</launchable>
+  <url type="homepage">https://github.com/leaker/pinpaste</url>
+  <url type="bugtracker">https://github.com/leaker/pinpaste/issues</url>
+  <url type="vcs-browser">https://github.com/leaker/pinpaste</url>
+  <provides>
+    <binary>pinpaste</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+    <category>Graphics</category>
+    <category>2DGraphics</category>
+  </categories>
+  <keywords>
+    <keyword>screenshot</keyword>
+    <keyword>snip</keyword>
+    <keyword>annotation</keyword>
+    <keyword>pin</keyword>
+    <keyword>clipboard</keyword>
+  </keywords>
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-12-21" />
+  </releases>
+</component>

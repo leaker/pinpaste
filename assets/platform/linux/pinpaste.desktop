@@ -1,0 +1,15 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=PinPaste
+GenericName=Screenshot and Pin Tool
+Comment=Lightweight screenshot, annotation, and always-on-top pin tool
+Exec=pinpaste
+TryExec=pinpaste
+Icon=pinpaste
+Terminal=false
+Categories=Utility;Graphics;2DGraphics;
+Keywords=screenshot;snip;capture;annotate;pin;clipboard;colorpicker;
+StartupNotify=false
+StartupWMClass=dev.pinpaste.settings
+X-GNOME-UsesNotifications=false
