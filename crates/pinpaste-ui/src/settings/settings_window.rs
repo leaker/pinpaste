@@ -1058,7 +1058,8 @@ impl SettingsWindowView {
                         ))
                     })
                     .when(
-                        update_channel.supports_background_install()
+                        cx.try_global::<crate::updates::Updater>()
+                            .is_some_and(|u| u.automatic)
                             && cfg.general.auto_check_updates,
                         |el| {
                             el.child(self.render_toggle_row(

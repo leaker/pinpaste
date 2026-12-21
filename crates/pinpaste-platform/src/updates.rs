@@ -119,6 +119,19 @@ impl Channel {
             }
             _ => exe,
         };
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // Match the replacement helper's ownership and file-type requirements.
+            // SAFETY: geteuid takes no arguments.
+            let uid = unsafe { libc::geteuid() };
+            if !target
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.uid() == uid)
+            {
+                return false;
+            }
+        }
         target.is_absolute()
             && !target.is_symlink()
             && !target.components().any(|p| p.as_os_str() == "target")
