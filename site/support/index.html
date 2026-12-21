@@ -502,7 +502,7 @@
           <summary>软件更新是如何工作的？会静默安装或上传数据吗？</summary>
           <p>PinPaste 继续保持免费，截图、标注、贴图与本地 OCR 等核心工作流完全离线且零遥测：</p>
           <ul>
-            <li><strong>直装 / 便携版</strong>：默认<strong>不开启</strong>自动更新检查，您可以在 <strong>偏好设置 → 常规</strong> 中开启自动检查或随时手动检查。启用后，应用会在启动时及约每 24 小时在后台通过 HTTPS 查询 GitHub Releases 的最新稳定版；当您选择下载时，会从 GitHub 下载匹配安装包，验证 <code>SHA256</code> 后交给您完成安装，不会静默替换。请求仅会暴露 IP 地址、通用 User-Agent 及请求的资源路径（下载路径包含版本、平台和架构），不上传截图、剪贴板内容或设备 ID。</li>
+            <li><strong>直装 / 便携版</strong>：自动更新检查默认<strong>关闭</strong>，您可以在 <strong>偏好设置 → 常规</strong> 中开启自动检查或随时手动检查。启用后，应用会在启动时及约每 24 小时在后台通过 HTTPS 检查 GitHub Releases 最新正式版；点击 <strong>安装更新</strong> 后，应用会自动从 GitHub 下载匹配更新包，验证 <code>Ed25519</code> 签名清单与文件 <code>SHA256</code>，随后就地升级并自动重启，无需手工下载或二次安装（视安装位置可能需要系统授权或可写目录，绝不未经点击静默安装）。请求仅会暴露 IP 地址、通用 User-Agent 及请求的资源路径（下载路径包含版本、平台和架构），不上传截图、剪贴板内容或设备 ID。</li>
             <li><strong>Mac App Store / Microsoft Store 构建</strong>：更新交由对应应用商店处理，不会请求 GitHub。</li>
           </ul>
         </details>
@@ -654,7 +654,7 @@
           <summary>How do software updates work? Does PinPaste silently auto-install or upload data?</summary>
           <p>PinPaste remains free, and its core workflow (snipping, annotation, pinning, and local OCR) runs 100% offline with zero telemetry:</p>
           <ul>
-            <li><strong>Direct / portable builds</strong>: Automatic update checks are <strong>off by default</strong>. You can enable them in <strong>Preferences → General</strong> or check manually anytime. When enabled, PinPaste checks GitHub Releases over HTTPS for the latest stable version on launch and roughly every 24 hours in the background. When you choose to download, it fetches the matching package from GitHub, verifies its <code>SHA256</code> checksum, and hands it to you to complete installation—no silent replacement. Requests expose your IP address, a generic User-Agent, and the requested resource path (including version, platform, and architecture for downloads), and never upload screenshots, clipboard contents, or device IDs.</li>
+            <li><strong>Direct / portable builds</strong>: Automatic update checks are <strong>off by default</strong>. You can enable them in <strong>Preferences → General</strong> or check manually anytime. When enabled, PinPaste checks GitHub Releases over HTTPS for the latest stable release on launch and roughly every 24 hours in the background. When you click <strong>Install Update</strong>, it automatically downloads the matching package from GitHub, verifies the <code>Ed25519</code>-signed manifest and file <code>SHA256</code> checksum, upgrades in place, and restarts automatically—no manual download or separate installer step (depending on the install location, system authorization or a writable directory may be required; it never installs without your click). Requests expose your IP address, a generic User-Agent, and the requested resource path (including version, platform, and architecture for downloads), and never upload screenshots, clipboard contents, or device IDs.</li>
             <li><strong>Mac App Store / Microsoft Store builds</strong>: Updates are managed by their respective stores and never contact GitHub.</li>
           </ul>
         </details>

@@ -44,34 +44,38 @@ Verify the live privacy and support URLs after deployment to pinpaste.top.
 
 ## Updates after 1.0.0
 
-Use a draft GitHub Release in leaker/pinpaste with a stable tag such as
-`v1.0.1`. Upload the verified packages with the original filenames. Confirm
-the GitHub asset sizes and SHA-256 digests match the signed-off local manifest
-before publishing as Latest. Missing assets or digests block downloads.
-The checksum checks file integrity against GitHub metadata. It does not
-replace publisher signing, Gatekeeper notarization or store verification.
+Publish a stable tag such as `v1.0.1` on leaker/pinpaste only after approval.
+Collect all twelve final artifacts in a single directory. Verify platform
+signatures and notarization first. Supply the notarized Developer ID app
+to `package-macos.sh --app-bundle` for distribution. Never publish ad hoc builds.
 
-Direct builds offer opt-in checks at startup and roughly every 24 hours,
-plus manual checks from the tray or General preferences. Downloads require
-a click. Quit the running app before opening the DMG, running the Windows
-installer, installing the Debian package or extracting a portable archive.
-The macOS ZIP also updates via DMG. Keep the Inno Setup marker directory
-`.pinpaste-installed` and the Debian package name and executable path stable.
+1. Run `packaging/sign-update.sh target/manifest/build-manifest.json` locally
+   with OpenSSL 3 after reviewing the final artifact hashes. Preserve the
+   signing key at `~/.local/share/pinpaste-signing/update.pem` in a secure
+   offline backup. Never commit or upload the key. The script checks that
+   the key matches the embedded public key. Rotation requires a transition
+   release signed by the old key before switching to the new key.
+2. Upload the original packages, unchanged `build-manifest.json` and detached
+   `build-manifest.json.sig` to a draft release. Confirm GitHub's SHA-256
+   digests and sizes before marking the release Latest. Do not reformat JSON.
+3. Test an installed older version. Click Install Update once. Verify that
+   the new build opens from the same location with its settings and backed-up
+   pins. Also test offline operation, failed signature checks and cancelled
+   system authorization. Automatic checks remain opt-in.
+
+macOS uses the signed app ZIP and swaps the entire app on a writable volume.
+Install outside disk images. Windows uses the Inno Setup installer in silent
+mode or exchanges the portable executable. Keep the installer marker directory
+`.pinpaste-installed`. Linux archives update the executable in a writable
+directory. Debian uses `pkexec` and `dpkg`, which require a graphical
+authorization agent. Keep the package name and /usr/bin/pinpaste stable.
 MSIX must keep AppxManifest.xml beside pinpaste.exe. Include
 `Contents/Resources/store-managed` in Mac App Store bundles before signing.
 Confirm both store variants hide direct checks and make no update requests.
 
-Run these explicit tests from the repository root. The first simulates an
-upgrade from 0.0.0 using the collected local files. The second contacts
-GitHub without downloading a package.
+Run the local archive and replacement rehearsals with the following command.
+It also queries the public GitHub Releases endpoint without installing anything.
 
 ```sh
-PINPASTE_RELEASE_DIR="$PWD/target/manifest" cargo test -p pinpaste-platform updates::tests::verify_candidate_matrix -- --ignored
-cargo test -p pinpaste-platform updates::tests::live_release_check -- --ignored --nocapture
+PINPASTE_RELEASE_DIR="$PWD/target/manifest" cargo test -p pinpaste-platform updates:: -- --include-ignored --nocapture
 ```
-
-For the first upgrade, also test on each OS from an installed older build.
-Check that the OS opens the correct download location, preserves its internet
-download warning where applicable, and retains preferences and pins after
-the user completes installation. Verify manual and scheduled checks with
-the network unavailable and with automatic checks disabled.
