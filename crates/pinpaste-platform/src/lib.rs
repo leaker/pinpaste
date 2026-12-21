@@ -5,6 +5,8 @@ pub mod hotkey;
 pub mod inspector;
 pub mod ocr;
 pub mod permission;
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
+pub mod sparkle;
 pub mod tray;
 pub mod updates;
 pub mod window_ext;

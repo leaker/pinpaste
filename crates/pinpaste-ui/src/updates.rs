@@ -1,4 +1,6 @@
 mod dialog;
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
+mod mac;
 
 use crate::{state::AppStore, toast::ToastManager};
 use gpui::{App, AsyncApp, BorrowAppContext, Global};
@@ -8,6 +10,10 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(crate) struct Updater {
     pub checking: bool,
+    sparkle: bool,
+    native_version: Option<String>,
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
+    native_wait: Option<gpui::Task<()>>,
     manual_check: bool,
     check_failed: bool,
     dialog: Option<gpui::WindowHandle<dialog::UpdateDialog>>,
@@ -67,8 +73,11 @@ pub fn sync_tray(cx: &mut App) {
     let update = state
         .available
         .as_ref()
-        .map(|u| pinpaste_platform::tray::UpdateMenu {
-            version: u.version().to_string(),
+        .map(|u| u.version().to_string())
+        .or_else(|| state.native_version.clone())
+        .map(|version| pinpaste_platform::tray::UpdateMenu {
+            native: state.sparkle,
+            version,
             installing: state.installing,
             cancellable: state.transfer.is_some() && !state.committing,
             waiting: state.waiting,
@@ -89,6 +98,8 @@ pub fn start(cx: &mut App, healthy: bool) {
     if !Channel::detect().direct() {
         return;
     }
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
+    let native = mac::start(cx);
     let pending = cx
         .global::<AppStore>()
         .config
@@ -136,10 +147,15 @@ pub fn start(cx: &mut App, healthy: bool) {
                 .await;
         cx.update(|cx| {
             cx.global_mut::<Updater>().automatic = automatic;
+            sync_preferences(cx);
             cx.refresh_windows();
         });
     })
     .detach();
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
+    if native {
+        return;
+    }
     cx.spawn(async move |cx: &mut AsyncApp| {
         let mut delay = Duration::from_secs(25);
         loop {
@@ -155,7 +171,23 @@ pub fn start(cx: &mut App, healthy: bool) {
     .detach();
 }
 
+pub fn sync_preferences(_cx: &mut App) {
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
+    if _cx.global::<Updater>().sparkle {
+        mac::configure(_cx);
+    }
+}
+
 pub fn check(cx: &mut App, manual: bool) {
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
+    if cx.global::<Updater>().sparkle {
+        if manual {
+            pinpaste_platform::sparkle::check();
+        } else {
+            sync_preferences(cx);
+        }
+        return;
+    }
     if !Channel::detect().direct() {
         return;
     }
@@ -318,6 +350,7 @@ pub fn defer(cx: &mut App, skip: bool) {
     cx.refresh_windows();
 }
 pub fn stop_automatic(cx: &mut App) {
+    sync_preferences(cx);
     if !cx.global::<Updater>().manual {
         cancel(cx);
     }
@@ -329,6 +362,11 @@ pub fn cancel(cx: &mut App) {
 }
 
 pub fn install(cx: &mut App) {
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
+    if cx.global::<Updater>().sparkle {
+        pinpaste_platform::sparkle::check();
+        return;
+    }
     let state = cx.global_mut::<Updater>();
     if state.transfer.is_some() {
         state.manual = true;
@@ -372,13 +410,19 @@ impl Session {
 }
 fn gate(cx: &App) -> Gate {
     let state = cx.global::<Updater>();
+    let cfg = &cx.global::<AppStore>().config.read(cx).config.general;
+    let cancelled = state.transfer.as_ref().is_none_or(|t| t.cancelled())
+        || (!state.manual && (!cfg.auto_check_updates || !cfg.auto_install_updates));
+    session(cx, cancelled).decision(state.manual)
+}
+
+fn session(cx: &App, cancelled: bool) -> Session {
+    let state = cx.global::<Updater>();
     let store = cx.global::<AppStore>();
     let cfg = &store.config.read(cx).config;
     let pins = store.pins.read(cx);
     Session {
-        cancelled: state.transfer.as_ref().is_none_or(|t| t.cancelled())
-            || (!state.manual
-                && (!cfg.general.auto_check_updates || !cfg.general.auto_install_updates)),
+        cancelled,
         active: ACTIVE.load(Ordering::Relaxed) > 0
             || store.snip.read(cx).update_busy()
             || pins.update_busy(cx)
@@ -392,7 +436,6 @@ fn gate(cx: &App) -> Gate {
             || (pins.total_pin_count() > 0
                 && !(cfg.pin.auto_backup_pins && cfg.pin.restore_pins_on_launch)),
     }
-    .decision(state.manual)
 }
 
 fn finish(cx: &mut App, failed: bool) {

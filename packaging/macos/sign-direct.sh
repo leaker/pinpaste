@@ -27,10 +27,14 @@ for arch in arm64 x64; do
     codesign --verify --deep --strict "$app"
     cpu=$arch
     if [[ "$cpu" == x64 ]]; then cpu=x86_64; fi
-    for path in MacOS/pinpaste Helpers/BinaryDelta Helpers/PinPasteRelaunch; do
+    for path in MacOS/pinpaste Frameworks/PinPasteUpdater.dylib Helpers/BinaryDelta Helpers/PinPasteRelaunch; do
         [[ $(lipo -archs "$app/Contents/$path") == "$cpu" ]]
     done
-    for item in "$app/Contents/Helpers/BinaryDelta" "$app/Contents/Helpers/PinPasteRelaunch" "$app"; do
+    frameworks="$app/Contents/Frameworks"
+    sparkle="$frameworks/Sparkle.framework/Versions/B"
+    for item in "$sparkle"/XPCServices/{Downloader,Installer}.xpc "$sparkle/Autoupdate" \
+        "$sparkle/Updater.app" "$frameworks/Sparkle.framework" "$frameworks/PinPasteUpdater.dylib" \
+        "$app/Contents/Helpers/BinaryDelta" "$app/Contents/Helpers/PinPasteRelaunch" "$app"; do
         codesign --force --options runtime --timestamp --sign "$identity" "$item"
         codesign --verify --strict -R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$item"
     done

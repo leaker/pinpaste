@@ -35,6 +35,7 @@ pub enum TrayAction {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct UpdateMenu {
+    pub native: bool,
     pub version: String,
     pub installing: bool,
     pub cancellable: bool,
@@ -121,7 +122,7 @@ fn build_tray_menu(
             if state.cancellable {
                 add(MENU_CANCEL, &st.cancel_update, true)?;
             }
-            if !state.installing {
+            if !state.installing && !state.native {
                 add(MENU_LATER, &st.later_update, true)?;
                 add(MENU_SKIP, &st.skip_update, true)?;
             }

@@ -1133,7 +1133,9 @@ impl SettingsWindowView {
                                         s.config.general.auto_install_updates =
                                             !s.config.general.auto_install_updates
                                     });
-                                    if !this.config.read(cx).config.general.auto_install_updates {
+                                    if this.config.read(cx).config.general.auto_install_updates {
+                                        crate::updates::sync_preferences(cx);
+                                    } else {
                                         crate::updates::stop_automatic(cx);
                                     }
                                 },

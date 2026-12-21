@@ -21,3 +21,20 @@ clang -arch "$arch" -mmacosx-version-min=13.0 -fobjc-arc -framework AppKit packa
 for tool in BinaryDelta PinPasteRelaunch; do
   codesign --force --options runtime --sign "${PINPASTE_SIGN_IDENTITY:--}" "$helpers/$tool"
 done
+
+frameworks="$app/Contents/Frameworks"
+mkdir -p "$frameworks"
+ditto "$tmp/Sparkle.framework" "$frameworks/Sparkle.framework"
+clang -arch "$arch" -mmacosx-version-min=13.0 -fobjc-arc -dynamiclib \
+  -F"$tmp" -framework Sparkle -framework AppKit -Wl,-rpath,@loader_path \
+  -install_name @rpath/PinPasteUpdater.dylib packaging/macos/sparkle.m \
+  -o "$frameworks/PinPasteUpdater.dylib"
+codesign --force --options runtime --sign "${PINPASTE_SIGN_IDENTITY:--}" "$frameworks/PinPasteUpdater.dylib"
+plist="$app/Contents/Info.plist"
+cpu=$arch
+if [[ "$cpu" == x86_64 ]]; then cpu=x64; fi
+pub=$(xxd -r -p crates/pinpaste-platform/src/update-public.hex | base64)
+plutil -replace SUPublicEDKey -string "$pub" "$plist"
+plutil -replace SUFeedURL -string "https://github.com/leaker/pinpaste/releases/latest/download/appcast-$cpu.xml" "$plist"
+plutil -replace SUEnableAutomaticChecks -bool NO "$plist"
+plutil -replace SUScheduledCheckInterval -integer 86400 "$plist"

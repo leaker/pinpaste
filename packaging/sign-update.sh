@@ -32,3 +32,4 @@ PY
 openssl pkeyutl -sign -rawin -inkey "$key" -in "$manifest" -out "$manifest.sig"
 openssl pkeyutl -verify -rawin -pubin -inkey <(openssl pkey -in "$key" -pubout) -sigfile "$manifest.sig" -in "$manifest"
 python3 -B packaging/site/stage_latest.py "$manifest"
+PINPASTE_UPDATE_KEY="$key" python3 -B packaging/macos/appcast.py "$manifest"

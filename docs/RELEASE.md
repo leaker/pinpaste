@@ -79,7 +79,8 @@ to `package-macos.sh --app-bundle` for distribution. Never publish ad hoc builds
    the key matches the embedded public key. Rotation requires a transition
    release signed by the old key before switching to the new key.
 2. Upload the original packages, unchanged `build-manifest.json` and detached
-   `build-manifest.json.sig` to a draft release. Confirm GitHub's SHA-256
+   `build-manifest.json.sig`, `appcast-arm64.xml` and `appcast-x64.xml` to a
+   draft release. Confirm GitHub's SHA-256
    digests and sizes before marking the release Latest. Do not reformat JSON.
 3. Test an installed older version. Click Install Update once. Verify that
    the new build opens from the same location with its settings and backed-up
@@ -105,12 +106,27 @@ PINPASTE_RELEASE_DIR="$PWD/target/manifest" cargo test -p pinpaste-platform upda
 
 ## Update rehearsal and deltas
 
-The direct Mac bundle includes Sparkle 2.11 BinaryDelta and the native
-PinPasteRelaunch helper. Install both before signing the parent app using
-`PINPASTE_SIGN_IDENTITY` and `bash packaging/macos/update-tools.sh APP arm64`
-(or x86_64). Keep both out of the Mac App Store bundle. Run
-`bash packaging/macos/test-relaunch.sh` on a logged-in Mac to test successful
-launch and recovery when the new application exits before acknowledging.
+The direct Mac app embeds Sparkle 2.11.0. Increment `CFBundleVersion` in
+`assets/platform/macos/Info.plist` for every new build. Sparkle compares this
+number, even when the marketing version changes. The store build number is
+managed separately in `packaging/store/mac-build-number`.
+
+Run `bash packaging/store/mac-local.sh` then `bash packaging/macos/sign-direct.sh`.
+The first stages the framework and bridge, the second signs nested code before
+the parent. The sandboxed Mac App Store build must contain neither the updater
+nor its feed URL. Keep the signed JSON manifest and legacy helpers for users
+upgrading from 1.0.1 and earlier. Sparkle reads the architecture-specific
+appcast from GitHub Releases Latest. Always publish both feeds together with
+their signed ZIPs and any referenced deltas before switching Latest.
+
+On a logged-in Mac, run `bash packaging/macos/test-sparkle.sh` for a loopback
+test with an ephemeral signing key and disposable app. It checks rejection of
+a modified archive, silent installation, and one-click manual installation
+through the native dialog, including relaunch acknowledgement. Run
+`bash packaging/macos/test-relaunch.sh` for the legacy recovery path.
+Also check the current-version alert and defer restart during a capture.
+Sparkle may apply a staged update on normal quit even if an automatic restart
+has been deferred.
 
 For Windows and Linux follow [the delta guide](delta-updates.md) before
 signing the combined manifest. Run the generic generator first and keep

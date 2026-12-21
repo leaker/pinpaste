@@ -5,6 +5,8 @@ cd "$(dirname "$0")/../.."
 profile=${PINPASTE_MAS_PROFILE:-"$HOME/.local/share/pinpaste-signing/PinPaste.provisionprofile"}
 src=target/candidates/universal/PinPaste.app
 [[ -f "$src/Contents/Resources/store-managed" && ! -d "$src/Contents/Helpers" ]]
+[[ ! -e "$src/Contents/Frameworks/Sparkle.framework" && ! -e "$src/Contents/Frameworks/PinPasteUpdater.dylib" ]]
+if plutil -extract SUFeedURL raw "$src/Contents/Info.plist" >/dev/null 2>&1; then exit 1; fi
 codesign --verify --deep --strict "$src"
 archs=$(lipo -archs "$src/Contents/MacOS/pinpaste")
 [[ "$archs" == "x86_64 arm64" || "$archs" == "arm64 x86_64" ]]
