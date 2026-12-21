@@ -785,3 +785,29 @@ main details p {
 article {
   scroll-margin-top: 2rem;
 }
+.packages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 16px;
+  margin-top: 28px;
+  text-align: start;
+}
+.packages article {
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--card);
+}
+.packages h3, .packages h4 { margin: 0; }
+.packages h4 { margin-top: 18px; color: var(--muted); }
+#downloads .packages a {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.packages small { white-space: nowrap; color: var(--muted); }
+#downloads .packages p { font-size: .9rem; margin: 14px 0 0; }

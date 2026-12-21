@@ -1,0 +1,18 @@
+default_platform(:mac)
+
+platform :mac do
+  private_lane :connect do
+    app_store_connect_api_key(
+      key_id: ENV.fetch("ASC_KEY_ID"),
+      issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+      key_filepath: File.expand_path(ENV.fetch("ASC_KEY_PATH"))
+    )
+  end
+
+  lane :check_record do
+    connect
+    app = Spaceship::ConnectAPI::App.find("top.pinpaste.app")
+    UI.user_error!("Missing App Store Connect record for top.pinpaste.app") unless app
+    UI.success("Found PinPaste App Store Connect record")
+  end
+end

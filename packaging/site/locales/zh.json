@@ -72,5 +72,9 @@
   "webText": "本网站使用 Cloudflare 提供页面服务。当你选择语言或关闭推荐提示时，站点会在当前浏览器中保存你的语言选择，清除站点数据即可重置。浏览器语言仅用于推荐对应的语言版本。官网还使用 Cloudflare Web Analytics 统计访问量和页面性能。",
   "contact": "疑问与反馈",
   "contactText": "如对隐私政策或使用支持有疑问，请通过项目的 Issue 跟踪页面反馈。请勿发布敏感数据。",
-  "escape": "解除所有贴图的鼠标穿透（全局）"
+  "escape": "解除所有贴图的鼠标穿透（全局）",
+  "download": "下载 PinPaste",
+  "installer": "安装版",
+  "portable": "便携版",
+  "unsigned": "Windows 版暂未签名，打开时系统可能提示发布者未知。"
 }

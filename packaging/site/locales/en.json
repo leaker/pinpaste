@@ -72,5 +72,9 @@
   "webText": "This site uses Cloudflare to serve pages. It saves your language choice in this browser when you select a language or dismiss the suggestion. Clear site data to forget it. The browser language is used only to suggest a translation. Cloudflare Web Analytics also measures visits and page performance on this website.",
   "contact": "Questions and feedback",
   "contactText": "For questions about privacy or support, use the project issue tracker. Do not post sensitive data.",
-  "escape": "Disable click-through on all pins (global)"
+  "escape": "Disable click-through on all pins (global)",
+  "download": "Download PinPaste",
+  "installer": "Installer",
+  "portable": "Portable",
+  "unsigned": "Both Windows builds are unsigned. Windows may show an unknown publisher warning."
 }

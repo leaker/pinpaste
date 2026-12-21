@@ -72,5 +72,9 @@
   "webText": "Diese Website verwendet Cloudflare zur Auslieferung der Seiten. Ihre Sprachauswahl wird in diesem Browser gespeichert, wenn Sie eine Sprache auswählen oder den Hinweis schließen. Löschen Sie die Website-Daten, um die Einstellung zurückzusetzen. Die Browsersprache wird nur verwendet, um eine Übersetzung vorzuschlagen. Die Website misst mit Cloudflare Web Analytics auch Besuche und Seitenleistung.",
   "contact": "Fragen und Feedback",
   "contactText": "Für Fragen zum Datenschutz oder Support nutzen Sie bitte den Issue-Tracker des Projekts. Veröffentlichen Sie keine sensiblen Daten.",
-  "escape": "Durchklicken für alle Pins deaktivieren (global)"
+  "escape": "Durchklicken für alle Pins deaktivieren (global)",
+  "download": "PinPaste herunterladen",
+  "installer": "Installer",
+  "portable": "Portabel",
+  "unsigned": "Beide Windows-Versionen sind unsigniert. Windows kann vor einem unbekannten Herausgeber warnen."
 }

@@ -72,5 +72,9 @@
   "webText": "Questo sito utilizza Cloudflare per servire le pagine. Salva la tua scelta della lingua in questo browser quando selezioni una lingua o chiudi il suggerimento. Cancella i dati del sito per rimuoverla. La lingua del browser viene usata solo per suggerire una traduzione. Questo sito usa anche Cloudflare Web Analytics per misurare le visite e le prestazioni delle pagine.",
   "contact": "Domande e feedback",
   "contactText": "Per domande sulla privacy o richieste di supporto, usa il tracker dei problemi del progetto. Non pubblicare dati sensibili.",
-  "escape": "Disattiva il passaggio dei clic su tutti gli elementi fissati (globale)"
+  "escape": "Disattiva il passaggio dei clic su tutti gli elementi fissati (globale)",
+  "download": "Scarica PinPaste",
+  "installer": "Programma di installazione",
+  "portable": "Portatile",
+  "unsigned": "Le versioni per Windows non sono firmate. Windows potrebbe indicare che l’autore è sconosciuto."
 }

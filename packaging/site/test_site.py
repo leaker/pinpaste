@@ -54,6 +54,25 @@ def make_synthetic_manifest(
 
 
 class LocaleParityTests(unittest.TestCase):
+    def test_published_downloads_in_every_language(self):
+        import render
+
+        _, packages = build_site.load_and_validate_manifest(
+            SCRIPT_DIR / "published/build-manifest.json",
+            expected_workspace_version=render.VERSION,
+            require_signature=True,
+            public_key_hex_path=render.ROOT / "crates/pinpaste-platform/src/update-public.hex",
+        )
+        for lang, text in render.catalog().items():
+            with self.subTest(lang=lang):
+                html = render.downloads(text, packages)
+                self.assertIn(text["unsigned"], html)
+                self.assertNotIn(text["soon"], html)
+                base = f"{render.REPO}/releases/download/v{render.VERSION}/"
+                for item in packages:
+                    self.assertEqual(html.count(base + item.filename + '"'), 1)
+                self.assertIn(base + "SHA256SUMS.txt", html)
+
     def test_app_and_packages_match_site_languages(self):
         root = SCRIPT_DIR.parents[1]
         languages = json.loads((SCRIPT_DIR / "languages.json").read_text(encoding="utf-8"))

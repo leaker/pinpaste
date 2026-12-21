@@ -1,0 +1,76 @@
+{
+  "name": "PinPaste",
+  "version": "1.0.0",
+  "artifacts": [
+    {
+      "filename": "PinPaste-1.0.0-linux-arm64.AppImage",
+      "size_bytes": 14154248,
+      "sha256": "2a8dc54f06927db9f5d0cf49a32d478536fb67edda5ab6356af10fdc9548b47c"
+    },
+    {
+      "filename": "PinPaste-1.0.0-linux-x64.AppImage",
+      "size_bytes": 14965240,
+      "sha256": "78efa72cf1fc40386656a5b3b1b3ad75e614c07d23fd2892e2a58f85960ed99b"
+    },
+    {
+      "filename": "PinPaste-1.0.0-macos-arm64.app.zip",
+      "size_bytes": 9171646,
+      "sha256": "ff38cf2565d872f7a2e1b06f315290042697de2644c6be5bc530de5954fa3c6e"
+    },
+    {
+      "filename": "PinPaste-1.0.0-macos-arm64.dmg",
+      "size_bytes": 9218605,
+      "sha256": "90df00a278297d2984162cfa808f7babb2a515d2c0d25e7c4505545f098eaa24"
+    },
+    {
+      "filename": "PinPaste-1.0.0-macos-x64.app.zip",
+      "size_bytes": 10106345,
+      "sha256": "75b709e35e49049ac0bf9a3227d618a4f4211371bbceb7aace5d009baa0c5603"
+    },
+    {
+      "filename": "PinPaste-1.0.0-macos-x64.dmg",
+      "size_bytes": 10190887,
+      "sha256": "cb09a3a020ae14a03d80130971cbb27b0833a80a155a6ced387244bb14f38491"
+    },
+    {
+      "filename": "PinPaste-1.0.0-windows-arm64-portable.zip",
+      "size_bytes": 8178079,
+      "sha256": "64adee28ac60671a6fb915e92ae329fd2cb8d8accf29fcb6fcebbc0b97080db3"
+    },
+    {
+      "filename": "PinPaste-1.0.0-windows-arm64-setup.exe",
+      "size_bytes": 7467947,
+      "sha256": "1dba0fb1df27954f0c2d6c0a58d8f15af4403ec1be0c1383991e14b696aade82"
+    },
+    {
+      "filename": "PinPaste-1.0.0-windows-x64-portable.zip",
+      "size_bytes": 8440783,
+      "sha256": "d6e15c501432f7a2b83b3459a59729fa9f9d5bff1891df10265ef967c78260a1"
+    },
+    {
+      "filename": "PinPaste-1.0.0-windows-x64-setup.exe",
+      "size_bytes": 7803046,
+      "sha256": "f81faf435653ac6093657b121f66c9496d129e448a0e22f6c74d57c38caff5b7"
+    },
+    {
+      "filename": "pinpaste-1.0.0-linux-arm64.tar.gz",
+      "size_bytes": 14419768,
+      "sha256": "e81aadf1f23f3dc74de3385ca9757b15dfedbd1ac5ccd158ce49e5127838d3b2"
+    },
+    {
+      "filename": "pinpaste-1.0.0-linux-x64.tar.gz",
+      "size_bytes": 15306182,
+      "sha256": "f511305d600f08dbb30e0acc20e0a49fd44c103c5065d57f7ccdcbc0a34cf398"
+    },
+    {
+      "filename": "pinpaste_1.0.0_amd64.deb",
+      "size_bytes": 11232262,
+      "sha256": "0b5edfbe34adca8fc26fd6a15f5d784c7a262b1bd0c426849af14d5c6d1bbdfa"
+    },
+    {
+      "filename": "pinpaste_1.0.0_arm64.deb",
+      "size_bytes": 10719810,
+      "sha256": "2972593a0c644edf982bd5b4d2787e34809b0570c171709b2a33f4c850d202ec"
+    }
+  ]
+}

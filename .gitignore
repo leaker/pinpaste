@@ -12,3 +12,7 @@ __pycache__/
 
 /.cloudflare/
 /node_modules/
+
+/fastlane/.env
+/fastlane/report.xml
+/fastlane/README.md

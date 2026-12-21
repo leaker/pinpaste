@@ -56,17 +56,40 @@ def downloads(t, packages):
     links = [
         f'<a class="primary" href="{url}">{label}</a>' for label, url in stores.items()
     ]
-    for item in packages:
-        name = escape(item.filename)
-        url = f"{REPO}/releases/download/v{VERSION}/{name}"
-        links.append(
-            f'<p><a download href="{url}">{name}</a> · {release.format_size(item.size_bytes)}'
-            f"<br><code>SHA-256 {item.sha256}</code></p>"
-        )
+    if packages:
+        base = f"{REPO}/releases/download/v{VERSION}"
+        links.append('<div class="packages">')
+        for os_id, title in [("macos", "macOS"), ("windows", "Windows"), ("linux", "Linux")]:
+            links.append(f'<article><h3>{title}</h3>')
+            for arch in ("x64", "arm64"):
+                cpu = "ARM64" if arch == "arm64" else "x64"
+                if os_id == "macos":
+                    cpu = "Apple silicon" if arch == "arm64" else "Intel"
+                links.append(f"<h4>{cpu}</h4>")
+                for item in packages:
+                    if (item.spec.platform, item.spec.arch) != (os_id, arch):
+                        continue
+                    name = escape(item.filename)
+                    label = next(label for suffix, label in [
+                        ("setup.exe", t["installer"]), ("portable.zip", t["portable"]),
+                        (".dmg", "DMG"), (".app.zip", "ZIP"), (".deb", "DEB"),
+                        (".AppImage", "AppImage"), (".tar.gz", "tar.gz"),
+                    ] if name.endswith(suffix))
+                    links.append(
+                        f'<a download href="{base}/{name}" aria-label="{title} {cpu} {label}">'
+                        f'{label} <small>{release.format_size(item.size_bytes)}</small></a>'
+                    )
+            if os_id == "windows":
+                links.append(f'<p>{t["unsigned"]}</p>')
+            links.append("</article>")
+        links.append(f'</div><a href="{base}/SHA256SUMS.txt">SHA-256</a>')
     return "".join(links) or f"<p>{t['soon']}</p>"
 
 
 def content(lang, page, t, media, packages):
+    if packages:
+        t = {**t, "get": f'{t["download"]} v{VERSION}'}
+
     def section(key, body=None):
         return f"<section><h2>{t[key]}</h2><p>{t[body or key + 'Text']}</p></section>"
 
@@ -179,11 +202,13 @@ VERSION = release.read_workspace_version(ROOT)
 def main():
     texts = catalog()
     packages = []
-    if manifest := os.environ.get("PINPASTE_SITE_MANIFEST"):
+    manifest = os.environ.get("PINPASTE_SITE_MANIFEST")
+    published = HERE / "published" / "build-manifest.json"
+    if manifest or published.is_file():
         _, packages = release.load_and_validate_manifest(
-            Path(manifest),
+            Path(manifest) if manifest else published,
             expected_workspace_version=VERSION,
-            verify_files=True,
+            verify_files=bool(manifest),
             require_signature=True,
             public_key_hex_path=ROOT / "crates/pinpaste-platform/src/update-public.hex",
         )

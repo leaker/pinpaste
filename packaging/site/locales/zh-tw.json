@@ -72,5 +72,9 @@
   "webText": "本網站使用 Cloudflare 提供頁面服務。當你選擇語言或關閉語言建議時，網站會在目前瀏覽器中儲存你的語言選擇，清除網站資料即可重設。瀏覽器語言僅用於建議對應的翻譯版本。官網也使用 Cloudflare Web Analytics 統計瀏覽量及網頁效能。",
   "contact": "疑問與意見回饋",
   "contactText": "若對隱私權或使用支援有疑問，請使用專案的 Issue 追蹤頁面。請勿張貼敏感資料。",
-  "escape": "解除所有貼圖的滑鼠穿透（全域）"
+  "escape": "解除所有貼圖的滑鼠穿透（全域）",
+  "download": "下載 PinPaste",
+  "installer": "安裝版",
+  "portable": "免安裝版",
+  "unsigned": "Windows 版尚未簽署，開啟時系統可能提示發行者不明。"
 }
