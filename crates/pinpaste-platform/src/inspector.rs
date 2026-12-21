@@ -3,6 +3,7 @@ use pinpaste_core::snip::DetectedElement;
 
 use crate::PlatformResult;
 
+pub const PIN_MENU_TITLE: &str = "PinPaste — Pin Menu";
 pub const TOAST_WINDOW_TITLE: &str = "PinPaste — Toast";
 
 pub trait WindowInspector: Send + Sync {
@@ -116,7 +117,7 @@ fn list_windows_via_xcap(own_pid: u32) -> PlatformResult<Vec<DetectedElement>> {
         let bounds_logical = LogicalRect::new(x as f32, y as f32, w as f32, h as f32);
 
         let title = win.title().unwrap_or_default();
-        if pid == own_pid && title == TOAST_WINDOW_TITLE {
+        if pid == own_pid && matches!(title.as_str(), TOAST_WINDOW_TITLE | PIN_MENU_TITLE) {
             continue;
         }
         let z_order = out.len() as i32;

@@ -487,6 +487,13 @@ pub fn set_window_frame_global(handle: RawWindowHandle, bounds: LogicalRect) -> 
     Ok(())
 }
 
+/// Keep the drag source above ordinary windows but below modal panels.
+pub fn float_permission_guide(handle: RawWindowHandle) -> PlatformResult<()> {
+    let (_, window) = ns_view_and_window(handle)?;
+    window.setLevel(3);
+    Ok(())
+}
+
 pub fn set_always_on_top(handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
     let (_, window) = ns_view_and_window(handle)?;
     window.setLevel(if enabled {
@@ -592,8 +599,12 @@ pub fn capture_display_bgra(display_id: CGDirectDisplayID) -> PlatformResult<Bgr
 // The snapshot precedes overlay creation. Preferences and visible pins are
 // part of the frozen desktop, even though they belong to the capture process.
 fn selectable_window_layer(layer: i32, pid: u32, own_pid: u32) -> bool {
-    // AppKit normal, floating and modal panel levels, plus PinPaste's own pins.
-    matches!(layer, 0 | 3 | 8) || (pid == own_pid && layer == NS_FLOATING_WINDOW_LEVEL as i32)
+    // Include utility panels, the Dock, menu/status bars and pop-up menus
+    // before resolving AX hits against the window underneath.
+    if pid == own_pid {
+        return matches!(layer, 0 | 3 | 8) || layer == NS_FLOATING_WINDOW_LEVEL as i32;
+    }
+    matches!(layer, 0 | 3 | 8 | 19 | 20 | 24..=26 | 101)
 }
 
 /// Fast single-call macOS window inspection (< 1ms) returning normal visible windows
@@ -655,6 +666,11 @@ pub fn list_visible_windows(own_pid: u32) -> PlatformResult<Vec<DetectedElement>
             y: bounds.origin.y + bounds.size.height * 0.5,
         };
         let display_id = display_id_at_cg_point(center);
+        // WindowServer can report the Dock as a transparent display-sized
+        // surface with alpha 1. Treating that as a target masks every app.
+        if matches!(layer, 20 | 24 | 25) && bounds == CGDisplayBounds(display_id) {
+            continue;
+        }
         let z_order = out.len() as i32;
 
         out.push(DetectedElement {
@@ -1407,7 +1423,10 @@ mod tests {
             own,
             own
         ));
-        assert!(!selectable_window_layer(25, 101, own));
+        for layer in [19, 20, 24, 25, 26, 101] {
+            assert!(selectable_window_layer(layer, 101, own));
+        }
+        assert!(!selectable_window_layer(1000, 101, own));
     }
 
     #[test]

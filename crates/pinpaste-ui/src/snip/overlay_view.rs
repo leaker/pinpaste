@@ -1361,10 +1361,7 @@ impl SnipOverlayView {
                 {
                     return;
                 }
-                if session.cursor_pos != pos {
-                    this.schedule_ui_hit_test(cx);
-                    return;
-                }
+                let moved = session.cursor_pos != pos;
                 let control = hit
                     .and_then(|el| match parent {
                         Some((_, win)) => el.bounds_logical.intersect(win),
@@ -1373,11 +1370,14 @@ impl SnipOverlayView {
                     .filter(|rect| rect.width >= 12. && rect.height >= 12. && rect.contains(pos));
                 this.session.update(cx, |s, cx| {
                     let previous = s.active_hover_rect;
-                    s.set_hovered_control(control);
+                    s.apply_control_probe(pos, control);
                     if previous != s.active_hover_rect {
                         cx.notify();
                     }
                 });
+                if moved {
+                    this.schedule_ui_hit_test(cx);
+                }
             });
         })
         .detach();

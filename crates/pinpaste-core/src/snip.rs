@@ -1353,6 +1353,21 @@ impl SnipSession {
         self.text_draft = None;
     }
 
+    /// Apply a delayed hit only while its window and control still cover the cursor.
+    /// A miss at an old position says nothing about the current position.
+    pub fn apply_control_probe(&mut self, sampled: LogicalPoint, bounds: Option<LogicalRect>) {
+        if self.phase != SnipPhase::HoverDetect {
+            return;
+        }
+        if sampled != self.cursor_pos
+            && (!bounds.is_some_and(|rect| rect.contains(self.cursor_pos))
+                || self.topmost_window_at(sampled) != self.topmost_window_at(self.cursor_pos))
+        {
+            return;
+        }
+        self.set_hovered_control(bounds);
+    }
+
     pub fn set_hovered_control(&mut self, bounds: Option<LogicalRect>) {
         let parent = self.topmost_window_at(self.cursor_pos);
         self.hovered_control = bounds.map(|rect| HoveredControl { parent, rect });
@@ -2431,10 +2446,14 @@ mod tests {
         let control = LogicalRect::new(10., 10., 80., 30.);
         let mut s = SnipSession::new(1, vec![], vec![window(back, 1), window(front, 0)]);
         s.update_hover(LogicalPoint::new(20., 20.));
-        s.set_hovered_control(Some(control));
+        let sample = s.cursor_pos;
         s.update_hover(LogicalPoint::new(21., 20.));
+        s.apply_control_probe(sample, Some(control));
+        assert_eq!(s.active_hover_rect, Some(control));
+        s.apply_control_probe(sample, None);
         assert_eq!(s.active_hover_rect, Some(control));
         s.update_hover(LogicalPoint::new(55., 20.));
+        s.apply_control_probe(sample, Some(control));
         assert_eq!(s.active_hover_rect, Some(front));
         s.snap_to_windows = false;
         s.update_hover(LogicalPoint::new(20., 20.));

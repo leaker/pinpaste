@@ -25,6 +25,9 @@ pub fn run_application(on_ready: impl FnOnce(&mut App) + 'static) {
         let Some(store) = cx.try_global::<crate::state::AppStore>() else {
             return;
         };
+        if crate::state::AppStore::permission_open_pending(cx) {
+            return;
+        }
         if let Some(handle) = store.permission_window
             && let Ok(view) = handle.read(cx)
         {

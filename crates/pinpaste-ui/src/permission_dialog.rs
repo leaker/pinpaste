@@ -14,9 +14,8 @@ use crate::state::{AppServices, AppStore};
 use crate::theme::ThemePalette;
 
 pub(crate) fn should_offer_accessibility(config: &pinpaste_core::config::AppConfig) -> bool {
-    config.general.check_permissions_on_start
-        && config.snip.auto_detect_ui_elements
-        && !config.general.accessibility_guide_seen
+    // Startup is gated by the caller. A user-initiated recording grant can also lead here.
+    config.snip.auto_detect_ui_elements && !config.general.accessibility_guide_seen
 }
 
 // Only offer the running application, never a development executable or a
@@ -145,6 +144,18 @@ impl PermissionDialogView {
         }
     }
 
+    fn acknowledge_guide(kind: PermissionKind, cx: &mut gpui::App) {
+        if kind == PermissionKind::Accessibility {
+            let config = cx.global::<AppStore>().config.clone();
+            config.update(cx, |store, _| {
+                if !store.config.general.accessibility_guide_seen {
+                    store.config.general.accessibility_guide_seen = true;
+                    store.save();
+                }
+            });
+        }
+    }
+
     fn close_self(window: &mut Window, cx: &mut gpui::App) {
         gpui_compat::close_windows_deferred(vec![window.window_handle()], cx);
     }
@@ -180,6 +191,7 @@ impl Render for PermissionDialogView {
                     if let Some(settings) = store.settings_window {
                         let _ = settings.update(cx, |view, _, cx| view.refresh_permissions(cx));
                     }
+                    Self::acknowledge_guide(kind, cx);
                     Self::close_self(window, cx);
                     if was_denied && kind == PermissionKind::ScreenRecording {
                         AppStore::offer_accessibility_guide(cx);
@@ -294,7 +306,8 @@ impl Render for PermissionDialogView {
                             .bg(palette.surface)
                             .text_color(palette.text_secondary)
                             .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                Self::acknowledge_guide(kind, cx);
                                 Self::close_self(window, cx);
                             })
                             .child(dlg.later),
@@ -308,22 +321,24 @@ impl Render for PermissionDialogView {
                             .bg(palette.accent)
                             .text_color(palette.accent_text)
                             .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
                                 // Keep the drag source visible when System Settings comes forward.
-                                let platform = Arc::clone(&cx.global::<AppServices>().platform);
+                                #[cfg(target_os = "macos")]
                                 gpui_compat::schedule_native_window_op(
-                                    window.window_handle(),
+                                    _window.window_handle(),
                                     cx,
                                     move |raw| {
-                                        let _ = platform.window_ext.set_always_on_top(raw, true);
+                                        let _ = pinpaste_platform::macos::float_permission_guide(raw);
                                     },
                                 );
                                 let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
                                 // Native prompts can run a nested event loop. Release the GPUI
                                 // borrow before calling into AppKit.
-                                cx.spawn(async move |_| {
+                                cx.spawn(async move |cx| {
                                     if let Err(err) = permissions.request_or_open_settings(kind) {
                                         tracing::warn!(%err, ?kind, "failed to open permission settings");
+                                    } else {
+                                        cx.update(|cx| Self::acknowledge_guide(kind, cx));
                                     }
                                 }).detach();
                             })
@@ -338,7 +353,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn optional_guide_respects_startup_and_snap_preferences() {
+    fn optional_guide_after_recording_grant_respects_snap_preferences() {
         let mut config = pinpaste_core::config::AppConfig::default();
         config.snip.auto_detect_ui_elements = true;
         assert!(should_offer_accessibility(&config));
@@ -346,7 +361,7 @@ mod tests {
         assert!(!should_offer_accessibility(&config));
         config.general.accessibility_guide_seen = false;
         config.general.check_permissions_on_start = false;
-        assert!(!should_offer_accessibility(&config));
+        assert!(should_offer_accessibility(&config));
         config.general.check_permissions_on_start = true;
         config.snip.auto_detect_ui_elements = false;
         assert!(!should_offer_accessibility(&config));

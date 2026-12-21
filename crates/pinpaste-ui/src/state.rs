@@ -121,6 +121,12 @@ impl AppStore {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn permission_open_pending(cx: &App) -> bool {
+        cx.try_global::<OpeningWindows>()
+            .is_some_and(|pending| pending.permission.is_some())
+    }
+
     pub(crate) fn show_permission_guide(kind: PermissionKind, cx: &mut App) {
         if let Some(requested) = &mut cx.default_global::<OpeningWindows>().permission {
             *requested = kind;
@@ -189,15 +195,6 @@ impl AppStore {
                 #[cfg(target_os = "macos")]
                 cx.set_activation_policy(gpui::ActivationPolicy::Regular);
                 cx.activate(true);
-                if kind == PermissionKind::Accessibility {
-                    let config = cx.global::<AppStore>().config.clone();
-                    config.update(cx, |store, _| {
-                        if !store.config.general.accessibility_guide_seen {
-                            store.config.general.accessibility_guide_seen = true;
-                            store.save();
-                        }
-                    });
-                }
             });
         })
         .detach();
@@ -723,7 +720,6 @@ impl SnipCoordinator {
         let detect_windows = snip.auto_detect_windows
             || (cfg!(all(target_os = "macos", not(feature = "mas")))
                 && snip.auto_detect_ui_elements);
-        let initial_cursor = platform.cursor_position();
         let own_pid = std::process::id();
 
         cx.spawn(async move |cx: &mut AsyncApp| {
@@ -774,14 +770,7 @@ impl SnipCoordinator {
             match result {
                 Ok((displays, windows, prebuilt_images)) => {
                     cx.update(|cx| {
-                        Self::open_overlays(
-                            entity.clone(),
-                            displays,
-                            windows,
-                            prebuilt_images,
-                            initial_cursor,
-                            cx,
-                        );
+                        Self::open_overlays(entity.clone(), displays, windows, prebuilt_images, cx);
                     });
                 }
                 Err(err) => {
@@ -823,7 +812,6 @@ impl SnipCoordinator {
         displays: Vec<pinpaste_core::snip::CapturedDisplay>,
         windows: Vec<pinpaste_core::snip::DetectedElement>,
         mut prebuilt_images: HashMap<DisplayId, Arc<gpui::RenderImage>>,
-        initial_cursor: Option<LogicalPoint>,
         cx: &mut App,
     ) {
         if displays.is_empty() {
@@ -837,6 +825,8 @@ impl SnipCoordinator {
             .map(|d| (d.monitor.clone(), d.frame.clone()))
             .collect();
 
+        // Capture and image preparation may span several pointer events.
+        let initial_cursor = cx.global::<AppServices>().platform.cursor_position();
         let active_display_id = initial_cursor
             .and_then(|cursor| {
                 monitors_and_frames
@@ -1472,6 +1462,7 @@ impl PinManager {
         let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
         let mgr_weak = entity.downgrade();
         let open_task = cx.open_window(options, move |window, cx| {
+            window.set_window_title(pinpaste_platform::inspector::PIN_MENU_TITLE);
             cx.new(|cx| {
                 PinContextMenuView::new(pin_id, pin_entity, mgr_weak, is_annotating, window, cx)
             })
