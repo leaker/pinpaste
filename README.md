@@ -2,7 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A free, lightweight, local-first screenshot, annotation, and always-on-top pin tool built with Rust and GPUI.
+Need to see an error message while you fix the code? Press **F1** to capture the relevant lines, then **⌘+T** or **Ctrl+T** to pin them beside your editor. Already copied the error? Press **F3** to pin the text.
+
+PinPaste is a free, open-source screenshot tool built with Rust and GPUI. Capture, annotation and pinning run on your device.
 
 ## Installation
 
