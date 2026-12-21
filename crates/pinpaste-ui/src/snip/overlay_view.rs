@@ -1110,10 +1110,13 @@ impl SnipOverlayView {
                 });
             } else if has_selection {
                 self.ensure_focused(window, cx);
+                let cursor = self.to_global_point(event.position);
                 self.session.update(cx, |s, cx| {
+                    s.cursor_pos = cursor;
                     s.clear_selection();
                     cx.notify();
                 });
+                self.maybe_probe_control(cx);
             } else {
                 let coord = cx.global::<AppStore>().snip.clone();
                 SnipCoordinator::cancel_snip(coord, cx);

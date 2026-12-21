@@ -1607,6 +1607,13 @@ impl SnipSession {
             }
         }
 
+        // Clicks can arrive without a preceding move, and editing does not track
+        // hover targets. Never reuse a control from the previous selection.
+        if self.phase != SnipPhase::HoverDetect {
+            self.hovered_control = None;
+        }
+        self.refresh_hover(self.topmost_window_at(start));
+
         // Starting a fresh selection resets any previous annotations and per-snip counters.
         self.commit_text_draft();
         self.polyline_building = false;
@@ -1897,6 +1904,7 @@ impl SnipSession {
         self.step_counter = 1;
         self.annotations = AnnotationLayer::default();
         self.phase = SnipPhase::HoverDetect;
+        self.set_hovered_control(None);
     }
 
     /// Select a full rectangle directly (e.g., Cmd/Ctrl+A to capture an entire monitor),
@@ -2366,6 +2374,46 @@ pub struct SnipHistoryEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn two_window_session() -> SnipSession {
+        let windows = [0, 1].map(|i| DetectedElement {
+            bounds_logical: LogicalRect::new(i as f32 * 300., 0., 250., 200.),
+            display_id: DisplayId(1),
+            z_order: i,
+            kind: DetectedKind::Window {
+                pid: 42,
+                title: String::new(),
+            },
+        });
+        let mut s = SnipSession::new(1, vec![], windows.to_vec());
+        let p = LogicalPoint::new(20., 20.);
+        s.update_hover(p);
+        s.set_hovered_control(Some(LogicalRect::new(10., 10., 30., 30.)));
+        s.begin_drag(p);
+        s.finish_drag();
+        s
+    }
+
+    #[test]
+    fn reselect_click_uses_current_window_without_another_mouse_move() {
+        let mut s = two_window_session();
+        let next = LogicalPoint::new(350., 50.);
+        s.update_hover(next);
+        s.begin_drag(next);
+        s.finish_drag();
+        assert_eq!(s.selection, Some(s.detected_windows[1].bounds_logical));
+    }
+
+    #[test]
+    fn reselect_after_clear_drops_the_old_control() {
+        let mut s = two_window_session();
+        s.update_hover(LogicalPoint::new(350., 50.));
+        s.clear_selection();
+        assert_eq!(
+            s.active_hover_rect,
+            Some(s.detected_windows[1].bounds_logical)
+        );
+    }
 
     #[test]
     fn control_snap_survives_small_moves_and_respects_window_occlusion() {
