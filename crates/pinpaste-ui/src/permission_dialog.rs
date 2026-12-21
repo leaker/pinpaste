@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AppContext, BorrowAppContext, Context, CursorStyle, ExternalDragPayload, FileDragPaths,
@@ -115,7 +116,8 @@ impl Render for DragPreview {
 /// permission is missing on startup or capture trigger.
 pub struct PermissionDialogView {
     status: PermissionState,
-    ime_suppressed: bool,
+    // Dropping the view cancels both the timer and its pending check.
+    permission_watch: Option<gpui::Task<()>>,
     app_drag: Option<AppDrag>,
 }
 
@@ -130,7 +132,7 @@ impl PermissionDialogView {
             .check(PermissionKind::ScreenRecording);
         Self {
             status,
-            ime_suppressed: false,
+            permission_watch: None,
             app_drag: AppDrag::current(
                 ThemePalette::resolve(cfg.read(cx).config.general.theme).is_dark,
             ),
@@ -139,7 +141,12 @@ impl PermissionDialogView {
 
     fn close_self(window: &mut Window, cx: &mut gpui::App) {
         cx.update_global::<AppStore, _>(|store, _| {
-            store.permission_window = None;
+            if store
+                .permission_window
+                .is_some_and(|current| current.window_id() == window.window_handle().window_id())
+            {
+                store.permission_window = None;
+            }
         });
         gpui_compat::close_windows_deferred(vec![window.window_handle()], cx);
     }
@@ -147,8 +154,26 @@ impl PermissionDialogView {
 
 impl Render for PermissionDialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.ime_suppressed {
-            self.ime_suppressed = true;
+        if self.permission_watch.is_none() {
+            let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
+            self.permission_watch = Some(cx.spawn_in(window, async move |_, cx| {
+                // System Settings has focus. Poll off the UI thread without requesting
+                // access or repainting the dialog while permission is still denied.
+                let executor = cx.background_executor().clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        loop {
+                            executor.timer(Duration::from_millis(750)).await;
+                            if permissions.check(PermissionKind::ScreenRecording)
+                                == PermissionState::Granted
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .await;
+                let _ = cx.update(Self::close_self);
+            }));
             let handle = window.window_handle();
             let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
             gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
@@ -252,31 +277,6 @@ impl Render for PermissionDialogView {
                                 Self::close_self(window, cx);
                             })
                             .child(dlg.later),
-                    )
-                    .child(
-                        div()
-                            .px_3()
-                            .py_1p5()
-                            .rounded_sm()
-                            .text_xs()
-                            .bg(palette.surface)
-                            .text_color(palette.text_primary)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    let perms = Arc::clone(
-                                        &cx.global::<AppServices>().platform.permissions,
-                                    );
-                                    this.status = perms.check(PermissionKind::ScreenRecording);
-                                    if this.status == PermissionState::Granted {
-                                        Self::close_self(window, cx);
-                                    } else {
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .child(dlg.recheck),
                     )
                     .child(
                         div()

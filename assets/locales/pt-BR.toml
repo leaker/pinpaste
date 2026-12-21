@@ -194,11 +194,10 @@ hotkey_conflict_hint = "Ajuste em Preferências → Atalhos"
 
 [permission_dialog]
 title = "Permissão de Gravação da Tela Necessária"
-body = "O PinPaste precisa da permissão de Gravação da Tela para capturar janelas de outros aplicativos. Abra Ajustes do Sistema, ative o PinPaste e clique em Verificar novamente."
-drag_body = "Abra Ajustes do Sistema e ative Gravação da Tela para o PinPaste. Se ele não estiver na lista, arraste o ícone abaixo para a lista e ative a opção. Depois clique em Verificar novamente."
+body = "O PinPaste precisa da permissão de Gravação da Tela para capturar janelas de outros aplicativos. Abra Ajustes do Sistema e ative o PinPaste. Esta janela será fechada automaticamente assim que a permissão entrar em vigor."
+drag_body = "Abra Ajustes do Sistema e ative Gravação da Tela para o PinPaste. Se ele não estiver na lista, arraste o ícone abaixo para a lista e ative a opção. Esta janela será fechada automaticamente assim que a permissão entrar em vigor."
 drag_hint = "Arraste para a lista de Gravação da Tela"
 open_settings = "Abrir Ajustes do Sistema"
-recheck = "Verificar novamente"
 later = "Agora não"
 
 [settings]

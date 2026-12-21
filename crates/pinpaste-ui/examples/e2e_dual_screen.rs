@@ -1905,16 +1905,14 @@ async fn run_all_passes(
         if own_windows().len() != 1 {
             return Err("S11: second open_or_focus_permission_dialog duplicated window".into());
         }
-        cx.update(|cx| {
-            let h = cx.update_global::<AppStore, _>(|s, _| s.permission_window.take());
-            if let Some(handle) = h {
-                gpui_compat::close_windows_deferred(vec![handle.into()], cx);
-            }
-        });
-        let after_perm_close = wait_for_window_count(cx, 0, 1500).await;
-        if !after_perm_close.is_empty() {
+        // This harness already captured the screen. The granted dialog should
+        // dismiss itself even when no additional input is delivered.
+        let after_perm_close = wait_for_window_count(cx, 0, 2000).await;
+        if !after_perm_close.is_empty()
+            || cx.update(|cx| cx.global::<AppStore>().permission_window.is_some())
+        {
             return Err(format!(
-                "S11: Permission dialog leaked after close: {after_perm_close:?}"
+                "S11: granted permission dialog did not auto-close: {after_perm_close:?}"
             ));
         }
 

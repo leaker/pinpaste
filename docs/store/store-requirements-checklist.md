@@ -47,7 +47,7 @@ The dedicated `mas` feature selects the sandbox implementation. See [Mac build n
 | `[x]` | **CFBundleLocalizations** | All 11 UI locales declared with localized permission descriptions. | Check each localization on first launch. |
 | `[ ]` | **Privacy manifest** | The MAS script stages PrivacyInfo.xcprivacy. | Review the declared reasons against the final app and linked dependencies before submission. |
 | `[x]` | **`LSUIElement` & Background Accessory Policy** | `Info.plist` has `<key>LSUIElement</key><true/>` and `macos.rs` sets `NSApplicationActivationPolicy::Accessory`. | Verify menu bar icon renders crisply on both light and dark macOS menu bars and clearly document menu-bar-only behavior in App Review Notes. |
-| `[x]` | **Screen Recording Permission UX** | `permission_dialog.rs` shows bilingual onboarding dialog with Open System Settings + Re-check; `Info.plist` includes `NSScreenCaptureUsageDescription`. | Verify behavior on a clean macOS user account without prior TCC grant (including graceful degradation when denied). |
+| `[x]` | **Screen Recording Permission UX** | `permission_dialog.rs` opens System Settings, supports dragging the app into the permission list, and closes automatically when access takes effect; `Info.plist` includes `NSScreenCaptureUsageDescription`. | Verify behavior on a clean macOS user account without prior TCC grant (including graceful degradation when denied). |
 | `[x]` | **Architecture and signing** | Signed Universal 2 installer passed local signature and extracted payload checks. | Validate the signed installer in App Store Connect. |
 
 ---

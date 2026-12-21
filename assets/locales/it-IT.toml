@@ -194,11 +194,10 @@ hotkey_conflict_hint = "Modifica in Preferenze → Scorciatoie"
 
 [permission_dialog]
 title = "Permesso Registrazione schermo richiesto"
-body = "PinPaste richiede il permesso Registrazione schermo per catturare altre finestre. Apri Impostazioni di Sistema, attiva PinPaste e clicca Ricontrolla."
-drag_body = "Apri Impostazioni di Sistema e attiva Registrazione schermo per PinPaste. Se non compare nell’elenco, trascina l’icona qui sotto nell’elenco e attiva l’interruttore. Poi clicca Ricontrolla."
+body = "PinPaste richiede il permesso Registrazione schermo per catturare altre finestre. Apri Impostazioni di Sistema e attiva PinPaste. Questa finestra si chiuderà automaticamente non appena il permesso sarà attivo."
+drag_body = "Apri Impostazioni di Sistema e attiva Registrazione schermo per PinPaste. Se non compare nell’elenco, trascina l’icona qui sotto nell’elenco e attiva l’interruttore. Questa finestra si chiuderà automaticamente non appena il permesso sarà attivo."
 drag_hint = "Trascina nell’elenco Registrazione schermo"
 open_settings = "Apri Impostazioni di Sistema"
-recheck = "Ricontrolla"
 later = "Più tardi"
 
 [settings]

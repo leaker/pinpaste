@@ -343,7 +343,6 @@ pub struct PermissionDialogStrings {
     pub drag_body: String,
     pub drag_hint: String,
     pub open_settings: String,
-    pub recheck: String,
     pub later: String,
 }
 
