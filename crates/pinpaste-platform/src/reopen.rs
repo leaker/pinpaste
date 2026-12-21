@@ -1,9 +1,8 @@
 //! A second launch requests Preferences even if the system tray is unavailable.
-//! Endpoints carry no payload, live only for the process lifetime, and do not
-//! inherit the length limit of filesystem socket paths.
+//! Endpoints carry no payload and never depend on the length of the cache path.
 use std::{io, time::Duration};
 
-use crate::{SystemEvent, tray::TrayAction};
+use crate::SystemEvent;
 use pinpaste_core::config::AppPaths;
 use sha2::{Digest, Sha256};
 
@@ -32,6 +31,11 @@ pub fn request(paths: &AppPaths) -> io::Result<()> {
     native::signal(&endpoint)
 }
 
+#[cfg(target_os = "macos")]
+pub fn cleanup(paths: &AppPaths) {
+    let _ = std::fs::remove_file(std::env::temp_dir().join(name(paths)));
+}
+
 pub fn listen(paths: &AppPaths, events: async_channel::Sender<SystemEvent>) -> io::Result<()> {
     let wait = native::bind(&name(paths))?;
     std::thread::Builder::new()
@@ -40,10 +44,7 @@ pub fn listen(paths: &AppPaths, events: async_channel::Sender<SystemEvent>) -> i
             loop {
                 match wait() {
                     Ok(()) => {
-                        if events
-                            .try_send(SystemEvent::Tray(TrayAction::OpenSettings))
-                            .is_err()
-                        {
+                        if events.try_send(SystemEvent::Reopen).is_err() {
                             break;
                         }
                     }
@@ -69,10 +70,19 @@ mod native {
         SocketAddr::from_abstract_name(name)
     }
 
-    // macOS uses Dock reopen in production. Exercise the Unix transport in tests.
-    #[cfg(all(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     fn address(name: &str) -> io::Result<SocketAddr> {
         SocketAddr::from_pathname(std::env::temp_dir().join(name))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn same_user(stream: &UnixStream) -> bool {
+        use std::os::fd::AsRawFd;
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: the accepted socket and both output pointers live through the call.
+        unsafe {
+            libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid()
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -105,12 +115,17 @@ mod native {
     }
 
     pub fn bind(name: &str) -> io::Result<impl Fn() -> io::Result<()> + Send + 'static> {
-        let listener = UnixListener::bind_addr(&address(name)?)?;
         #[cfg(target_os = "macos")]
         {
-            Ok(move || listener.accept().map(drop))
+            // The single-instance lock is already held. Clean up a crashed receiver.
+            let path = std::env::temp_dir().join(name);
+            if let Err(err) = std::fs::remove_file(path)
+                && err.kind() != io::ErrorKind::NotFound
+            {
+                return Err(err);
+            }
         }
-        #[cfg(target_os = "linux")]
+        let listener = UnixListener::bind_addr(&address(name)?)?;
         Ok(move || {
             loop {
                 let (stream, _) = listener.accept()?;
@@ -198,14 +213,11 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(matches!(
-                rx.try_recv(),
-                Ok(SystemEvent::Tray(TrayAction::OpenSettings))
-            ));
+            assert!(matches!(rx.try_recv(), Ok(SystemEvent::Reopen)));
         }
         drop(rx);
         request(&paths).unwrap();
         #[cfg(target_os = "macos")]
-        std::fs::remove_file(std::env::temp_dir().join(name(&paths))).unwrap();
+        cleanup(&paths);
     }
 }

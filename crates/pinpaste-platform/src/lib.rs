@@ -5,7 +5,7 @@ pub mod hotkey;
 pub mod inspector;
 pub mod ocr;
 pub mod permission;
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(all(target_os = "macos", feature = "mas")), test))]
 pub mod reopen;
 #[cfg(all(target_os = "macos", not(feature = "mas")))]
 pub mod sparkle;
@@ -61,6 +61,7 @@ pub type PlatformResult<T> = Result<T, PlatformError>;
 /// Unified low-latency system events bridged from OS callbacks directly into GPUI's async loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemEvent {
+    Reopen,
     Hotkey(HotkeyAction),
     Tray(TrayAction),
 }

@@ -661,6 +661,10 @@ pub fn list_visible_windows(own_pid: u32) -> PlatformResult<Vec<DetectedElement>
             .or_else(|| cf_dict_string(dict, "kCGWindowOwnerName"))
             .unwrap_or_default();
 
+        if crate::inspector::is_transient_window(pid as u32, own_pid, &title) {
+            continue;
+        }
+
         let center = CGPoint {
             x: bounds.origin.x + bounds.size.width * 0.5,
             y: bounds.origin.y + bounds.size.height * 0.5,

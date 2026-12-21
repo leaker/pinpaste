@@ -1,6 +1,7 @@
 # Deferred validation after the 1.0 audit
 
 - [ ] Decide whether history should offer old image pixels alongside editable selection replay.
+- [ ] Fix and verify Windows window snapping across different display scales. Reproduce with a 1920px left display at 100% and a right display at 150%. A window spanning physical x=1800–2600 is assigned to the right display. The current conversion maps it to x=1200–1733 and misses the cursor at x=1850 on the left display. Check both sides of the seam, both display orders, the highlighted bounds and the exported pixels.
 - [ ] Compare live text edges with export and test blur and mosaic across mixed-DPI boundaries.
 - [ ] Measure physical mouse-to-display latency, idle RSS and F1 to interactive overlay.
 - [ ] Exercise global shortcuts and native clipboard formats on clean machines.

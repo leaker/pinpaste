@@ -121,7 +121,6 @@ impl AppStore {
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn permission_open_pending(cx: &App) -> bool {
         cx.try_global::<OpeningWindows>()
             .is_some_and(|pending| pending.permission.is_some())

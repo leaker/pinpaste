@@ -21,31 +21,28 @@ pub fn run_application(on_ready: impl FnOnce(&mut App) + 'static) {
     #[cfg(target_os = "macos")]
     let app = app.with_windowing(gpui::WindowingRequest::Headless);
     #[cfg(target_os = "macos")]
-    app.on_reopen(|cx| {
-        let Some(store) = cx.try_global::<crate::state::AppStore>() else {
-            return;
-        };
-        if crate::state::AppStore::permission_open_pending(cx) {
-            return;
-        }
-        if let Some(handle) = store.permission_window
-            && let Ok(view) = handle.read(cx)
-        {
-            crate::state::AppStore::show_permission_guide(view.kind, cx);
-        } else if store.settings_window.is_some()
-            || cx
-                .global::<crate::state::AppServices>()
-                .tray_guard
-                .is_none()
-        {
-            crate::state::AppStore::open_or_focus_settings(cx);
-        }
-    });
+    app.on_reopen(reopen);
     app.run(move |cx| {
         cx.on_window_closed(crate::state::AppStore::on_window_closed)
             .detach();
         on_ready(cx);
     });
+}
+
+pub fn reopen(cx: &mut App) {
+    let Some(store) = cx.try_global::<crate::state::AppStore>() else {
+        return;
+    };
+    if crate::state::AppStore::permission_open_pending(cx) {
+        return;
+    }
+    if let Some(handle) = store.permission_window
+        && let Ok(view) = handle.read(cx)
+    {
+        crate::state::AppStore::show_permission_guide(view.kind, cx);
+    } else if !store.snip.read(cx).is_active() {
+        crate::state::AppStore::open_or_focus_settings(cx);
+    }
 }
 
 /// Build display-local GPUI `WindowOptions` targeting a specific physical monitor.

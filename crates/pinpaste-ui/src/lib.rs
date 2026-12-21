@@ -93,10 +93,18 @@ pub fn run_app() {
         // Zero-polling event channel pushed directly by OS tray & hotkey callbacks.
         let (event_tx, event_rx) = async_channel::unbounded::<SystemEvent>();
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(target_os = "macos", feature = "mas")))]
         if let Err(err) = pinpaste_platform::reopen::listen(&paths, event_tx.clone()) {
             tracing::warn!(%err, "cannot receive settings requests from subsequent launches");
         }
+
+        #[cfg(all(target_os = "macos", not(feature = "mas")))]
+        cx.on_app_quit(|_| async {
+            if let Ok(paths) = AppPaths::resolve() {
+                pinpaste_platform::reopen::cleanup(&paths);
+            }
+        })
+        .detach();
 
         let tray_guard = if config.general.show_tray_icon {
             match TrayGuard::init_with_hotkeys(&strings, &config.hotkeys, event_tx.clone()) {
@@ -257,6 +265,7 @@ fn handle_system_event(event: SystemEvent, cx: &mut App) {
     let pins = store.pins.clone();
 
     match event {
+        SystemEvent::Reopen => gpui_compat::reopen(cx),
         SystemEvent::Hotkey(HotkeyAction::Snip) | SystemEvent::Tray(TrayAction::Snip) => {
             SnipCoordinator::start_snip(snip, cx);
         }

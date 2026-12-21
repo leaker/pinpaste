@@ -1437,6 +1437,19 @@ async fn run_all_passes(
                 "S7: unclipped floating pin context menu failed to open, windows={with_menu:?}"
             ));
         }
+        let pid = std::process::id();
+        let targets = platform
+            .inspector
+            .list_visible_windows(pid)
+            .map_err(|err| err.to_string())?;
+        let own_targets = targets.iter().filter(|el| matches!(
+            el.kind, pinpaste_core::snip::DetectedKind::Window { pid: owner, .. } if owner == pid
+        )).collect::<Vec<_>>();
+        if own_targets.len() != 1 || own_targets[0].bounds_logical != w1[0] {
+            return Err(format!(
+                "S7: only the pin should be selectable with menu open: {own_targets:?}, pin={w1:?}"
+            ));
+        }
         cx.update(|cx| {
             PinManager::adjust_pin_opacity(pins.clone(), color_pin_id, -0.2, cx);
             PinManager::close_context_menu(pins.clone(), cx);
@@ -1659,8 +1672,8 @@ async fn run_all_passes(
         // S10: Native GPUI Preferences Window singleton lifecycle + atomic config persistence
         println!("[Pass {pass}] S10: Preferences Window singleton open -> focus -> save -> close");
         cx.update(|cx| {
-            AppStore::open_or_focus_settings(cx);
-            AppStore::open_or_focus_settings(cx);
+            gpui_compat::reopen(cx);
+            gpui_compat::reopen(cx);
         });
         let settings_wins = wait_for_window_count(cx, 1, 2000).await;
         if settings_wins.len() != 1 {

@@ -18,7 +18,7 @@ fn main() {
         }
     };
     if !instance.is_single() {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(target_os = "macos", feature = "mas")))]
         if let Ok(paths) = pinpaste_core::config::AppPaths::resolve()
             && let Err(err) = pinpaste_platform::reopen::request(&paths)
         {
