@@ -943,22 +943,7 @@ impl PinWindowView {
                     self.close_self(window, cx);
                 }
                 PinDoubleClickAction::CopyAndClose => {
-                    self.copy_pin_to_clipboard(cx);
-                    let pin_id = self.pin.read(cx).id;
-                    if let Some(manager) = self.manager.upgrade() {
-                        PinManager::close_pin_with_feedback(manager, pin_id, false, cx);
-                    } else {
-                        gpui_compat::close_windows_deferred(vec![window.window_handle()], cx);
-                    }
-                    let title = cx
-                        .global::<AppStore>()
-                        .config
-                        .read(cx)
-                        .strings
-                        .toast
-                        .pin_copied_destroyed
-                        .clone();
-                    ToastManager::success(title, None, cx);
+                    self.copy_pin_to_clipboard(true, cx);
                 }
             }
             return;
@@ -1375,7 +1360,10 @@ impl PinWindowView {
         .detach();
     }
 
-    fn copy_pin_to_clipboard(&mut self, cx: &mut Context<Self>) {
+    fn copy_pin_to_clipboard(&mut self, close_on_success: bool, cx: &mut Context<Self>) {
+        let manager = self.manager.clone();
+        let pin_id = self.pin.read(cx).id;
+        self.finish_pin_annotation(cx);
         let pin = self.pin.read(cx).clone();
         let platform = Arc::clone(&cx.global::<AppServices>().platform);
         let (copied_msg, toast_copied, toast_failed) = {
@@ -1427,6 +1415,22 @@ impl PinWindowView {
                 })
                 .await;
             match res {
+                Ok(()) if close_on_success => {
+                    cx.update(|cx| {
+                        if let Some(manager) = manager.upgrade() {
+                            PinManager::close_pin_with_feedback(manager, pin_id, false, cx);
+                            let title = cx
+                                .global::<AppStore>()
+                                .config
+                                .read(cx)
+                                .strings
+                                .toast
+                                .pin_copied_destroyed
+                                .clone();
+                            ToastManager::success(title, None, cx);
+                        }
+                    });
+                }
                 Ok(()) => {
                     let _ = weak.update(cx, |this, cx| this.show_hud(copied_msg, cx));
                     cx.update(|cx| ToastManager::success(toast_copied, None, cx));
@@ -1443,6 +1447,7 @@ impl PinWindowView {
         if !self.is_image_pin(cx) {
             return;
         }
+        self.finish_pin_annotation(cx);
         let pin = self.pin.read(cx).clone();
         let (output_cfg, saved_msg, toast_strings) = {
             let cfg_store = cx.global::<AppStore>().config.read(cx);
@@ -1497,6 +1502,7 @@ impl PinWindowView {
         if !self.is_image_pin(cx) {
             return;
         }
+        self.finish_pin_annotation(cx);
         let pin = self.pin.read(cx).clone();
         let (output_cfg, saved_msg, toast_strings) = {
             let cfg_store = cx.global::<AppStore>().config.read(cx);
@@ -1561,6 +1567,7 @@ impl PinWindowView {
         if !self.is_image_pin(cx) {
             return;
         }
+        self.finish_pin_annotation(cx);
         let pin = self.pin.read(cx).clone();
         let platform = Arc::clone(&cx.global::<AppServices>().platform);
         let (hud, toast_strings) = {
@@ -2084,9 +2091,8 @@ pub(crate) fn composited_export_frame(pin: &PinItem) -> Option<BgraFrame> {
         .iter()
         .map(|i| i.scaled(export_scale))
         .collect();
-    OffscreenCompositor::composite_with_scale(&base, &scaled, export_scale)
-        .ok()
-        .or(Some(base))
+    // A failed composite must never expose the unredacted source.
+    OffscreenCompositor::composite_with_scale(&base, &scaled, export_scale).ok()
 }
 
 fn build_transformed_assets(pin: &PinItem) -> (Option<Arc<BgraFrame>>, Option<Arc<RenderImage>>) {
@@ -2318,7 +2324,7 @@ impl Render for PinWindowView {
                 this.select_pin_tool(AnnotationTool::Eraser, cx);
             }))
             .on_action(cx.listener(|this, _: &CopyPin, _, cx| {
-                this.copy_pin_to_clipboard(cx);
+                this.copy_pin_to_clipboard(false, cx);
             }))
             .on_action(cx.listener(|this, _: &SavePin, _, cx| {
                 if !this.is_image_pin(cx) {
