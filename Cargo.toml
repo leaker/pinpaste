@@ -21,7 +21,7 @@ pinpaste-ui = { path = "crates/pinpaste-ui" }
 
 # UI framework (pre-1.0: exact pin to control upgrade cadence)
 gpui = "=0.3.0"
-gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11", "wayland"] }
 
 # Async / concurrency
 async-channel = "2.5"
@@ -131,3 +131,7 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+# Remove when gpui_platform_linux targets the published XIM crate.
+[patch.crates-io]
+zed-xim = { path = "compat/zed-xim" }

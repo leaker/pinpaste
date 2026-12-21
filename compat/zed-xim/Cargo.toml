@@ -1,0 +1,14 @@
+# gpui_platform_linux 0.3.0 pins a version never published on crates.io.
+[package]
+name = "zed-xim"
+version = "0.3.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[features]
+x11rb-xcb = ["upstream/x11rb-xcb"]
+x11rb-client = ["upstream/x11rb-client"]
+
+[dependencies]
+upstream = { package = "zed-xim", version = "=0.4.0-zed" }
