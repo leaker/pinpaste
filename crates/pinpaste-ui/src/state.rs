@@ -386,6 +386,7 @@ impl SnipCoordinator {
                 for item in entry.annotations {
                     session.annotations.push_item(item);
                 }
+                session.sync_step_counter_after_layer_mutation();
                 cx.notify();
             });
         }

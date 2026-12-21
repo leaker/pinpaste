@@ -675,13 +675,22 @@ pub struct AnnotationLayer {
 
 impl AnnotationLayer {
     pub fn allocate_id(&mut self) -> AnnotationId {
-        self.next_id += 1;
+        self.next_id = self.next_id.saturating_add(1);
+        if self.next_id == u64::MAX {
+            return (1..u64::MAX)
+                .map(AnnotationId)
+                .find(|id| self.items.iter().all(|item| item.id != *id))
+                .expect("annotation ID space exhausted");
+        }
         AnnotationId(self.next_id)
     }
 
     pub fn push_item(&mut self, mut item: AnnotationItem) -> AnnotationId {
-        if item.id.0 == 0 {
+        // History and backup records can carry IDs from a previous session.
+        if item.id.0 == 0 || item.id.0 == u64::MAX || self.items.iter().any(|i| i.id == item.id) {
             item.id = self.allocate_id();
+        } else {
+            self.next_id = self.next_id.max(item.id.0);
         }
         let id = item.id;
         item.z_index = self.items.len() as u32;
@@ -3574,5 +3583,27 @@ mod tests {
             (se_after.x - se_before.x).abs() < 1.5 && (se_after.y - se_before.y).abs() < 1.5,
             "SouthEast anchor drifted during min-clamp resize: before={se_before:?}, after={se_after:?}"
         );
+    }
+
+    #[test]
+    fn restored_ids_do_not_alias_new_or_duplicate_annotations() {
+        let mut layer = AnnotationLayer::default();
+        let item = AnnotationItem::new(
+            AnnotationStyle::default(),
+            AnnotationGeometry::Polyline {
+                points: vec![Vec2::new(10., 20.), Vec2::new(30., 40.)],
+            },
+        );
+        let mut saved = item.clone();
+        saved.id = AnnotationId(1);
+        let first = layer.push_item(saved.clone());
+        let added = layer.push_item(item);
+        assert_ne!(first, added);
+        assert!(layer.remove_by_id(added));
+        assert_eq!(layer.items[0].id, first);
+        assert!(layer.undo());
+        assert_eq!(layer.items[1].id, added);
+        assert!(layer.redo());
+        assert_ne!(layer.push_item(saved), first);
     }
 }
