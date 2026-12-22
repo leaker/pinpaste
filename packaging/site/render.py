@@ -71,6 +71,15 @@ def illustration(key):
     return svg.replace("<svg ", f'<svg class="art {key}-art" aria-hidden="true" ', 1)
 
 
+def share_card(path, t):
+    """The picture that chats and social sites show with a link. share.py draws it."""
+    return f"""<meta property="og:image" content="{BASE}{asset(path)}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{t["hero1"]} {t["hero2"]}">
+<meta name="twitter:card" content="summary_large_image">"""
+
+
 def catalog():
     texts = {}
     keys = None
@@ -330,6 +339,11 @@ def main():
         1,
     )
     recommend = asset(HERE / "recommend.js")
+    cards = {
+        code: share_card(path, texts[code])
+        for code in LANGS
+        if (path := HERE / "share" / f"{code}.jpg").is_file()
+    }
     template = Template((HERE / "page.html").read_text())
     urls = []
     for page, (title, desc) in PAGES.items():
@@ -362,6 +376,7 @@ def main():
                 strip=strip,
                 js=js,
                 recommend=recommend,
+                card=cards.get(code, ""),
                 menu=menu,
                 layout="doc" if page else "landing",
                 body=content(code, page, t, media, packages),

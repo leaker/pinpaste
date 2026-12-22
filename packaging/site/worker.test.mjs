@@ -220,12 +220,18 @@ test("every language is offered in its own words, before the header", () => {
     for (const key of ["name", "pick", "go", "close"]) assert.ok(words[key], tag + key);
 });
 
-test("the home page shows a pin at work", () => {
+test("the home page shows a pin at work and a picture for shared links", () => {
   for (const code of Object.keys(languages)) {
     const html = fs.readFileSync(`dist/${code}/index.html`, "utf8");
     assert.equal(html.match(/<div class="stage" aria-hidden="true">/g).length, 1, code);
     assert.equal(html.match(/<div class="fig" aria-hidden="true">/g).length, 3, code);
     assert.match(html, /<section id="pin"><h2>/);
+    for (const page of ["", "support/", "privacy/"]) {
+      const head = fs.readFileSync(`dist/${code}/${page}index.html`, "utf8");
+      const [, picture] = head.match(/property="og:image" content="https:\/\/pinpaste\.top(\/[^"]+)"/);
+      assert.ok(fs.statSync("dist" + picture).size < 300_000, code);
+      assert.ok(head.includes(`property="og:url" content="${base}/${code}/${page}"`));
+    }
   }
 });
 
