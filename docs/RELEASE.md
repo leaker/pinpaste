@@ -106,6 +106,11 @@ to `package-macos.sh --app-bundle` for distribution. Never publish ad hoc builds
    the new build opens from the same location with its settings and backed-up
    pins. Also test offline operation, failed signature checks and cancelled
    system authorization. New direct installations check by default. Existing disabled preferences are preserved.
+4. Once the public release is verified, run `just clean-release`. It checks the
+   local files against GitHub, then removes the signing copies, candidates,
+   build inputs and older releases, which otherwise show up in Spotlight as
+   extra copies of PinPaste. Only the current `target/release-vX.Y.Z/files`
+   stays, because the next release builds its deltas from it.
 
 macOS uses the signed app ZIP and swaps the entire app on a writable volume.
 Install outside disk images. Windows uses the Inno Setup installer in silent

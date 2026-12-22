@@ -199,6 +199,11 @@ open-config:
 open-config:
     $dir = Join-Path $env:APPDATA "pinpaste\PinPaste\config"; New-Item -ItemType Directory -Force -Path $dir | Out-Null; explorer.exe $dir
 
+# Remove local packages after the current version is public (keeps its files for the next deltas; accepts --dry-run)
+[macos]
+clean-release *args:
+    bash packaging/clean-release.sh {{ args }}
+
 # Clean Cargo build artifacts
 clean:
     cargo clean
