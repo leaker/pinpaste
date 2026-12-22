@@ -5,7 +5,7 @@ import os
 import re
 import shutil
 from hashlib import sha256
-from html import escape
+from html import escape, unescape
 from pathlib import Path
 from string import Template
 
@@ -36,6 +36,29 @@ def asset(path):
     name = f"{path.stem}.{sha256(data).hexdigest()[:16]}{path.suffix}"
     (OUT / "static" / name).write_bytes(data)
     return "/static/" + name
+
+
+def stylesheet():
+    fonts = HERE / "fonts"
+    files = {path.name: asset(path) for path in sorted(fonts.glob("*.woff2"))}
+    shutil.copyfile(fonts / "OFL.txt", OUT / "static" / "fonts-OFL.txt")
+    faces = re.sub(
+        r'url\("([^"]+)"\)', lambda match: f'url("{files[match[1]]}")', (fonts / "fonts.css").read_text()
+    )
+    data = (faces + (HERE / "style.css").read_text()).encode()
+    name = f"/static/style.{sha256(data).hexdigest()[:16]}.css"
+    (OUT / name[1:]).write_bytes(data)
+    return name, files["onest.woff2"]
+
+
+def check_characters(html, code, where):
+    """Every character must be in the fonts of its language. Run fonts.py when one is missing."""
+    has = json.loads((HERE / "fonts" / "characters.json").read_text())
+    drawn = set("".join(has[name] for name in ("onest", "onest-cyrillic", "symbols", "mono")))
+    drawn |= set(has.get(code, "") + "".join(name for _, name in LANGS.values()))
+    text = unescape(re.sub(r"<(script|style)\b.*?</\1>|<[^>]+>", " ", html, flags=re.S))
+    if lacking := {c for c in text if c.isprintable()} - drawn:
+        raise ValueError(f"{where}: no font has {' '.join(sorted(lacking))}. Run packaging/site/fonts.py")
 
 
 def illustration(key):
@@ -280,7 +303,8 @@ def main():
         media[key + "_icon"] = svg.replace("#FFFFFF", "currentColor").replace(
             "<svg ", '<svg aria-hidden="true" '
         )
-    css, js = asset(HERE / "style.css"), asset(HERE / "choice.js")
+    css, preload = stylesheet()
+    js = asset(HERE / "choice.js")
     recommend = asset(HERE / "recommend.js")
     template = Template((HERE / "page.html").read_text())
     urls = []
@@ -311,6 +335,7 @@ def main():
                 heading=t[title],
                 desc=t[desc],
                 css=css,
+                preload=preload,
                 js=js,
                 recommend=recommend,
                 menu=menu,
@@ -318,6 +343,7 @@ def main():
                 body=content(code, page, t, media, packages),
                 **t,
             )
+            check_characters(html, code, url)
             (dest / "index.html").write_text(html)
     (OUT / "sitemap.xml").write_text(
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'

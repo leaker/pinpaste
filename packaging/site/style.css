@@ -60,10 +60,27 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font:
-    1rem/1.65 system-ui,
-    sans-serif;
+  font-size: 1rem;
+  line-height: 1.65;
+  font-synthesis: none;
   overflow-wrap: anywhere;
+}
+html {
+  font-family: Onest, sans-serif;
+}
+/* Each language has the font made for it. Text in another language keeps its own. */
+[lang="zh-Hans"] {
+  font-family: "Noto zh marks", Onest, "Noto zh", sans-serif;
+}
+[lang="zh-Hant"] {
+  font-family: "Noto zh-tw marks", Onest, "Noto zh-tw", sans-serif;
+}
+[lang="ja"] {
+  font-family: "Noto ja marks", Onest, "Noto ja", sans-serif;
+}
+[lang="ko"] {
+  font-family: Onest, "Noto ko", sans-serif;
+  word-break: keep-all;
 }
 main,
 nav,
@@ -122,7 +139,7 @@ nav > a:hover {
 .brand {
   margin-right: auto;
   font-size: 1.375rem;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.03em;
   font-weight: 730;
   gap: 9px;
 }
@@ -287,7 +304,7 @@ h1,
 h2,
 h3 {
   line-height: 1.14;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.028em;
   text-wrap: balance;
   margin: 0;
   color: var(--fg);
@@ -303,7 +320,7 @@ h3,
 .reading h2,
 .pair section h2 {
   font-size: clamp(1.38rem, 2.2vw, 1.75rem);
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
 }
 :lang(zh),
 :lang(ja),
@@ -312,7 +329,7 @@ h3,
 }
 :is(h1, h2, h3):is(:lang(zh), :lang(ja), :lang(ko)) {
   line-height: 1.32;
-  letter-spacing: -0.025em;
+  letter-spacing: 0;
 }
 p {
   margin: 14px 0 0;
@@ -452,13 +469,16 @@ a.primary:hover,
 }
 kbd {
   display: inline-block;
-  font:
-    600 0.94rem/1.4 ui-monospace,
-    monospace;
+  min-width: 2.1em;
+  font-family: inherit;
+  font-weight: 600;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  text-align: center;
   border: 1px solid var(--line);
   box-shadow: 0 2px var(--line);
   border-radius: 7px;
-  padding: 5px 10px;
+  padding: 4px 9px;
   background: var(--card);
   color: var(--fg);
 }
@@ -468,6 +488,14 @@ kbd {
   width: 100%;
   height: auto;
   border-radius: 12px;
+}
+code,
+pre {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-ligatures: none;
+}
+code {
+  font-size: 0.875em;
 }
 .strip kbd {
   color: var(--blue);
