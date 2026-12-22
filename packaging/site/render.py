@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 from hashlib import sha256
 from html import escape
@@ -35,6 +36,14 @@ def asset(path):
     name = f"{path.stem}.{sha256(data).hexdigest()[:16]}{path.suffix}"
     (OUT / "static" / name).write_bytes(data)
     return "/static/" + name
+
+
+def illustration(key):
+    """Inline an illustration: its colors follow the theme and its ids stay apart from the others'."""
+    svg = (HERE / "features" / f"{key}.svg").read_text()
+    svg = re.sub(r'\b(id="|url\(#|href="#)', rf"\g<1>{key}-", svg)
+    svg = re.sub(r">\s+<", "><", svg.strip())
+    return svg.replace("<svg ", f'<svg class="art {key}-art" aria-hidden="true" ', 1)
 
 
 def catalog():
@@ -191,7 +200,7 @@ Linux    ~/.config/pinpaste/</pre>"""
     cards = "".join(
         f'<article id="{key}"><h3>{media[key + "_icon"]}{t[key]}</h3>'
         f'<p>{t[key + "Text"]}</p>'
-        f'<img src="{media[key]}" width="600" height="300" loading="lazy" alt=""></article>'
+        f'{media[key]}</article>'
         for key in FEATURE_ICONS
     )
     return f"""<div class="hero"><div><div class="tag">{t["builtWith"]} · {t["free"]} · Apache-2.0</div>
@@ -266,7 +275,7 @@ def main():
         "toolbar": styles,
     }
     for key, name in FEATURE_ICONS.items():
-        media[key] = asset(HERE / "features" / f"{key}.svg")
+        media[key] = illustration(key)
         svg = (ROOT / "crates/pinpaste-ui/src/icons" / f"{name}.svg").read_text()
         media[key + "_icon"] = svg.replace("#FFFFFF", "currentColor").replace(
             "<svg ", '<svg aria-hidden="true" '

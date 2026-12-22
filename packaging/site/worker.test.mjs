@@ -93,7 +93,7 @@ test("all published pages link back to every translation and have canonical URLs
     }
 });
 
-test("localized sections link correctly and feature cards use static illustrations and app icons", () => {
+test("localized sections link correctly and feature cards use inline illustrations and app icons", () => {
   for (const code of Object.keys(languages)) {
     const home = fs.readFileSync(`dist/${code}/index.html`, "utf8");
     assert.doesNotMatch(home, /<dialog|mac-snip-|mac-pins-/);
@@ -122,13 +122,8 @@ test("localized sections link correctly and feature cards use static illustratio
         ),
       );
     }
-    const illustrations = [
-      ...home.matchAll(/<article id="(\w+)">.*?<img src="([^"]+\.svg)"/g),
-    ];
-    assert.equal(illustrations.length, 4, code);
-    for (const [, feature, src] of illustrations) {
-      assert.ok(src.startsWith(`/static/${feature}.`), src);
-    }
+    // Inline, so the drawings follow the theme.
+    for (const [, key, card] of cards) assert.ok(card.includes(`<svg class="art ${key}-art"`), code + key);
     for (const page of ["", "support/", "privacy/"]) {
       const html = fs.readFileSync(`dist/${code}/${page}index.html`, "utf8");
       const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(

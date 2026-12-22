@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 300" width="600" height="300" font-family="system-ui,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 300" width="600" height="300">
   <defs>
-    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#d6e3ff"/><stop offset="1" stop-color="#c7f4ed"/></linearGradient>
-    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#344d85" opacity=".14"/></pattern>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#d6e3ff" style="stop-color:var(--art-from,#d6e3ff)"/><stop offset="1" stop-color="#c7f4ed" style="stop-color:var(--art-to,#c7f4ed)"/></linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#344d85" style="fill:var(--art-dot,#344d85)" opacity=".14"/></pattern>
     <filter id="shadow" x="-35%" y="-40%" width="180%" height="200%"><feDropShadow dx="0" dy="9" stdDeviation="9" flood-color="#143267" flood-opacity=".2"/></filter>
     <path id="cursor" d="m0 0 9 35 7-12 13 14 7-7-14-13 13-6Z" fill="#14213a" stroke="white" stroke-width="3" stroke-linejoin="round"/>
   </defs>

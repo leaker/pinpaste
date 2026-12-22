@@ -23,6 +23,10 @@
   --hover: #242b36;
   --glow: #192f4e;
   --shadow: 0 14px 44px #0006, 0 2px 6px #0002;
+  --art-from: #1d2d47;
+  --art-to: #1a3340;
+  --art-dot: #a9c5f5;
+  --paper: #dbe2ec;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
@@ -37,6 +41,10 @@
     --hover: #242b36;
     --glow: #192f4e;
     --shadow: 0 14px 44px #0006, 0 2px 6px #0002;
+    --art-from: #1d2d47;
+    --art-to: #1a3340;
+    --art-dot: #a9c5f5;
+    --paper: #dbe2ec;
   }
   :root:not([data-theme]) .moon {
     display: none;
@@ -454,6 +462,13 @@ kbd {
   background: var(--card);
   color: var(--fg);
 }
+.art {
+  display: block;
+  margin-top: auto;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+}
 .strip kbd {
   color: var(--blue);
   font-size: 1.05rem;
@@ -488,12 +503,6 @@ section {
 }
 .cards article p {
   margin-bottom: 22px;
-}
-.cards article img {
-  margin-top: auto;
-  width: 100%;
-  height: auto;
-  border-radius: 12px;
 }
 .cards h3 svg {
   flex: none;
