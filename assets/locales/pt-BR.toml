@@ -193,6 +193,7 @@ hotkey_conflict = "Conflito de atalho global"
 hotkey_conflict_hint = "Ajuste em Preferências → Atalhos"
 
 [permission_dialog]
+recovery = "Já está ativado? Nos Ajustes do Sistema, selecione PinPaste e clique em −. Arraste o ícone abaixo de volta à lista e ative o PinPaste. A janela fechará quando o acesso for concedido."
 accessibility_body = "Ative o PinPaste em Acessibilidade nos Ajustes do Sistema para selecionar botões e campos ao passar o cursor durante a captura. Sem permissão, você ainda pode selecionar a área manualmente."
 accessibility_drag_hint = "Se não aparecer, arraste o ícone para a lista e ative o PinPaste."
 title = "Permissão de Gravação da Tela Necessária"

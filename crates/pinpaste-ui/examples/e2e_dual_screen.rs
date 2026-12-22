@@ -118,6 +118,69 @@ impl pinpaste_platform::clipboard::ClipboardService for TestClipboard {
     }
 }
 
+use pinpaste_platform::permission::{PermissionKind, PermissionManager, PermissionState};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Default)]
+struct GuidePermissions {
+    screen: AtomicBool,
+    accessibility: AtomicBool,
+}
+
+impl PermissionManager for GuidePermissions {
+    fn check(&self, kind: PermissionKind) -> PermissionState {
+        let flag = match kind {
+            PermissionKind::ScreenRecording => &self.screen,
+            PermissionKind::Accessibility => &self.accessibility,
+        };
+        if flag.load(Ordering::Relaxed) {
+            PermissionState::Granted
+        } else {
+            PermissionState::Denied
+        }
+    }
+    fn request_or_open_settings(&self, _: PermissionKind) -> pinpaste_platform::PlatformResult<()> {
+        Ok(())
+    }
+}
+
+async fn check_guides(cx: &mut AsyncApp, permissions: &GuidePermissions) -> Result<(), String> {
+    cx.update(AppStore::open_or_focus_permission_dialog);
+    sleep_ms(cx, 1100).await;
+    let first = cx
+        .update(|cx| cx.global::<AppStore>().permission_window)
+        .ok_or("missing recording guide")?;
+    permissions.screen.store(true, Ordering::Relaxed);
+    sleep_ms(cx, 1300).await;
+    let next = cx
+        .update(|cx| cx.global::<AppStore>().permission_window)
+        .ok_or("missing accessibility guide")?;
+    if first == next || own_windows().len() != 1 {
+        return Err("guide transition failed".into());
+    }
+    sleep_ms(cx, 16000).await;
+    if own_windows().len() != 1 {
+        return Err("denied guide closed early".into());
+    }
+    permissions.accessibility.store(true, Ordering::Relaxed);
+    sleep_ms(cx, 1400).await;
+    if !own_windows().is_empty()
+        || !cx.update(|cx| {
+            let store = cx.global::<AppStore>();
+            store.permission_window.is_none()
+                && store
+                    .config
+                    .read(cx)
+                    .config
+                    .general
+                    .accessibility_guide_seen
+        })
+    {
+        return Err("grant did not finish onboarding".into());
+    }
+    Ok(())
+}
+
 fn main() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter("info,gpui=warn,pinpaste=debug")
@@ -156,6 +219,15 @@ fn main() {
             println!("Using isolated E2E clipboard");
             platform.clipboard = Arc::new(TestClipboard::default());
         }
+        let guides = std::env::var("PINPASTE_E2E_GUIDES").as_deref() == Ok("1");
+        let permissions = Arc::new(GuidePermissions::default());
+        if guides {
+            platform.permissions = permissions.clone();
+            platform.clipboard = Arc::new(TestClipboard::default());
+        } else {
+            // The singleton test below should not open the optional onboarding step.
+            config.general.accessibility_guide_seen = true;
+        }
         let platform = Arc::new(platform);
         let saved_clipboard_text = match platform.clipboard.read_pinnable_content() {
             Ok(Some(ClipboardPayload::PlainText(t))) => Some(t),
@@ -189,17 +261,21 @@ fn main() {
         cx.spawn(async move |cx: &mut AsyncApp| {
             warmup.await;
             println!("Startup preparation: {:?}", warm_start.elapsed());
-            let result = run_all_passes(
-                cx,
-                &platform,
-                &config_entity,
-                &snip_entity,
-                &pins_entity,
-                &temp_save_dir,
-                &temp_backup_file,
-                &temp_config_file,
-            )
-            .await;
+            let result = if guides {
+                check_guides(cx, &permissions).await
+            } else {
+                run_all_passes(
+                    cx,
+                    &platform,
+                    &config_entity,
+                    &snip_entity,
+                    &pins_entity,
+                    &temp_save_dir,
+                    &temp_backup_file,
+                    &temp_config_file,
+                )
+                .await
+            };
 
             let _ = std::fs::remove_dir_all(&temp_root);
             if let Some(orig) = saved_clipboard_text {

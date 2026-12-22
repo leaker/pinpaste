@@ -193,6 +193,7 @@ hotkey_conflict = "部分全局热键冲突"
 hotkey_conflict_hint = "请在偏好设置 → 热键中调整"
 
 [permission_dialog]
+recovery = "开关已打开，窗口却没关闭？请在系统设置中选中 PinPaste，点「−」移除旧记录，再把下方图标拖回列表并打开开关。授权生效后此窗口会自动关闭。"
 accessibility_body = "开启后，截图时把鼠标移到按钮或输入框上，就能自动框选它。请在系统设置的「辅助功能」中打开 PinPaste。跳过也能手动框选。"
 accessibility_drag_hint = "列表里没有 PinPaste？把图标拖进去，再打开开关。"
 title = "需要屏幕录制权限"

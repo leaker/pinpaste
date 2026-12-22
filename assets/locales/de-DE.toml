@@ -193,6 +193,7 @@ hotkey_conflict = "Konflikt bei globalem Tastenkürzel"
 hotkey_conflict_hint = "In Einstellungen → Tastenkürzel anpassen"
 
 [permission_dialog]
+recovery = "Schon aktiviert? Wähle PinPaste in den Systemeinstellungen und entferne den alten Eintrag mit −. Ziehe das Symbol unten zurück in die Liste und aktiviere PinPaste. Das Fenster schließt sich bei Zugriff automatisch."
 accessibility_body = "Aktiviere PinPaste unter „Bedienungshilfen“ in den Systemeinstellungen, um beim Aufnehmen Tasten und Textfelder per Mauszeiger auszuwählen. Manuell geht es auch ohne Zugriff."
 accessibility_drag_hint = "Fehlt PinPaste? Ziehe das Symbol in die Liste und aktiviere es."
 title = "Bildschirmaufnahme-Berechtigung erforderlich"

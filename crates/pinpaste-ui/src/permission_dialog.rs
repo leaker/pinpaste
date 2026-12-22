@@ -120,10 +120,28 @@ impl Render for DragPreview {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum GuideAction {
+    Wait,
+    Recover,
+    Complete,
+}
+
+fn guide_action(state: PermissionState, elapsed: Duration, recovery_shown: bool) -> GuideAction {
+    match state {
+        PermissionState::Granted | PermissionState::NotRequired => GuideAction::Complete,
+        PermissionState::Denied if !recovery_shown && elapsed >= Duration::from_secs(15) => {
+            GuideAction::Recover
+        }
+        PermissionState::Denied => GuideAction::Wait,
+    }
+}
+
 /// One permission per window, with a matching System Settings destination and watcher.
 pub struct PermissionDialogView {
     pub(crate) kind: PermissionKind,
     status: PermissionState,
+    show_recovery: bool,
     // Dropping the view cancels both the timer and its pending check.
     permission_watch: Option<gpui::Task<()>>,
     app_drag: Option<AppDrag>,
@@ -137,6 +155,7 @@ impl PermissionDialogView {
         Self {
             kind,
             status,
+            show_recovery: false,
             permission_watch: None,
             app_drag: AppDrag::current(
                 ThemePalette::resolve(cfg.read(cx).config.general.theme).is_dark,
@@ -164,39 +183,60 @@ impl PermissionDialogView {
 impl Render for PermissionDialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kind = self.kind;
-        let was_denied = self.status == PermissionState::Denied;
         if self.permission_watch.is_none() {
             let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
-            self.permission_watch = Some(cx.spawn_in(window, async move |_, cx| {
-                // System Settings has focus. Poll off the UI thread without requesting
-                // access or repainting the dialog while permission is still denied.
+            self.permission_watch = Some(cx.spawn_in(window, async move |view, cx| {
                 let executor = cx.background_executor().clone();
-                cx.background_executor()
-                    .spawn(async move {
-                        loop {
-                            executor.timer(Duration::from_millis(750)).await;
-                            if permissions.check(kind) == PermissionState::Granted {
-                                break;
+                let started = std::time::Instant::now();
+                let mut recovery_shown = false;
+                loop {
+                    executor.timer(Duration::from_millis(750)).await;
+                    let manager = permissions.clone();
+                    let state = executor.spawn(async move { manager.check(kind) }).await;
+                    let action = guide_action(state, started.elapsed(), recovery_shown);
+                    if action == GuideAction::Wait {
+                        continue;
+                    }
+                    let done = cx.update(|window, cx| {
+                        let store = cx.global::<AppStore>();
+                        // The first draw can precede registration of the handle.
+                        let Some(owner) = store.permission_window else {
+                            return false;
+                        };
+                        if owner.window_id() != window.window_handle().window_id() {
+                            return true;
+                        }
+                        if action == GuideAction::Recover {
+                            recovery_shown = true;
+                            let _ = view.update(cx, |dialog, cx| {
+                                dialog.show_recovery = true;
+                                cx.notify();
+                            });
+                            return false;
+                        }
+                        if let Some(settings) = store.settings_window {
+                            let _ = settings.update(cx, |view, _, cx| view.refresh_permissions(cx));
+                        }
+                        Self::acknowledge_guide(kind, cx);
+                        Self::close_self(window, cx);
+                        match kind {
+                            PermissionKind::ScreenRecording => {
+                                AppStore::offer_accessibility_guide(cx)
+                            }
+                            PermissionKind::Accessibility => {
+                                if permissions.check(PermissionKind::ScreenRecording)
+                                    == PermissionState::Denied
+                                {
+                                    AppStore::open_or_focus_permission_dialog(cx);
+                                }
                             }
                         }
-                    })
-                    .await;
-                let _ = cx.update(|window, cx| {
-                    let store = cx.global::<AppStore>();
-                    if store.permission_window.map(|h| h.window_id())
-                        != Some(window.window_handle().window_id())
-                    {
-                        return;
+                        true
+                    });
+                    if !matches!(done, Ok(false)) {
+                        break;
                     }
-                    if let Some(settings) = store.settings_window {
-                        let _ = settings.update(cx, |view, _, cx| view.refresh_permissions(cx));
-                    }
-                    Self::acknowledge_guide(kind, cx);
-                    Self::close_self(window, cx);
-                    if was_denied && kind == PermissionKind::ScreenRecording {
-                        AppStore::offer_accessibility_guide(cx);
-                    }
-                });
+                }
             }));
             let handle = window.window_handle();
             let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
@@ -280,7 +320,9 @@ impl Render for PermissionDialogView {
                             .min_w_0()
                             .text_sm()
                             .text_color(palette.text_secondary)
-                            .child(if drag.is_some() {
+                            .child(if drag.is_some() && self.show_recovery {
+                                dlg.recovery
+                            } else if drag.is_some() {
                                 dlg.drag_body
                             } else {
                                 dlg.body
@@ -334,11 +376,9 @@ impl Render for PermissionDialogView {
                                 let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
                                 // Native prompts can run a nested event loop. Release the GPUI
                                 // borrow before calling into AppKit.
-                                cx.spawn(async move |cx| {
+                                cx.spawn(async move |_| {
                                     if let Err(err) = permissions.request_or_open_settings(kind) {
                                         tracing::warn!(%err, ?kind, "failed to open permission settings");
-                                    } else {
-                                        cx.update(|cx| Self::acknowledge_guide(kind, cx));
                                     }
                                 }).detach();
                             })
@@ -351,6 +391,27 @@ impl Render for PermissionDialogView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_grant_offers_recovery_once_and_keeps_watching() {
+        use PermissionState::*;
+        assert_eq!(
+            guide_action(Denied, Duration::ZERO, false),
+            GuideAction::Wait
+        );
+        let later = Duration::from_secs(15);
+        assert_eq!(guide_action(Denied, later, false), GuideAction::Recover);
+        assert_eq!(guide_action(Denied, later, true), GuideAction::Wait);
+        assert_eq!(guide_action(Granted, later, true), GuideAction::Complete);
+        assert_eq!(
+            guide_action(Granted, Duration::ZERO, false),
+            GuideAction::Complete
+        );
+        assert_eq!(
+            guide_action(NotRequired, Duration::ZERO, false),
+            GuideAction::Complete
+        );
+    }
 
     #[test]
     fn optional_guide_after_recording_grant_respects_snap_preferences() {

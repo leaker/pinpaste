@@ -193,6 +193,7 @@ hotkey_conflict = "전역 단축키 충돌"
 hotkey_conflict_hint = "환경설정 → 단축키에서 조정하세요"
 
 [permission_dialog]
+recovery = "이미 켜져 있나요? 시스템 설정에서 PinPaste를 선택하고 − 버튼으로 삭제하세요. 아래 아이콘을 목록에 다시 드래그하고 스위치를 켜세요. 권한이 적용되면 이 창이 자동으로 닫힙니다."
 accessibility_body = "캡처할 때 버튼이나 입력란에 마우스를 올려 자동으로 선택하려면 시스템 설정의 손쉬운 사용에서 PinPaste를 켜세요. 허용하지 않아도 직접 영역을 선택할 수 있습니다."
 accessibility_drag_hint = "목록에 없다면 이 아이콘을 목록으로 드래그한 뒤 켜세요."
 title = "화면 기록 권한 필요"

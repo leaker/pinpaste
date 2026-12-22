@@ -193,6 +193,7 @@ hotkey_conflict = "Conflitto scorciatoia globale"
 hotkey_conflict_hint = "Modifica in Preferenze → Scorciatoie"
 
 [permission_dialog]
+recovery = "Già attivo? In Impostazioni di Sistema, seleziona PinPaste e fai clic su −. Trascina di nuovo l’icona qui sotto nell’elenco e attiva PinPaste. La finestra si chiuderà quando avrai concesso l’accesso."
 accessibility_body = "Attiva PinPaste in Accessibilità nelle Impostazioni di Sistema per selezionare pulsanti e campi al passaggio del puntatore durante la cattura. Puoi sempre selezionare a mano."
 accessibility_drag_hint = "Se manca, trascina questa icona nell’elenco e attiva PinPaste."
 title = "Permesso Registrazione schermo richiesto"

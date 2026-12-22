@@ -193,6 +193,7 @@ hotkey_conflict = "Global hotkey conflict"
 hotkey_conflict_hint = "Adjust in Preferences → Hotkeys"
 
 [permission_dialog]
+recovery = "Already enabled? In System Settings, select PinPaste and click − to remove the old entry. Drag the icon below back into the list and enable it. This window closes when access takes effect."
 accessibility_body = "To select buttons and text fields by hovering over them during capture, enable PinPaste under Accessibility in System Settings. You can still select areas manually without it."
 accessibility_drag_hint = "Missing from the list? Drag this icon there and enable PinPaste."
 title = "Screen Recording Permission Required"

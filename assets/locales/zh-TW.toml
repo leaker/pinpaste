@@ -193,6 +193,7 @@ hotkey_conflict = "部分全域快捷鍵衝突"
 hotkey_conflict_hint = "請在偏好設定 → 快捷鍵中調整"
 
 [permission_dialog]
+recovery = "開關已開啟，視窗卻沒關閉？請在系統設定中選取 PinPaste，按「−」移除舊紀錄，再將下方圖示拖回列表並開啟開關。授權生效後此視窗會自動關閉。"
 accessibility_body = "開啟後，截圖時將游標移到按鈕或輸入框上，就能自動框選。請在系統設定的「輔助使用」中開啟 PinPaste。略過後仍可手動框選。"
 accessibility_drag_hint = "清單中沒有 PinPaste？將圖示拖進去，再打開開關。"
 title = "需要螢幕錄製權限"
