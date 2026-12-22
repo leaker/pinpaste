@@ -10,6 +10,8 @@ FILES = (
     "README.zh-CN.md",
     "LICENSE",
     "assets/icons/pinpaste.png",
+    "packaging/site/share/readme-en.png",
+    "packaging/site/share/readme-zh.png",
     "packaging/site/features/snip.svg",
     "packaging/site/features/pin.svg",
     "packaging/site/toolbar/primary.png",

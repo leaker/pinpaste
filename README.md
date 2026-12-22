@@ -12,7 +12,12 @@
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-PinPaste is a free, open-source screenshot tool written in Rust for macOS, Windows, and Linux. Following a setup guide? Press **F1** to select the steps, then **Ctrl+T** (**⌘T** on Mac) to pin them. The instructions stay visible when you switch back to Settings.
+PinPaste is a free, open-source screenshot tool written in Rust for macOS, Windows, and Linux. Copying an address from an email into a form? Press **F1** to select the address, then **Ctrl+T** (**⌘T** on Mac) to pin it. It stays in view while you fill in the form.
+
+<p align="center">
+  <img src="packaging/site/share/readme-en.png" width="640" alt="An address pinned on top of a shipping form while its fields are filled in"><br>
+  <sub>Illustration</sub>
+</p>
 
 | <kbd>F1</kbd> Capture and annotate | <kbd>F3</kbd> Pin from the clipboard |
 | :--- | :--- |

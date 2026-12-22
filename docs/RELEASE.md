@@ -219,7 +219,7 @@ a translation gains a character the build stops and names it. Run
 `demo.py` and `demo.css` draw the demonstrations on the landing page. When its
 headline or the first demonstration changes, build the site, run
 `uv run --script packaging/site/share.py` to redraw the pictures that chats show
-with a link, commit them and build again.
+with a link and those of the READMEs, commit them and build again.
 
 1. Run `npm run build`, `npm test` and `npx cf deploy --prebuilt --dry-run`.
 2. After approval run `npx cf deploy --prebuilt` from the same checkout.

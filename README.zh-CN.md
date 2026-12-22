@@ -12,7 +12,12 @@
   <a href="README.md">English</a>
 </p>
 
-PinPaste 是用 Rust 编写的免费开源截图工具，支持 macOS、Windows 和 Linux。照着文档改设置时，按 **F1** 框选那几行，再按 **Ctrl+T**（Mac 用 **⌘T**）。切回设置窗口，操作步骤还留在眼前。
+PinPaste 是用 Rust 编写的免费开源截图工具，支持 macOS、Windows 和 Linux。照着邮件填快递单时，按 **F1** 框选收件信息，再按 **Ctrl+T**（Mac 用 **⌘T**）贴在屏幕上。切到表单，姓名、电话和地址还留在眼前。
+
+<p align="center">
+  <img src="packaging/site/share/readme-zh.png" width="640" alt="收件信息贴在快递表单上方，照着填写姓名、电话和地址"><br>
+  <sub>画面为示意图</sub>
+</p>
 
 | <kbd>F1</kbd> 截图并标注 | <kbd>F3</kbd> 把剪贴板内容贴到屏幕上 |
 | :--- | :--- |

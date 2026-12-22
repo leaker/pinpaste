@@ -3,12 +3,13 @@
 # requires-python = ">=3.12"
 # dependencies = ["playwright==1.65.1"]
 # ///
-"""Draw the picture that chats and social sites show with a link to the site.
+"""Draw the pictures that chats show with a link to the site, and those of the READMEs.
 
     uv run --script packaging/site/share.py
 
 It arranges the headline and the demonstration of each built home page in
-dist/ and writes share/<language>.jpg. It uses the installed Google Chrome.
+dist/ and writes share/<language>.jpg. The demonstration alone, in English and
+in Chinese, is share/readme-<language>.png. It uses the installed Google Chrome.
 Rerun it after either changes, then build the site again.
 """
 
@@ -71,6 +72,26 @@ def main():
             page.evaluate(ARRANGE)
             page.wait_for_load_state("networkidle")
             page.screenshot(path=OUT / f"{code}.jpg", type="jpeg", quality=86)
+        page = browser.new_page(
+            viewport={"width": 720, "height": 630},
+            device_scale_factor=2,
+            color_scheme="light",
+            reduced_motion="reduce",
+        )
+        for code in ("en", "zh"):
+            page.goto(f"http://127.0.0.1:{server.server_port}/{code}/")
+            # Clear corners suit the light and the dark theme of GitHub.
+            page.add_style_tag(content="html, body { background: none; margin: 0; }")
+            page.evaluate(
+                """async () => {
+                  const stage = document.querySelector(".stage");
+                  stage.style.maxWidth = "none";
+                  document.body.replaceChildren(stage);
+                  await document.fonts.ready;
+                }"""
+            )
+            page.wait_for_load_state("networkidle")
+            page.locator(".stage").screenshot(path=OUT / f"readme-{code}.png", omit_background=True)
         browser.close()
     server.shutdown()
 
