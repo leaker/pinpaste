@@ -360,7 +360,9 @@ pub struct GeneralConfig {
     pub launch_at_login: bool,
     pub show_tray_icon: bool,
     pub check_permissions_on_start: bool,
-    pub accessibility_guide_seen: bool,
+    /// Set only by "Later" in the Accessibility guide. Replaces `accessibility_guide_seen`,
+    /// which earlier versions also set without access having been granted.
+    pub accessibility_guide_dismissed: bool,
 }
 
 impl Default for GeneralConfig {
@@ -377,7 +379,7 @@ impl Default for GeneralConfig {
             launch_at_login: false,
             show_tray_icon: true,
             check_permissions_on_start: true,
-            accessibility_guide_seen: false,
+            accessibility_guide_dismissed: false,
         }
     }
 }
@@ -707,6 +709,14 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
+    // A stored "seen" ended setup after the first permission on every later launch.
+    #[test]
+    fn accessibility_is_offered_again_after_an_older_version_marked_it_seen() {
+        let old: super::AppConfig =
+            toml::from_str("[general]\naccessibility_guide_seen = true").unwrap();
+        assert!(!old.general.accessibility_guide_dismissed);
+    }
+
     #[test]
     fn update_defaults_keep_an_explicit_opt_out() {
         let legacy: super::AppConfig =

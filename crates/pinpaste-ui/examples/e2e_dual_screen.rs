@@ -168,12 +168,12 @@ async fn check_guides(cx: &mut AsyncApp, permissions: &GuidePermissions) -> Resu
         || !cx.update(|cx| {
             let store = cx.global::<AppStore>();
             store.permission_window.is_none()
-                && store
+                && !store
                     .config
                     .read(cx)
                     .config
                     .general
-                    .accessibility_guide_seen
+                    .accessibility_guide_dismissed
         })
     {
         return Err("grant did not finish onboarding".into());
@@ -226,7 +226,7 @@ fn main() {
             platform.clipboard = Arc::new(TestClipboard::default());
         } else {
             // The singleton test below should not open the optional onboarding step.
-            config.general.accessibility_guide_seen = true;
+            config.general.accessibility_guide_dismissed = true;
         }
         let platform = Arc::new(platform);
         let saved_clipboard_text = match platform.clipboard.read_pinnable_content() {

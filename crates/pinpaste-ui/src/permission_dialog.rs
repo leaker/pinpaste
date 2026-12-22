@@ -15,7 +15,7 @@ use crate::theme::ThemePalette;
 
 pub(crate) fn should_offer_accessibility(config: &pinpaste_core::config::AppConfig) -> bool {
     // Startup is gated by the caller. A user-initiated recording grant can also lead here.
-    config.snip.auto_detect_ui_elements && !config.general.accessibility_guide_seen
+    config.snip.auto_detect_ui_elements && !config.general.accessibility_guide_dismissed
 }
 
 // Only offer the running application, never a development executable or a
@@ -163,16 +163,14 @@ impl PermissionDialogView {
         }
     }
 
-    fn acknowledge_guide(kind: PermissionKind, cx: &mut gpui::App) {
-        if kind == PermissionKind::Accessibility {
-            let config = cx.global::<AppStore>().config.clone();
-            config.update(cx, |store, _| {
-                if !store.config.general.accessibility_guide_seen {
-                    store.config.general.accessibility_guide_seen = true;
-                    store.save();
-                }
-            });
-        }
+    fn set_accessibility_dismissed(dismissed: bool, cx: &mut gpui::App) {
+        let config = cx.global::<AppStore>().config.clone();
+        config.update(cx, |store, _| {
+            if store.config.general.accessibility_guide_dismissed != dismissed {
+                store.config.general.accessibility_guide_dismissed = dismissed;
+                store.save();
+            }
+        });
     }
 
     fn close_self(window: &mut Window, cx: &mut gpui::App) {
@@ -217,7 +215,10 @@ impl Render for PermissionDialogView {
                         if let Some(settings) = store.settings_window {
                             let _ = settings.update(cx, |view, _, cx| view.refresh_permissions(cx));
                         }
-                        Self::acknowledge_guide(kind, cx);
+                        if kind == PermissionKind::Accessibility {
+                            // Offer it again if access is ever revoked.
+                            Self::set_accessibility_dismissed(false, cx);
+                        }
                         Self::close_self(window, cx);
                         match kind {
                             PermissionKind::ScreenRecording => {
@@ -349,7 +350,9 @@ impl Render for PermissionDialogView {
                             .text_color(palette.text_secondary)
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                Self::acknowledge_guide(kind, cx);
+                                if kind == PermissionKind::Accessibility {
+                                    Self::set_accessibility_dismissed(true, cx);
+                                }
                                 Self::close_self(window, cx);
                             })
                             .child(dlg.later),
@@ -373,6 +376,11 @@ impl Render for PermissionDialogView {
                                         let _ = pinpaste_platform::macos::float_permission_guide(raw);
                                     },
                                 );
+                                if kind == PermissionKind::ScreenRecording {
+                                    // Setting up again from the start. Continue with Accessibility
+                                    // afterwards, including when macOS restarts the app in between.
+                                    Self::set_accessibility_dismissed(false, cx);
+                                }
                                 let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
                                 // Native prompts can run a nested event loop. Release the GPUI
                                 // borrow before calling into AppKit.
@@ -418,9 +426,9 @@ mod tests {
         let mut config = pinpaste_core::config::AppConfig::default();
         config.snip.auto_detect_ui_elements = true;
         assert!(should_offer_accessibility(&config));
-        config.general.accessibility_guide_seen = true;
+        config.general.accessibility_guide_dismissed = true;
         assert!(!should_offer_accessibility(&config));
-        config.general.accessibility_guide_seen = false;
+        config.general.accessibility_guide_dismissed = false;
         config.general.check_permissions_on_start = false;
         assert!(should_offer_accessibility(&config));
         config.general.check_permissions_on_start = true;
