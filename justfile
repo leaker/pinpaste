@@ -26,6 +26,11 @@ run:
 run:
     cargo run -p pinpaste
 
+# Run through LaunchServices like an installed app, so macOS checks PinPaste Dev's own permissions, not the terminal's
+[macos]
+run-open profile="debug": (bundle profile)
+    bash packaging/macos/run-dev.sh open
+
 # Run PinPaste with verbose debug logging
 [macos]
 run-debug: (bundle "debug")

@@ -46,6 +46,10 @@ if [[ -n "$(dev_pids)" ]]; then
     echo "PinPaste Dev is still running. Quit it before restarting." >&2
     exit 1
 fi
+
+# Run in the terminal by default. macOS then checks the terminal's permissions.
+if [[ -z "${1:-}" ]]; then exec "$exe"; fi
+
 for _ in {1..60}; do
     # shellcheck disable=SC2086
     registered $old_pids || break
