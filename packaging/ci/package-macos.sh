@@ -100,7 +100,7 @@ else
     (cd "$REPO_ROOT" && cargo fetch --locked)
   fi
   (cd "$REPO_ROOT" && just bundle release)
-  APP_SRC="$REPO_ROOT/target/bundle/PinPaste.app"
+  APP_SRC="$REPO_ROOT/target/bundle.noindex/PinPaste.app"
 fi
 
 if [[ ! -d "$APP_SRC" ]]; then

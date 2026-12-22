@@ -116,6 +116,6 @@ cd pinpaste
 just run-release
 ```
 
-On macOS, this builds and launches `target/bundle/PinPaste.app`. On Windows and Linux, you can also use `cargo run --locked --release -p pinpaste`. Run `just ci` for formatting checks, Clippy, and tests.
+On macOS, this builds and launches `target/bundle.noindex/PinPaste.app`. On Windows and Linux, you can also use `cargo run --locked --release -p pinpaste`. Run `just ci` for formatting checks, Clippy, and tests.
 
 [Architecture](https://github.com/leaker/pinpaste/blob/main/docs/DESIGN.md) · [Translations](https://github.com/leaker/pinpaste/tree/main/assets/locales) · [Report an issue](https://github.com/leaker/pinpaste/issues) · [Apache-2.0 license](LICENSE)

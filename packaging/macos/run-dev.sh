@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd -P "$(dirname "$0")/../.."
-app="$PWD/target/bundle/PinPaste.app"
+app="$PWD/target/bundle.noindex/PinPaste.app"
 exe="$app/Contents/MacOS/pinpaste"
 
 # Match this checkout only, including processes started by the old exec recipe.
@@ -11,7 +11,7 @@ dev_pids() {
         path=$(ps -p "$pid" -o comm=) || continue
         if [[ "$path" == "$exe" ]]; then
             echo "$pid"
-        elif [[ "$path" == "target/bundle/PinPaste.app/Contents/MacOS/pinpaste" ]] &&
+        elif [[ "$path" == "target/bundle.noindex/PinPaste.app/Contents/MacOS/pinpaste" ]] &&
              [[ "$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" == "$PWD" ]]; then
             echo "$pid"
         fi

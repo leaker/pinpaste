@@ -218,7 +218,7 @@ cargo build --release -p pinpaste
 
 # macOS
 just bundle release
-open target/bundle/PinPaste.app</pre></details></section>"""
+open target/bundle.noindex/PinPaste.app</pre></details></section>"""
 
 
 VERSION = release.read_workspace_version(ROOT)

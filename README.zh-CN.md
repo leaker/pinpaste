@@ -116,6 +116,6 @@ cd pinpaste
 just run-release
 ```
 
-macOS 下该命令会打包并启动 `target/bundle/PinPaste.app`。Windows 和 Linux 也可以直接运行 `cargo run --locked --release -p pinpaste`。用 `just ci` 检查格式、Clippy 和测试。
+macOS 下该命令会打包并启动 `target/bundle.noindex/PinPaste.app`。Windows 和 Linux 也可以直接运行 `cargo run --locked --release -p pinpaste`。用 `just ci` 检查格式、Clippy 和测试。
 
 [架构设计](https://github.com/leaker/pinpaste/blob/main/docs/DESIGN.md) · [翻译文件](https://github.com/leaker/pinpaste/tree/main/assets/locales) · [反馈问题](https://github.com/leaker/pinpaste/issues) · [Apache-2.0 许可证](LICENSE)

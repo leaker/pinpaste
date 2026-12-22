@@ -102,7 +102,8 @@ bundle profile="debug":
       cargo build -p pinpaste
       BIN="target/debug/pinpaste"
     fi
-    APP_DIR="target/bundle/PinPaste.app"
+    # Spotlight skips .noindex, so searches only find the installed app.
+    APP_DIR="target/bundle.noindex/PinPaste.app"
     rm -rf "$APP_DIR"
     mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
     cp "$BIN" "$APP_DIR/Contents/MacOS/pinpaste"
