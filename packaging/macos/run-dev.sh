@@ -18,6 +18,16 @@ dev_pids() {
     done
 }
 
+# LaunchServices drops an app shortly after its process exits. Opening the
+# bundle in between fails with error -600.
+registered() {
+    local pid
+    for pid in "$@"; do
+        [[ -z "$(lsappinfo find "pid=$pid")" ]] || return 0
+    done
+    return 1
+}
+
 stop_dev() {
     local pid
     for pid in $(dev_pids); do
@@ -25,6 +35,7 @@ stop_dev() {
     done
 }
 
+old_pids=$(dev_pids)
 stop_dev
 if [[ "${1:-}" == stop ]]; then exit 0; fi
 for _ in {1..30}; do
@@ -35,6 +46,11 @@ if [[ -n "$(dev_pids)" ]]; then
     echo "PinPaste Dev is still running. Quit it before restarting." >&2
     exit 1
 fi
+for _ in {1..60}; do
+    # shellcheck disable=SC2086
+    registered $old_pids || break
+    sleep 0.05
+done
 
 # LaunchServices gives the app its own TCC identity instead of the terminal's.
 if [[ "${1:-}" == background ]]; then exec open "$app"; fi
