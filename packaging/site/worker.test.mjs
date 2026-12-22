@@ -98,18 +98,14 @@ test("localized sections link correctly and feature cards use inline illustratio
     const home = fs.readFileSync(`dist/${code}/index.html`, "utf8");
     assert.doesNotMatch(home, /<dialog|mac-snip-|mac-pins-/);
     const cards = [...home.matchAll(/<article id="(\w+)">(.*?)<\/article>/gs)];
-    const icons = {
-      snip: "crop",
-      pin: "pin",
-      mark: "step_number",
-      blur: "mosaic",
-    };
+    const icons = { snip: "crop", mark: "step_number", blur: "mosaic" };
     assert.deepEqual(
       cards.map(([, key]) => key),
-      Object.keys(icons),
+      [...Object.keys(icons), "ocr"],
     );
     for (const [, key, card] of cards) {
       assert.doesNotMatch(card, /<(?:a|button)\b/);
+      if (key === "ocr") continue; // The app keeps this icon in its source.
       const svg = fs.readFileSync(
         `crates/pinpaste-ui/src/icons/${icons[key]}.svg`,
         "utf8",
@@ -222,6 +218,15 @@ test("every language is offered in its own words, before the header", () => {
   assert.deepEqual(Object.keys(texts), Object.values(languages).map(([tag]) => tag));
   for (const [tag, words] of Object.entries(texts))
     for (const key of ["name", "pick", "go", "close"]) assert.ok(words[key], tag + key);
+});
+
+test("the home page shows a pin at work", () => {
+  for (const code of Object.keys(languages)) {
+    const html = fs.readFileSync(`dist/${code}/index.html`, "utf8");
+    assert.equal(html.match(/<div class="stage" aria-hidden="true">/g).length, 1, code);
+    assert.equal(html.match(/<div class="fig" aria-hidden="true">/g).length, 3, code);
+    assert.match(html, /<section id="pin"><h2>/);
+  }
 });
 
 test("shortcuts name the modifier of each system", () => {

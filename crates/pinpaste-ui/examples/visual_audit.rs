@@ -1,8 +1,9 @@
 //! Visual QA audit harness: renders EVERY PinPaste UI screen on the real GPUI GPU pipeline
 //! and captures cropped PNG screenshots to `/tmp/pinpaste_visual_audit/` for pixel inspection.
 //! On macOS, run `PINPASTE_AUDIT_TOOLBAR=1 cargo run -p pinpaste-ui --example visual_audit`
-//! to capture the website toolbar rows in target/site-audit. Inspect the crops before copying
-//! primary.png and the locale PNGs to packaging/site/toolbar when the toolbar layout changes.
+//! to capture the toolbar rows in target/site-audit. Inspect the crops before copying primary.png,
+//! en-US.png and zh-CN.png, which the READMEs show, to packaging/site/toolbar when the toolbar
+//! layout changes. The website draws its toolbar in packaging/site/demo.py.
 
 use std::path::PathBuf;
 use std::sync::Arc;

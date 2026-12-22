@@ -73,6 +73,13 @@
       localStorage.setItem("pinpaste-theme", root.dataset.theme);
     } catch {}
   };
+  // Rest the drawings that are out of sight.
+  const sight = new IntersectionObserver((changes) => {
+    for (const { target, isIntersecting } of changes)
+      target.classList.toggle("off", !isIntersecting);
+  });
+  for (const drawing of document.querySelectorAll(".desk, .fig"))
+    sight.observe(drawing);
   // A link to one answer opens it.
   const answer = () => {
     const target = document.getElementById(location.hash.slice(1));

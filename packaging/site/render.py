@@ -10,6 +10,7 @@ from pathlib import Path
 from string import Template
 
 import build_site as release
+import demo
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -22,10 +23,10 @@ PAGES = {
     "privacy/": ("privacy", "localText"),
 }
 FEATURE_ICONS = {
-    "snip": "crop",
-    "pin": "pin",
-    "mark": "step_number",
-    "blur": "mosaic",
+    "snip": "Crop",
+    "mark": "StepNumber",
+    "blur": "Mosaic",
+    "ocr": "Ocr",
 }
 REPO = "https://github.com/leaker/pinpaste"
 LATEST = f"{REPO}/releases/latest/download"
@@ -45,7 +46,8 @@ def stylesheet():
     faces = re.sub(
         r'url\("([^"]+)"\)', lambda match: f'url("{files[match[1]]}")', (fonts / "fonts.css").read_text()
     )
-    data = (faces + (HERE / "style.css").read_text()).encode()
+    drawings = (HERE / "demo.css").read_text().replace("wall.svg", asset(HERE / "features" / "wall.svg"))
+    data = (faces + (HERE / "style.css").read_text() + drawings).encode()
     name = f"/static/style.{sha256(data).hexdigest()[:16]}.css"
     (OUT / name[1:]).write_bytes(data)
     return name, files["onest.woff2"]
@@ -174,9 +176,6 @@ def content(lang, page, t, media, packages):
     if packages:
         t = {**t, "get": t["download"]}
 
-    def section(key, body=None):
-        return f"<section><h2>{t[key]}</h2><p>{t[body or key + 'Text']}</p></section>"
-
     def table(rows):
         return (
             "<table>"
@@ -254,27 +253,24 @@ def content(lang, page, t, media, packages):
             ],
         )
 
+    only = {"ocr": f'<span class="only">{t["macOnly"]}</span>'}
     cards = "".join(
-        f'<article id="{key}"><h3>{media[key + "_icon"]}{t[key]}</h3>'
+        f'<article id="{key}"><h3>{media[key + "_icon"]}{t[key]}{only.get(key, "")}</h3>'
         f'<p>{t[key + "Text"]}</p>'
         f'{media[key]}</article>'
         for key in FEATURE_ICONS
     )
-    return f"""<div class="hero"><div><div class="tag">{t["builtWith"]} · {t["free"]} · Apache-2.0</div>
+    return f"""<div class="hero"><div><div class="tag"><span>{t["builtWith"]} · {t["free"]} · <span>Apache-2.0</span></span></div>
     <h1><span>{t["hero1"]}</span> <span>{t["hero2"]}</span></h1>
     <p>{pin_shortcut(t["intro"])}</p>{hero_downloads(t, packages)}</div>
-    <div class="hero-preview" aria-hidden="true">
-    <img src="{media["alpine"]}" width="680" height="540" fetchpriority="high" alt="">
-    <img class="toolbar-main" src="{media["primary"]}" width="636" height="38" alt="">
-    <img class="toolbar-style" src="{media["toolbar"][lang]}" width="544" height="70" alt="">
-    </div></div>
+    {demo.stage(t)}</div>
     <div class="strip"><a href="#snip"><kbd>F1</kbd>{t["capture"]}</a>
     <a href="#pin"><kbd>F3</kbd>{t["paste"]}</a>
     <a href="/{lang}/support/#windows">{t["fnHint"]}</a></div>
+    {demo.pins(t, lang)}
     <section id="features"><div id="screenshots"><h2>{t["gallery"]}</h2></div>
     <div class="cards">{cards}</div></section>
-    <section id="shortcuts" class="pair"><div><h2>{t["shortcuts"]}</h2><p>{t["keyNote"]}</p>
-    {section("ocr")}</div>{hotkeys}</section>
+    <section id="shortcuts" class="pair"><div><h2>{t["shortcuts"]}</h2><p>{t["keyNote"]}</p></div>{hotkeys}</section>
     <section id="downloads"><div id="get"><h2>{t["get"]}</h2><p>{t["platform"]}</p>{downloads(t, packages)}
     <a href="/{lang}/support/">{t["guide"]} →</a></div>
     <details id="source"><summary>{t["build"]}</summary>
@@ -315,28 +311,10 @@ def main():
     (OUT / "static").mkdir(parents=True)
     for icon in ["favicon.ico", "icon.svg", "apple-touch-icon.png"]:
         shutil.copyfile(source / icon, OUT / icon)
-    toolbar = HERE / "toolbar"
-    styles = {}
-    for path in toolbar.glob("??-??.png"):
-        code = {"zh-CN": "zh", "zh-TW": "zh-tw", "pt-BR": "pt-br"}.get(
-            path.stem, path.stem.split("-")[0]
-        )
-        if code in styles:
-            raise ValueError(f"Duplicate toolbar locale: {code}")
-        styles[code] = asset(path)
-    if styles.keys() != LANGS.keys():
-        raise ValueError(f"Missing or unexpected toolbar locales: {styles.keys() ^ LANGS.keys()}")
-    media = {
-        "alpine": asset(HERE / "alpine.svg"),
-        "primary": asset(toolbar / "primary.png"),
-        "toolbar": styles,
-    }
+    media = {}
     for key, name in FEATURE_ICONS.items():
         media[key] = illustration(key)
-        svg = (ROOT / "crates/pinpaste-ui/src/icons" / f"{name}.svg").read_text()
-        media[key + "_icon"] = svg.replace("#FFFFFF", "currentColor").replace(
-            "<svg ", '<svg aria-hidden="true" '
-        )
+        media[key + "_icon"] = demo.app_icon(name)
     css, preload = stylesheet()
     js = asset(HERE / "choice.js")
     strip = (HERE / "strip.js").read_text().replace(

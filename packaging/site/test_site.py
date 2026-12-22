@@ -66,8 +66,6 @@ class LocaleParityTests(unittest.TestCase):
             public_key_hex_path=render.ROOT / "crates/pinpaste-platform/src/update-public.hex",
         )
         media = {
-            "alpine": "",
-            "primary": "",
             **{key: "" for key in render.FEATURE_ICONS},
             **{key + "_icon": "" for key in render.FEATURE_ICONS},
         }
@@ -79,7 +77,7 @@ class LocaleParityTests(unittest.TestCase):
                 self.assertEqual(hero.count('class="primary"'), 1)
                 self.assertIn('id="other-versions" href="#downloads" hidden', hero)
                 self.assertNotIn('type="radio"', hero)
-                body = render.content(lang, "", text, {**media, "toolbar": {lang: ""}}, packages)
+                body = render.content(lang, "", text, media, packages)
                 self.assertIn(f'data-label="{text["download"]}"', body)
                 self.assertIn(f'<h2>{text["download"]}</h2>', body)
                 self.assertNotIn(f"v{render.VERSION}", body)
