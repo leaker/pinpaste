@@ -81,13 +81,13 @@
   "pick": "Choisir la langue du site",
   "go": "Continuer",
   "onDevice": "Les captures sont traitées sur votre ordinateur et ne sont jamais envoyées en ligne. Aucun compte n’est nécessaire.",
-  "fnHint": "Aucune réaction ? Maintenez aussi Fn",
+  "fnHint": "Aucune réaction ? Maintenez aussi Fn",
   "moreFormats": "Autres formats",
   "minMac": "macOS 13 ou version ultérieure",
   "minWindows": "Windows 10 version 2004 ou ultérieure",
   "minLinux": "Ubuntu 24.04 ou version ultérieure, ou une autre distribution avec glibc 2.39 ou version ultérieure",
   "phone": "PinPaste est une application de bureau. Ouvrez pinpaste.top sur votre ordinateur pour la télécharger.",
-  "config": "Où se trouve le dossier de configuration ?",
+  "config": "Où se trouve le dossier de configuration ?",
   "direct": "Téléchargement direct",
   "storeBuild": "Mac App Store"
 }

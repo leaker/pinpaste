@@ -85,7 +85,7 @@
   "moreFormats": "其他格式",
   "minMac": "macOS 13 以上",
   "minWindows": "Windows 10（2004 版）以上",
-  "minLinux": "Ubuntu 24.04 以上，或其他 glibc 2.39 以上的發行版",
+  "minLinux": "Ubuntu 24.04 以上，或使用 glibc 2.39 以上版本的其他發行版",
   "phone": "PinPaste 是電腦軟體，請在電腦上開啟 pinpaste.top 下載。",
   "config": "設定資料夾在哪裡？",
   "direct": "直接下載版",
