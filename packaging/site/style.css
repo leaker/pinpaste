@@ -452,6 +452,7 @@ p {
   box-shadow: 0 0 0 4px #11b8901a;
   border-radius: 50%;
   margin-left: 4px;
+  flex: none;
 }
 .hero img {
   display: block;
@@ -915,31 +916,68 @@ article {
 }
 .packages {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 16px;
-  margin-top: 28px;
+  margin-top: 32px;
   text-align: start;
 }
 .packages article {
-  padding: 20px;
+  padding: 24px;
   border-radius: 16px;
   background: var(--card);
 }
-.packages h3, .packages h4 { margin: 0; }
-.packages h4 { margin-top: 18px; color: var(--muted); }
+#downloads .packages p {
+  font-size: 0.875rem;
+  line-height: 1.5;
+  margin: 6px 0 0;
+}
 #downloads .packages a {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  margin: 0;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
-  overflow-wrap: anywhere;
+  min-height: 48px;
+  margin: 10px 0 0;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
-.packages small { white-space: nowrap; color: var(--muted); }
-#downloads .packages p { font-size: .9rem; margin: 14px 0 0; }
-
+#downloads .packages a:hover {
+  background: var(--hover);
+  text-decoration: none;
+}
+.packages h3 + p + a {
+  margin-top: 18px;
+}
+.packages a span {
+  font-weight: 450;
+}
+#downloads .packages .fits {
+  color: #fff;
+  background: #1164dc;
+  border-color: #0953c1;
+}
+#downloads .packages .fits:hover {
+  background: #0954c7;
+}
+.packages details {
+  margin-top: 14px;
+}
+.packages summary {
+  padding-block: 12px;
+  font-size: 0.9375rem;
+}
+#downloads .packages details a {
+  min-height: 40px;
+  margin: 0 0 4px;
+  padding: 0;
+  border: 0;
+  font-size: 0.9375rem;
+}
+#downloads .packages details a:hover {
+  background: none;
+  text-decoration: underline;
+}
 .quick-download {
   margin-top: 26px;
   max-width: 420px;
@@ -957,6 +995,11 @@ article {
   font-size: .85rem;
   line-height: 1.45;
   margin: 10px 0 0;
+}
+.quick-download .local {
+  max-width: 46ch;
+  text-wrap: balance;
+  margin-top: 8px;
 }
 .quick-download > div {
   display: flex;

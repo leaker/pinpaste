@@ -181,8 +181,11 @@ test("one primary button links directly to the matching signed-manifest package"
       const [platform, cpu] = key.split("-");
       const label = {}, detail = {}, warning = {}, other = { hidden: true };
       const button = { dataset: { label: "Download" }, querySelector: tag => tag === "strong" ? label : detail };
+      const marks = [], order = [];
+      const card = { parentElement: { prepend: item => order.push(item) } };
       const elements = { "#recommended": button, "#unsigned": warning, "#other-versions": other,
-        [`[data-package="${key}"]`]: {href, dataset: {description}} };
+        [`[data-package="${key}"]`]: {
+          href, dataset: {description}, classList: {add: mark => marks.push(mark)}, closest: () => card } };
       await showDownload({querySelector: id => elements[id]}, {
         platform: platform === "windows" ? "Windows" : platform,
         userAgentData: {getHighEntropyValues: async () => ({architecture: cpu})}
@@ -191,7 +194,23 @@ test("one primary button links directly to the matching signed-manifest package"
       assert.equal(detail.textContent, description);
       assert.equal(warning.hidden, platform !== "windows");
       assert.equal(other.hidden, false);
+      assert.deepEqual(marks, ["fits"]);
+      assert.deepEqual(order, [card]);
     }
+  }
+});
+
+test("phones are told to download on a computer, unknown desktops keep the list", async () => {
+  for (const [nav, hidden] of [
+    [{ platform: "iPhone", maxTouchPoints: 5 }, false],
+    [{ platform: "MacIntel", maxTouchPoints: 5 }, false],
+    [{ platform: "Linux armv8l", userAgentData: { mobile: true } }, false],
+    [{ platform: "FreeBSD amd64", maxTouchPoints: 0 }, true],
+  ]) {
+    const phone = { hidden: true };
+    const elements = { "#recommended": {}, "#phone": phone };
+    await showDownload({ querySelector: id => elements[id] }, nav);
+    assert.equal(phone.hidden, hidden, nav.platform);
   }
 });
 

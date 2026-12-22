@@ -79,5 +79,11 @@
   "formats": "Outras versões",
   "chooseDesktop": "Escolher versão para computador",
   "pick": "Escolha o idioma do site",
-  "go": "Continuar"
+  "go": "Continuar",
+  "onDevice": "As capturas são processadas no seu computador e nunca são enviadas para a internet. Você não precisa de uma conta.",
+  "moreFormats": "Outros formatos",
+  "minMac": "macOS 13 ou posterior",
+  "minWindows": "Windows 10 versão 2004 ou posterior",
+  "minLinux": "Ubuntu 24.04 ou posterior, ou outra distribuição com glibc 2.39 ou posterior",
+  "phone": "O PinPaste é um aplicativo para computador. Abra pinpaste.top no seu computador para baixá-lo."
 }

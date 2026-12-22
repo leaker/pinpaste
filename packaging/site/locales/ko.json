@@ -79,5 +79,11 @@
   "formats": "다른 버전",
   "chooseDesktop": "데스크톱 버전 선택",
   "pick": "웹사이트 언어 선택",
-  "go": "계속"
+  "go": "계속",
+  "onDevice": "스크린샷은 사용자의 컴퓨터에서만 처리되며 업로드되지 않습니다. 계정도 필요 없습니다.",
+  "moreFormats": "다른 형식",
+  "minMac": "macOS 13 이상",
+  "minWindows": "Windows 10 버전 2004 이상",
+  "minLinux": "Ubuntu 24.04 이상 또는 glibc 2.39 이상을 사용하는 배포판",
+  "phone": "PinPaste는 데스크톱 앱입니다. 컴퓨터에서 pinpaste.top을 열어 다운로드하세요."
 }

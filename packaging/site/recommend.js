@@ -31,13 +31,20 @@ export async function showDownload(root, nav) {
   const button = root.querySelector("#recommended");
   if (!button) return;
   const key = await recommendedPackage(nav);
-  if (!key) return;
+  if (!key) {
+    // Nothing here installs on a phone or tablet.
+    if (nav.userAgentData?.mobile || nav.maxTouchPoints > 1) root.querySelector("#phone").hidden = false;
+    return;
+  }
   const file = root.querySelector('[data-package="' + key + '"]');
   if (!file) return;
   button.href = file.href;
   button.download = "";
   button.querySelector("strong").textContent = button.dataset.label;
   button.querySelector("small").textContent = file.dataset.description;
+  file.classList.add("fits");
+  const system = file.closest("article");
+  system.parentElement.prepend(system);
   root.querySelector("#other-versions").hidden = false;
   root.querySelector("#unsigned").hidden = !key.startsWith("windows-");
 }

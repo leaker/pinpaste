@@ -95,13 +95,16 @@ def downloads(t, packages):
     ]
     if packages:
         links.append('<div class="packages">')
-        for os_id, title in [("macos", "macOS"), ("windows", "Windows"), ("linux", "Linux")]:
-            links.append(f'<article><h3>{title}</h3>')
-            for arch in ("x64", "arm64"):
+        for os_id, title, needs in [
+            ("macos", "macOS", "minMac"),
+            ("windows", "Windows", "minWindows"),
+            ("linux", "Linux", "minLinux"),
+        ]:
+            main, more = [], []
+            for arch in ("arm64", "x64") if os_id == "macos" else ("x64", "arm64"):
                 cpu = "ARM64" if arch == "arm64" else "x64"
                 if os_id == "macos":
                     cpu = "Apple silicon" if arch == "arm64" else "Intel"
-                links.append(f"<h4>{cpu}</h4>")
                 for item in packages:
                     if (item.spec.platform, item.spec.arch) != (os_id, arch):
                         continue
@@ -117,10 +120,14 @@ def downloads(t, packages):
                             f' data-package="{os_id}-{arch}"'
                             f' data-description="{title} · {cpu} · {label}"'
                         )
-                    links.append(
-                        f'<a download href="{LATEST}/{name}"{recommended} aria-label="{title} {cpu} {label}">'
-                        f'{label}</a>'
+                    (main if recommended else more).append(
+                        f'<a download href="{LATEST}/{name}"{recommended}>'
+                        f'<strong>{cpu}</strong> <span>{label}</span></a>'
                     )
+            links.append(
+                f'<article data-os="{os_id}"><h3>{title}</h3><p>{t[needs]}</p>{"".join(main)}'
+                f'<details><summary>{t["moreFormats"]}</summary>{"".join(more)}</details>'
+            )
             if os_id == "windows":
                 links.append(f'<p>{t["unsigned"]}</p>')
             links.append("</article>")
@@ -138,9 +145,28 @@ def hero_downloads(t, packages):
         f'<a class="primary" id="recommended" href="#downloads" data-label="{t["get"]}">'
         f'<span aria-hidden="true">↓</span><span><strong>{t["chooseDesktop"]}</strong>'
         f'<small>Windows · macOS · Linux</small></span></a>'
+        f'<p id="phone" hidden>{t["phone"]}</p>'
         f'<p id="unsigned" hidden>{t["unsigned"]}</p>'
         f'<div><a id="other-versions" href="#downloads" hidden>{t["formats"]}</a>{source}</div>'
-        f'</div>'
+        f'<p class="local">{t["onDevice"]}</p></div>'
+    )
+
+
+def keys(*names):
+    """Draw a shortcut. MOD is ⌘ on a Mac and Ctrl elsewhere; the page shows both until it knows."""
+    both = '<kbd class="mac">⌘</kbd><span class="either">/</span><kbd class="pc">Ctrl</kbd>'
+    return '<span class="keys">' + "".join(
+        both if name == "MOD" else f"<kbd>{name}</kbd>" for name in names
+    ) + "</span>"
+
+
+def pin_shortcut(text):
+    """Leave only the visitor's variant of "⌘+T or Ctrl+T" in a sentence."""
+    return re.sub(
+        r"⌘\+T(.+?)Ctrl\+T",
+        r'<span class="mac">⌘+T</span><span class="either">\1</span><span class="pc">Ctrl+T</span>',
+        text,
+        count=1,
     )
 
 

@@ -79,5 +79,11 @@
   "formats": "Otras versiones",
   "chooseDesktop": "Elegir versión de escritorio",
   "pick": "Elige el idioma del sitio",
-  "go": "Continuar"
+  "go": "Continuar",
+  "onDevice": "Las capturas se procesan en tu ordenador y nunca se suben a internet. No necesitas una cuenta.",
+  "moreFormats": "Otros formatos",
+  "minMac": "macOS 13 o posterior",
+  "minWindows": "Windows 10 versión 2004 o posterior",
+  "minLinux": "Ubuntu 24.04 o posterior, u otra distribución con glibc 2.39 o posterior",
+  "phone": "PinPaste es una aplicación de escritorio. Abre pinpaste.top en tu ordenador para descargarla."
 }

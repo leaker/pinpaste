@@ -79,5 +79,11 @@
   "formats": "其他版本",
   "chooseDesktop": "选择电脑版",
   "pick": "选择网站语言",
-  "go": "继续"
+  "go": "继续",
+  "onDevice": "截图只在你的电脑上处理，不会上传，也不用注册账号。",
+  "moreFormats": "其他格式",
+  "minMac": "macOS 13 及以上",
+  "minWindows": "Windows 10（2004 版）及以上",
+  "minLinux": "Ubuntu 24.04 及以上，或其他 glibc 2.39 及以上的发行版",
+  "phone": "PinPaste 是电脑软件，请在电脑上打开 pinpaste.top 下载。"
 }
