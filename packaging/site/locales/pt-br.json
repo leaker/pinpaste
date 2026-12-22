@@ -1,6 +1,5 @@
 {
   "language": "Idioma",
-  "view": "Ver esta página em português do Brasil",
   "close": "Fechar",
   "home": "Início",
   "support": "Suporte",
@@ -78,5 +77,7 @@
   "portable": "Portátil",
   "unsigned": "As versões para Windows não têm assinatura digital. O Windows pode exibir um aviso de fornecedor desconhecido.",
   "formats": "Outras versões",
-  "chooseDesktop": "Escolher versão para computador"
+  "chooseDesktop": "Escolher versão para computador",
+  "pick": "Escolha o idioma do site",
+  "go": "Continuar"
 }

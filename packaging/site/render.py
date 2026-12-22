@@ -305,6 +305,18 @@ def main():
         )
     css, preload = stylesheet()
     js = asset(HERE / "choice.js")
+    strip = (HERE / "strip.js").read_text().replace(
+        "= {}",
+        "= " + json.dumps(
+            {
+                tag: {"name": name, **{key: unescape(texts[code][key]) for key in ("pick", "go", "close")}}
+                for code, (tag, name) in LANGS.items()
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+        1,
+    )
     recommend = asset(HERE / "recommend.js")
     template = Template((HERE / "page.html").read_text())
     urls = []
@@ -320,7 +332,6 @@ def main():
             urls.append(url)
             menu = "".join(
                 f'<a href="/{loc}/{page}" hreflang="{lt}" lang="{lt}" '
-                f'data-view="{texts[loc]["view"]}" data-close="{texts[loc]["close"]}" '
                 f'aria-current="{str(loc == code).lower()}">{label}</a>'
                 for loc, (lt, label) in LANGS.items()
             )
@@ -336,6 +347,7 @@ def main():
                 desc=t[desc],
                 css=css,
                 preload=preload,
+                strip=strip,
                 js=js,
                 recommend=recommend,
                 menu=menu,

@@ -1,6 +1,5 @@
 {
   "language": "語言",
-  "view": "以繁體中文瀏覽此頁",
   "close": "關閉",
   "home": "首頁",
   "support": "支援",
@@ -78,5 +77,7 @@
   "portable": "免安裝版",
   "unsigned": "Windows 版尚未簽署，開啟時系統可能提示發行者不明。",
   "formats": "其他版本",
-  "chooseDesktop": "選擇電腦版"
+  "chooseDesktop": "選擇電腦版",
+  "pick": "選擇網站語言",
+  "go": "繼續"
 }

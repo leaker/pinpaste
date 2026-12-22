@@ -257,18 +257,8 @@ button:hover,
   border-width: 0 2px 2px 0;
   transform: translate(-4px, -2px) rotate(45deg);
 }
-aside {
-  justify-content: center;
-  background: var(--soft);
-  font-size: 0.9375rem;
-  padding: 2px 4%;
-  gap: 12px;
-}
-aside button {
-  position: relative;
-}
-aside button::before,
-aside button::after,
+.close::before,
+.close::after,
 main summary::before,
 main summary::after {
   content: "";
@@ -278,11 +268,94 @@ main summary::after {
   background: currentColor;
   border-radius: 1px;
 }
-aside button::before {
+.close::before {
   transform: rotate(45deg);
 }
-aside button::after {
+.close::after {
   transform: rotate(-45deg);
+}
+/* The strip that offers the page in the visitor's language */
+.offer {
+  background: var(--soft);
+  font-size: 0.9375rem;
+}
+.offer > div {
+  position: relative;
+  width: min(1160px, 92%);
+  margin: auto;
+  padding-block: 10px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.offer form {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 17rem) auto;
+  align-items: center;
+  gap: 10px 12px;
+}
+.offer select {
+  appearance: none;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 40px 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--card)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%237d8ca5' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E")
+    no-repeat right 12px center / 16px;
+}
+.offer .go {
+  padding-inline: 20px;
+  font-weight: 620;
+  color: #fff;
+  background: #1164dc;
+}
+.offer .go:hover {
+  background: #0954c7;
+}
+.close {
+  position: relative;
+}
+@supports (appearance: base-select) {
+  @media (pointer: fine) {
+    .offer select,
+    .offer ::picker(select) {
+      appearance: base-select;
+    }
+    .offer select {
+      align-items: center;
+    }
+    .offer select::picker-icon {
+      display: none;
+    }
+    .offer ::picker(select) {
+      margin-top: 6px;
+      padding: 6px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--card);
+      color: var(--fg);
+      box-shadow: var(--shadow);
+    }
+    .offer option {
+      min-height: 40px;
+      padding-inline: 10px;
+      border-radius: 8px;
+    }
+    .offer option:is(:hover, :focus-visible) {
+      background: var(--hover);
+      outline: 0;
+    }
+  }
+}
+@media (forced-colors: active) {
+  .offer .go {
+    border-color: ButtonText;
+  }
 }
 body {
   background-image: radial-gradient(
@@ -762,6 +835,24 @@ main details p {
   }
   footer .brand {
     width: 100%;
+  }
+}
+@media (max-width: 700px) {
+  .offer form {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .offer label {
+    grid-column: 1 / -1;
+    padding-inline-end: 44px;
+  }
+  .offer .close {
+    position: absolute;
+    top: 2px;
+    right: -12px;
+  }
+  /* iPhones zoom into smaller text. */
+  .offer select {
+    font-size: 1rem;
   }
 }
 @media (max-width: 560px) {

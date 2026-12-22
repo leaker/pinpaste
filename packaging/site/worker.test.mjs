@@ -195,6 +195,16 @@ test("one primary button links directly to the matching signed-manifest package"
   }
 });
 
+test("every language is offered in its own words, before the header", () => {
+  const html = fs.readFileSync("dist/en/index.html", "utf8");
+  const strip = html.indexOf("const TEXTS = ");
+  assert.ok(strip > html.indexOf("<body") && strip < html.indexOf("<header"));
+  const texts = JSON.parse(html.slice(strip).match(/const TEXTS = (\{.*\});/)[1]);
+  assert.deepEqual(Object.keys(texts), Object.values(languages).map(([tag]) => tag));
+  for (const [tag, words] of Object.entries(texts))
+    for (const key of ["name", "pick", "go", "close"]) assert.ok(words[key], tag + key);
+});
+
 test("direct GitHub Latest links and static redirects cover all packages", () => {
   const root = "https://github.com/leaker/pinpaste/releases/latest/download/";
   const redirects = fs.readFileSync("dist/_redirects", "utf8").trim().split("\n");

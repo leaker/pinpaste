@@ -73,39 +73,4 @@
       localStorage.setItem("pinpaste-theme", root.dataset.theme);
     } catch {}
   };
-  if (document.cookie.split(/;\s*/).some((c) => c.startsWith("pinpaste_lang=")))
-    return;
-  function resolve(tag) {
-    try {
-      const { language, script, region } = new Intl.Locale(tag);
-      if (language === "zh")
-        return script === "Hant" ||
-          (!script && ["TW", "HK", "MO"].includes(region))
-          ? "zh-Hant"
-          : "zh-Hans";
-      if (language === "pt") return "pt-BR";
-      return links.has(language) ? language : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  const target = navigator.languages.map(resolve).find(Boolean) || "en";
-  const page = document.documentElement.lang;
-  if (target === page) return;
-  const link = links.get(target).cloneNode(false);
-  link.removeAttribute("aria-current");
-  link.textContent = link.dataset.view;
-  link.onclick = () => remember(link);
-  const bar = document.createElement("aside");
-  bar.lang = target;
-  bar.dataset.nosnippet = "";
-  const close = document.createElement("button");
-  close.type = "button";
-  close.setAttribute("aria-label", link.dataset.close);
-  close.onclick = () => {
-    remember(links.get(page));
-    bar.remove();
-  };
-  bar.append(link, close);
-  document.querySelector("header").before(bar);
 })();

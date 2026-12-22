@@ -1,6 +1,5 @@
 {
   "language": "Lingua",
-  "view": "Visualizza questa pagina in italiano",
   "close": "Chiudi",
   "home": "Pagina iniziale",
   "support": "Supporto",
@@ -78,5 +77,7 @@
   "portable": "Portatile",
   "unsigned": "Le versioni per Windows non sono firmate. Windows potrebbe indicare che l’autore è sconosciuto.",
   "formats": "Altre versioni",
-  "chooseDesktop": "Scegli la versione desktop"
+  "chooseDesktop": "Scegli la versione desktop",
+  "pick": "Scegli la lingua del sito",
+  "go": "Continua"
 }
