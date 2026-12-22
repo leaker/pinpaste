@@ -16,6 +16,13 @@ $refs
 <link rel="preload" href="$preload" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="$css">
 <script>
+  {
+    // Show the shortcuts of this system. A phone or an iPad shows both.
+    const { userAgentData, platform, maxTouchPoints } = navigator;
+    const system = /^(mac|win|linux x86|linux$$)/i.exec(userAgentData?.platform || platform)?.[1].toLowerCase();
+    if (system && !userAgentData?.mobile && !(system === "mac" && maxTouchPoints > 1))
+      document.documentElement.dataset.keys = system === "mac" ? "mac" : "pc";
+  }
   try {
     const theme = localStorage.getItem("pinpaste-theme");
     if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;

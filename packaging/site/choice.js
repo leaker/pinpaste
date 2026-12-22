@@ -73,4 +73,11 @@
       localStorage.setItem("pinpaste-theme", root.dataset.theme);
     } catch {}
   };
+  // A link to one answer opens it.
+  const answer = () => {
+    const target = document.getElementById(location.hash.slice(1));
+    if (target?.matches("main details")) target.open = true;
+  };
+  addEventListener("hashchange", answer);
+  answer();
 })();

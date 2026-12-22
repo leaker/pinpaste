@@ -81,9 +81,13 @@
   "pick": "サイトの表示言語を選択",
   "go": "続ける",
   "onDevice": "スクリーンショットはお使いのパソコン内で処理され、アップロードされません。アカウント登録も不要です。",
+  "fnHint": "反応しないときは Fn も一緒に押す",
   "moreFormats": "その他の形式",
   "minMac": "macOS 13 以降",
   "minWindows": "Windows 10 バージョン 2004 以降",
   "minLinux": "Ubuntu 24.04 以降、または glibc 2.39 以降のディストリビューション",
-  "phone": "PinPaste はパソコン用のアプリです。パソコンで pinpaste.top を開いてダウンロードしてください。"
+  "phone": "PinPaste はパソコン用のアプリです。パソコンで pinpaste.top を開いてダウンロードしてください。",
+  "config": "設定フォルダーはどこにありますか？",
+  "direct": "直接ダウンロード版",
+  "storeBuild": "Mac App Store 版"
 }

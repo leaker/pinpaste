@@ -81,9 +81,13 @@
   "pick": "Sprache der Website wählen",
   "go": "Weiter",
   "onDevice": "Screenshots werden auf deinem Computer verarbeitet und nie hochgeladen. Du brauchst kein Konto.",
+  "fnHint": "Keine Reaktion? Fn mitdrücken",
   "moreFormats": "Weitere Formate",
   "minMac": "macOS 13 oder neuer",
   "minWindows": "Windows 10 Version 2004 oder neuer",
   "minLinux": "Ubuntu 24.04 oder neuer oder eine andere Distribution mit glibc 2.39 oder neuer",
-  "phone": "PinPaste läuft auf Desktop-Computern. Öffne pinpaste.top am Computer, um es herunterzuladen."
+  "phone": "PinPaste läuft auf Desktop-Computern. Öffne pinpaste.top am Computer, um es herunterzuladen.",
+  "config": "Wo liegt der Konfigurationsordner?",
+  "direct": "Direkter Download",
+  "storeBuild": "Mac App Store"
 }

@@ -539,7 +539,7 @@ a.primary:hover,
 }
 .strip a:last-child {
   margin-left: auto;
-  color: var(--blue);
+  text-decoration: underline;
 }
 kbd {
   display: inline-block;
@@ -556,12 +556,26 @@ kbd {
   background: var(--card);
   color: var(--fg);
 }
+.keys {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+/* The page head finds the system. Until then, and on phones, both variants show. */
+[data-keys="mac"] :is(.pc, .either),
+[data-keys="pc"] :is(.mac, .either) {
+  display: none;
+}
 .art {
   display: block;
   margin-top: auto;
   width: 100%;
   height: auto;
   border-radius: 12px;
+}
+.paths code {
+  overflow-wrap: anywhere;
 }
 code,
 pre {
@@ -570,6 +584,10 @@ pre {
 }
 code {
   font-size: 0.875em;
+}
+th small {
+  font-weight: 400;
+  color: var(--muted);
 }
 .strip kbd {
   color: var(--blue);

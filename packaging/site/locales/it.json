@@ -81,9 +81,13 @@
   "pick": "Scegli la lingua del sito",
   "go": "Continua",
   "onDevice": "Gli screenshot vengono elaborati sul tuo computer e non vengono mai caricati online. Non serve un account.",
+  "fnHint": "Non succede nulla? Tieni premuto anche Fn",
   "moreFormats": "Altri formati",
   "minMac": "macOS 13 o versioni successive",
   "minWindows": "Windows 10 versione 2004 o successive",
   "minLinux": "Ubuntu 24.04 o versioni successive, oppure un'altra distribuzione con glibc 2.39 o versioni successive",
-  "phone": "PinPaste è un'app desktop. Apri pinpaste.top sul computer per scaricarla."
+  "phone": "PinPaste è un'app desktop. Apri pinpaste.top sul computer per scaricarla.",
+  "config": "Dove si trova la cartella di configurazione?",
+  "direct": "Download diretto",
+  "storeBuild": "Mac App Store"
 }

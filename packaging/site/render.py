@@ -181,17 +181,25 @@ def content(lang, page, t, media, packages):
         return (
             "<table>"
             + "".join(
-                f'<tr><th scope="row"><kbd>{key}</kbd></th><td>{t[label]}</td></tr>'
-                for key, label in rows
+                f'<tr><th scope="row">{keys(*names)}</th><td>{t[label]}</td></tr>'
+                for *names, label in rows
             )
             + "</table>"
         )
 
     issues = f'<a href="{REPO}/issues">GitHub Issues ↗</a>'
-    paths = """<pre>macOS    ~/Library/Application Support/dev.pinpaste.PinPaste/
-macOS    ~/Library/Containers/top.pinpaste.app/Data/Library/Application Support/
-Windows  %APPDATA%\\pinpaste\\PinPaste\\config\\
-Linux    ~/.config/pinpaste/</pre>"""
+    paths = '<table class="paths">' + "".join(
+        f'<tr><th scope="row">{where}</th><td><code>{path}</code></td></tr>'
+        for where, path in [
+            (f'macOS<br><small>{t["direct"]}</small>', "~/Library/Application Support/dev.pinpaste.PinPaste/"),
+            (
+                f'macOS<br><small>{t["storeBuild"]}</small>',
+                "~/Library/Containers/top.pinpaste.app/Data/Library/Application Support/",
+            ),
+            ("Windows", "%APPDATA%\\pinpaste\\PinPaste\\config\\"),
+            ("Linux", "~/.config/pinpaste/"),
+        ]
+    ) + "</table>"
 
     def document(title, chapters, lead=""):
         links = "".join(f'<a href="#{key}">{t[key]}</a>' for key, _ in chapters)
@@ -221,19 +229,19 @@ Linux    ~/.config/pinpaste/</pre>"""
         [
             ("F1", "capture"),
             ("F3", "paste"),
-            ("Shift+F3", "hide"),
-            ("Shift+F4", "escape"),
+            ("Shift", "F3", "hide"),
+            ("Shift", "F4", "escape"),
             ("Enter", "copy"),
-            ("⌘/Ctrl + S", "save"),
-            ("⇧ + ⌘/Ctrl + S", "saveAs"),
-            ("⌘/Ctrl + T", "pinKey"),
+            ("MOD", "S", "save"),
+            ("Shift", "MOD", "S", "saveAs"),
+            ("MOD", "T", "pinKey"),
             ("C", "color"),
             ("Esc", "cancel"),
         ]
     )
     if page == "support/":
         faq = "".join(
-            f"<details><summary>{t[k]}</summary><p>{t[k + 'Text']}</p></details>"
+            f"""<details id="{k}"><summary>{t[k]}</summary><p>{t[k + 'Text']}</p></details>"""
             for k in ["mac", "windows", "linux", "prefs", "files", "ocr", "updates"]
         )
         return document(
@@ -241,7 +249,7 @@ Linux    ~/.config/pinpaste/</pre>"""
             [
                 ("quick", f'<p>{t["start"]}</p>'),
                 ("shortcuts", f'<p>{t["keyNote"]}</p>{hotkeys}'),
-                ("guide", faq + paths),
+                ("guide", f'{faq}<details id="config"><summary>{t["config"]}</summary>{paths}</details>'),
                 ("report", f'<p>{t["reportText"]}</p>{issues}'),
             ],
         )
@@ -254,7 +262,7 @@ Linux    ~/.config/pinpaste/</pre>"""
     )
     return f"""<div class="hero"><div><div class="tag">{t["builtWith"]} · {t["free"]} · Apache-2.0</div>
     <h1><span>{t["hero1"]}</span> <span>{t["hero2"]}</span></h1>
-    <p>{t["intro"]}</p>{hero_downloads(t, packages)}</div>
+    <p>{pin_shortcut(t["intro"])}</p>{hero_downloads(t, packages)}</div>
     <div class="hero-preview" aria-hidden="true">
     <img src="{media["alpine"]}" width="680" height="540" fetchpriority="high" alt="">
     <img class="toolbar-main" src="{media["primary"]}" width="636" height="38" alt="">
@@ -262,7 +270,7 @@ Linux    ~/.config/pinpaste/</pre>"""
     </div></div>
     <div class="strip"><a href="#snip"><kbd>F1</kbd>{t["capture"]}</a>
     <a href="#pin"><kbd>F3</kbd>{t["paste"]}</a>
-    <a href="#shortcuts">{t["shortcuts"]} ↓</a></div>
+    <a href="/{lang}/support/#windows">{t["fnHint"]}</a></div>
     <section id="features"><div id="screenshots"><h2>{t["gallery"]}</h2></div>
     <div class="cards">{cards}</div></section>
     <section id="shortcuts" class="pair"><div><h2>{t["shortcuts"]}</h2><p>{t["keyNote"]}</p>

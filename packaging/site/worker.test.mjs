@@ -224,6 +224,14 @@ test("every language is offered in its own words, before the header", () => {
     for (const key of ["name", "pick", "go", "close"]) assert.ok(words[key], tag + key);
 });
 
+test("shortcuts name the modifier of each system", () => {
+  for (const code of Object.keys(languages)) {
+    const html = fs.readFileSync(`dist/${code}/index.html`, "utf8");
+    assert.doesNotMatch(html, /\bMOD\b/);
+    for (const name of ["mac", "either", "pc"]) assert.ok(html.includes(`class="${name}"`), code + name);
+  }
+});
+
 test("direct GitHub Latest links and static redirects cover all packages", () => {
   const root = "https://github.com/leaker/pinpaste/releases/latest/download/";
   const redirects = fs.readFileSync("dist/_redirects", "utf8").trim().split("\n");

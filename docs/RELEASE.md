@@ -212,6 +212,10 @@ The `site/` folder contains the original bilingual fixtures and media used by
 the asset and release checks. Never deploy it directly. Only the generated
 `dist/` tree and the language preference Worker are published.
 
+The site serves its own fonts, cut down to the characters its pages show. When
+a translation gains a character the build stops and names it. Run
+`uv run --script packaging/site/fonts.py` and commit the new files.
+
 1. Run `npm run build`, `npm test` and `npx cf deploy --prebuilt --dry-run`.
 2. After approval run `npx cf deploy --prebuilt` from the same checkout.
 3. Run `python3 -B packaging/site/check_live.py` against the deployed build.
