@@ -41,8 +41,11 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
     "NSApplication",
     "NSCursor",
+    "NSDragging",
+    "NSDraggingItem",
     "NSEvent",
     "NSImage",
+    "NSPasteboard",
     "NSRunningApplication",
     "NSResponder",
     "NSScreen",
@@ -50,6 +53,7 @@ objc2-app-kit = { version = "0.3", features = [
     "NSTextView",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 objc2-core-foundation = { version = "0.3", features = [
     "CFArray",
@@ -73,6 +77,7 @@ objc2-foundation = { version = "0.3", features = [
     "NSDictionary",
     "NSGeometry",
     "NSString",
+    "NSURL",
     "NSValue",
 ] }
 windows-sys = { version = "0.59", features = [

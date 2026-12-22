@@ -118,13 +118,31 @@ impl pinpaste_platform::clipboard::ClipboardService for TestClipboard {
     }
 }
 
-use pinpaste_platform::permission::{PermissionKind, PermissionManager, PermissionState};
+use pinpaste_platform::permission::{
+    PermissionKind, PermissionManager, PermissionState, SettingsWindow,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Default)]
 struct GuidePermissions {
     screen: AtomicBool,
     accessibility: AtomicBool,
+    settings: std::sync::Mutex<SettingsWindow>,
+}
+
+impl Default for GuidePermissions {
+    fn default() -> Self {
+        Self {
+            screen: AtomicBool::new(false),
+            accessibility: AtomicBool::new(false),
+            settings: std::sync::Mutex::new(SettingsWindow::Closed),
+        }
+    }
+}
+
+impl GuidePermissions {
+    fn set_settings(&self, state: SettingsWindow) {
+        *self.settings.lock().unwrap() = state;
+    }
 }
 
 impl PermissionManager for GuidePermissions {
@@ -142,11 +160,96 @@ impl PermissionManager for GuidePermissions {
     fn request_or_open_settings(&self, _: PermissionKind) -> pinpaste_platform::PlatformResult<()> {
         Ok(())
     }
+    fn settings_window(&self) -> SettingsWindow {
+        self.settings.lock().unwrap().clone()
+    }
+}
+
+fn fake_settings(x: f32, above: Vec<LogicalRect>) -> SettingsWindow {
+    SettingsWindow::Visible {
+        frame: LogicalRect::new(x, 120., 740., 420.),
+        screen: LogicalRect::new(0., 30., 1920., 1000.),
+        above,
+    }
+}
+
+fn near(windows: &[LogicalRect], expected: LogicalRect) -> bool {
+    matches!(windows, [w] if (w.x - expected.x).abs() < 1.
+        && (w.y - expected.y).abs() < 1.
+        && (w.width - expected.width).abs() < 1.
+        && (w.height - expected.height).abs() < 1.)
+}
+
+/// The guide follows System Settings, hides beneath other apps and returns to
+/// the dialog when System Settings closes.
+async fn check_docked_guide(
+    cx: &mut AsyncApp,
+    permissions: &GuidePermissions,
+) -> Result<(), String> {
+    let docked = |x: f32| fake_settings(x, vec![]).guide_frame(132.).unwrap();
+    // The recording prompt opened System Settings instead of the dialog's button.
+    permissions.set_settings(fake_settings(200., vec![]));
+    sleep_ms(cx, 1300).await;
+    if !near(&own_windows(), docked(200.)) {
+        return Err(format!("guide did not dock: {:?}", own_windows()));
+    }
+    permissions.set_settings(fake_settings(600., vec![]));
+    sleep_ms(cx, 300).await;
+    if !near(&own_windows(), docked(600.)) {
+        return Err(format!("guide did not follow: {:?}", own_windows()));
+    }
+    permissions.set_settings(fake_settings(
+        600.,
+        vec![LogicalRect::new(0., 0., 1900., 900.)],
+    ));
+    sleep_ms(cx, 300).await;
+    if !own_windows().is_empty() {
+        return Err("guide covers another app".into());
+    }
+    permissions.set_settings(SettingsWindow::Closed);
+    sleep_ms(cx, 1800).await;
+    let dialog = own_windows();
+    if dialog.len() != 1 || near(&dialog, docked(600.)) {
+        return Err(format!("dialog did not return: {dialog:?}"));
+    }
+    Ok(())
 }
 
 async fn check_guides(cx: &mut AsyncApp, permissions: &GuidePermissions) -> Result<(), String> {
-    cx.update(AppStore::open_or_focus_permission_dialog);
+    let dismissed = |cx: &mut AsyncApp| {
+        cx.update(|cx| {
+            let config = &cx.global::<AppStore>().config.read(cx).config;
+            config.general.accessibility_guide_dismissed
+        })
+    };
+    // An old "Later" must not end a new setup after the first permission.
+    cx.update(|cx| {
+        let config = cx.global::<AppStore>().config.clone();
+        config.update(cx, |store, _| {
+            store.config.general.accessibility_guide_dismissed = true;
+        });
+    });
+    cx.update(|cx| {
+        AppStore::open_or_focus_permission_dialog(cx);
+        AppStore::open_or_focus_permission_dialog(cx);
+    });
+    sleep_ms(cx, 500).await;
+    let previous = cx.update(|cx| {
+        let handle = cx.global::<AppStore>().permission_window;
+        gpui_compat::close_windows_deferred(handle.into_iter().map(Into::into).collect(), cx);
+        AppStore::open_or_focus_permission_dialog(cx);
+        handle
+    });
     sleep_ms(cx, 1100).await;
+    let reopened = cx.update(|cx| cx.global::<AppStore>().permission_window);
+    if previous.is_none() || reopened.is_none() || reopened == previous || own_windows().len() != 1
+    {
+        return Err(format!("dialog is not a singleton: {:?}", own_windows()));
+    }
+    check_docked_guide(cx, permissions).await?;
+    if dismissed(cx) {
+        return Err("setup would stop after the recording permission".into());
+    }
     let first = cx
         .update(|cx| cx.global::<AppStore>().permission_window)
         .ok_or("missing recording guide")?;
@@ -162,19 +265,23 @@ async fn check_guides(cx: &mut AsyncApp, permissions: &GuidePermissions) -> Resu
     if own_windows().len() != 1 {
         return Err("denied guide closed early".into());
     }
+    permissions.set_settings(fake_settings(300., vec![]));
+    cx.update(|cx| AppStore::authorize(PermissionKind::Accessibility, cx));
+    sleep_ms(cx, 900).await;
+    if !near(
+        &own_windows(),
+        fake_settings(300., vec![]).guide_frame(132.).unwrap(),
+    ) {
+        return Err(format!(
+            "accessibility guide not docked: {:?}",
+            own_windows()
+        ));
+    }
     permissions.accessibility.store(true, Ordering::Relaxed);
     sleep_ms(cx, 1400).await;
     if !own_windows().is_empty()
-        || !cx.update(|cx| {
-            let store = cx.global::<AppStore>();
-            store.permission_window.is_none()
-                && !store
-                    .config
-                    .read(cx)
-                    .config
-                    .general
-                    .accessibility_guide_dismissed
-        })
+        || cx.update(|cx| cx.global::<AppStore>().permission_window.is_some())
+        || dismissed(cx)
     {
         return Err("grant did not finish onboarding".into());
     }

@@ -1,16 +1,18 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Context, CursorStyle, ExternalDragPayload, FileDragPaths, FontWeight, Image,
-    ImageFormat, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, img, px, rgb,
+    Animation, AnimationExt, AnyElement, AnyWindowHandle, Context, CursorStyle, FontWeight, Image,
+    ImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, Styled, Window, canvas, div, img, px, rgb,
 };
-use pinpaste_platform::permission::{PermissionKind, PermissionState};
+use pinpaste_core::i18n::PermissionDialogStrings;
+use pinpaste_platform::permission::{PermissionKind, PermissionState, SettingsWindow};
 
 use crate::gpui_compat;
-use crate::state::{AppServices, AppStore};
+use crate::icons::Icon;
+use crate::state::{AppServices, AppStore, PermissionGuide};
 use crate::theme::ThemePalette;
 
 pub(crate) fn should_offer_accessibility(config: &pinpaste_core::config::AppConfig) -> bool {
@@ -55,69 +57,6 @@ impl AppDrag {
             icon: Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())),
         })
     }
-
-    fn payload(path: &Path) -> ExternalDragPayload {
-        // .app is a package directory. GPUI hands its file URL to AppKit on window exit.
-        ExternalDragPayload::Files(FileDragPaths::new([(path.to_owned(), true)]))
-    }
-
-    fn card(&self, hint: String, palette: ThemePalette) -> impl IntoElement {
-        let icon = self.icon.clone();
-        div()
-            .id("permission-app-drag")
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .rounded_lg()
-            .bg(palette.surface)
-            .border_1()
-            .border_color(palette.panel_border)
-            .hover(move |s| s.bg(palette.surface_hover).border_color(palette.text_muted))
-            .cursor(CursorStyle::OpenHand)
-            .child(img(icon.clone()).size(px(44.)).flex_shrink_0())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
-                            self.path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned(),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(palette.text_secondary)
-                            .child(hint),
-                    ),
-            )
-            .on_drag(self.path.clone(), move |_, offset, _, cx| {
-                cx.new(|_| DragPreview(icon.clone(), offset))
-            })
-            .external_drag_payload(|path: &PathBuf, _, _| Some(Self::payload(path)))
-    }
-}
-
-struct DragPreview(Arc<Image>, gpui::Point<gpui::Pixels>);
-
-impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        // Keep the preview beneath the pointer even when dragging from the label.
-        div()
-            .relative()
-            .left(self.1.x - px(20.))
-            .top(self.1.y - px(20.))
-            .child(img(self.0.clone()).size(px(40.)))
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -137,33 +76,46 @@ fn guide_action(state: PermissionState, elapsed: Duration, recovery_shown: bool)
     }
 }
 
-/// One permission per window, with a matching System Settings destination and watcher.
+/// How long System Settings may stay closed before the guide returns to the dialog.
+fn closed_limit(opened_before: bool) -> Duration {
+    Duration::from_secs(if opened_before { 1 } else { 10 })
+}
+
+/// One permission per window. The dialog explains the permission; once System
+/// Settings is open, a docked guide below its app list replaces the dialog.
 pub struct PermissionDialogView {
-    pub(crate) kind: PermissionKind,
+    pub(crate) guide: PermissionGuide,
     status: PermissionState,
     show_recovery: bool,
-    // Dropping the view cancels both the timer and its pending check.
+    // Dropping the view cancels these tasks and any pending check.
     permission_watch: Option<gpui::Task<()>>,
+    settings_tracker: Option<gpui::Task<()>>,
     app_drag: Option<AppDrag>,
+    pressed_at: Option<Point<Pixels>>,
 }
 
 impl PermissionDialogView {
-    pub fn new(kind: PermissionKind, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(guide: PermissionGuide, cx: &mut Context<Self>) -> Self {
         let cfg = cx.global::<AppStore>().config.clone();
         cx.observe(&cfg, |_, _, cx| cx.notify()).detach();
-        let status = cx.global::<AppServices>().platform.permissions.check(kind);
+        let status = cx
+            .global::<AppServices>()
+            .platform
+            .permissions
+            .check(guide.kind);
+        let dark = ThemePalette::resolve(cfg.read(cx).config.general.theme).is_dark;
         Self {
-            kind,
+            guide,
             status,
             show_recovery: false,
             permission_watch: None,
-            app_drag: AppDrag::current(
-                ThemePalette::resolve(cfg.read(cx).config.general.theme).is_dark,
-            ),
+            settings_tracker: None,
+            app_drag: guide.docked.then(|| AppDrag::current(dark)).flatten(),
+            pressed_at: None,
         }
     }
 
-    fn set_accessibility_dismissed(dismissed: bool, cx: &mut gpui::App) {
+    pub(crate) fn set_accessibility_dismissed(dismissed: bool, cx: &mut gpui::App) {
         let config = cx.global::<AppStore>().config.clone();
         config.update(cx, |store, _| {
             if store.config.general.accessibility_guide_dismissed != dismissed {
@@ -176,97 +128,357 @@ impl PermissionDialogView {
     fn close_self(window: &mut Window, cx: &mut gpui::App) {
         gpui_compat::close_windows_deferred(vec![window.window_handle()], cx);
     }
-}
 
-impl Render for PermissionDialogView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let kind = self.kind;
-        if self.permission_watch.is_none() {
-            let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
-            self.permission_watch = Some(cx.spawn_in(window, async move |view, cx| {
-                let executor = cx.background_executor().clone();
-                let started = std::time::Instant::now();
-                let mut recovery_shown = false;
-                loop {
-                    executor.timer(Duration::from_millis(750)).await;
-                    let manager = permissions.clone();
-                    let state = executor.spawn(async move { manager.check(kind) }).await;
-                    let action = guide_action(state, started.elapsed(), recovery_shown);
-                    if action == GuideAction::Wait {
-                        continue;
+    fn dismiss(kind: PermissionKind, window: &mut Window, cx: &mut gpui::App) {
+        if kind == PermissionKind::Accessibility {
+            Self::set_accessibility_dismissed(true, cx);
+        }
+        Self::close_self(window, cx);
+    }
+
+    fn owns_guide(window: &Window, cx: &gpui::App) -> Option<bool> {
+        // The first draw can precede registration of the handle.
+        let owner = cx.global::<AppStore>().permission_window?;
+        Some(owner.window_id() == window.window_handle().window_id())
+    }
+
+    fn watch_permission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PermissionGuide { kind, docked } = self.guide;
+        let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
+        self.permission_watch = Some(cx.spawn_in(window, async move |view, cx| {
+            let executor = cx.background_executor().clone();
+            let started = Instant::now();
+            let mut recovery_shown = false;
+            let mut settings_in_front = true;
+            loop {
+                executor.timer(Duration::from_millis(750)).await;
+                let manager = permissions.clone();
+                let state = executor.spawn(async move { manager.check(kind) }).await;
+                let action = guide_action(state, started.elapsed(), recovery_shown);
+                // The system's own recording prompt also leads to System Settings.
+                // Follow it there, but ignore a window that was already in front.
+                let mut follow = false;
+                if !docked && kind == PermissionKind::ScreenRecording {
+                    let front = permissions.settings_window().is_frontmost();
+                    follow = front && !settings_in_front;
+                    settings_in_front = front;
+                }
+                if action == GuideAction::Wait && !follow {
+                    continue;
+                }
+                let done = cx.update(|window, cx| {
+                    match Self::owns_guide(window, cx) {
+                        None => return false,
+                        Some(false) => return true,
+                        Some(true) => {}
                     }
-                    let done = cx.update(|window, cx| {
-                        let store = cx.global::<AppStore>();
-                        // The first draw can precede registration of the handle.
-                        let Some(owner) = store.permission_window else {
-                            return false;
-                        };
-                        if owner.window_id() != window.window_handle().window_id() {
+                    if action != GuideAction::Complete {
+                        if follow {
+                            AppStore::show_guide(PermissionGuide { kind, docked: true }, cx);
                             return true;
                         }
-                        if action == GuideAction::Recover {
-                            recovery_shown = true;
-                            let _ = view.update(cx, |dialog, cx| {
-                                dialog.show_recovery = true;
-                                cx.notify();
-                            });
-                            return false;
-                        }
-                        if let Some(settings) = store.settings_window {
-                            let _ = settings.update(cx, |view, _, cx| view.refresh_permissions(cx));
-                        }
-                        if kind == PermissionKind::Accessibility {
+                        recovery_shown = true;
+                        let _ = view.update(cx, |dialog, cx| {
+                            dialog.show_recovery = true;
+                            cx.notify();
+                        });
+                        return false;
+                    }
+                    if let Some(settings) = cx.global::<AppStore>().settings_window {
+                        let _ = settings.update(cx, |view, _, cx| view.refresh_permissions(cx));
+                    }
+                    Self::close_self(window, cx);
+                    match kind {
+                        PermissionKind::ScreenRecording => AppStore::offer_accessibility_guide(cx),
+                        PermissionKind::Accessibility => {
                             // Offer it again if access is ever revoked.
                             Self::set_accessibility_dismissed(false, cx);
-                        }
-                        Self::close_self(window, cx);
-                        match kind {
-                            PermissionKind::ScreenRecording => {
-                                AppStore::offer_accessibility_guide(cx)
-                            }
-                            PermissionKind::Accessibility => {
-                                if permissions.check(PermissionKind::ScreenRecording)
-                                    == PermissionState::Denied
-                                {
-                                    AppStore::open_or_focus_permission_dialog(cx);
-                                }
+                            if permissions.check(PermissionKind::ScreenRecording)
+                                == PermissionState::Denied
+                            {
+                                AppStore::open_or_focus_permission_dialog(cx);
                             }
                         }
-                        true
-                    });
-                    if !matches!(done, Ok(false)) {
-                        break;
                     }
+                    true
+                });
+                if !matches!(done, Ok(false)) {
+                    break;
                 }
-            }));
-            let handle = window.window_handle();
-            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
-            gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
-                let _ = ext.set_ime_enabled(raw, false);
-            });
-        }
-        let (dlg, granted_str, denied_str, palette) = {
-            let store = cx.global::<AppStore>().config.read(cx);
-            let s = &store.strings;
-            (
-                {
-                    let mut dialog = s.permission_dialog.clone();
-                    if kind == PermissionKind::Accessibility {
-                        dialog.title = s.settings.perm_accessibility.clone();
-                        dialog.body = dialog.accessibility_body.clone();
-                        dialog.drag_body = dialog.accessibility_body.clone();
-                        dialog.drag_hint = dialog.accessibility_drag_hint.clone();
-                    }
-                    dialog
-                },
-                s.settings.perm_granted.clone(),
-                s.settings.perm_denied.clone(),
-                ThemePalette::resolve(store.config.general.theme),
-            )
-        };
-        let is_granted = self.status == PermissionState::Granted;
+            }
+        }));
+    }
 
-        let drag = self.app_drag.as_ref().filter(|_| !is_granted);
+    /// Keep the docked guide attached to System Settings. Return to the dialog
+    /// when System Settings closes before access was granted.
+    fn track_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self.guide.kind;
+        let handle: AnyWindowHandle = window.window_handle();
+        let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
+        self.settings_tracker = Some(cx.spawn_in(window, async move |view, cx| {
+            let executor = cx.background_executor().clone();
+            let mut opened = false;
+            let mut closed_at = Some(Instant::now());
+            let mut placed = None;
+            let mut moved_at = Instant::now();
+            loop {
+                let settings = permissions.settings_window();
+                if settings == SettingsWindow::Closed {
+                    let since = *closed_at.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= closed_limit(opened) {
+                        let done = cx.update(|window, cx| {
+                            match Self::owns_guide(window, cx) {
+                                None => return false,
+                                Some(false) => return true,
+                                Some(true) => {}
+                            }
+                            Self::close_self(window, cx);
+                            AppStore::show_permission_guide(kind, cx);
+                            true
+                        });
+                        if !matches!(done, Ok(false)) {
+                            break;
+                        }
+                    }
+                } else {
+                    opened = true;
+                    closed_at = None;
+                }
+                let Ok(height) = view.read_with(cx, |view, _| view.docked_height()) else {
+                    break;
+                };
+                let frame = settings.guide_frame(height);
+                if frame != placed {
+                    placed = frame;
+                    moved_at = Instant::now();
+                    #[cfg(target_os = "macos")]
+                    gpui_compat::apply_native_window_op_async(handle, cx, |raw| {
+                        let _ = pinpaste_platform::macos::place_permission_guide(raw, frame);
+                    });
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = handle;
+                }
+                // Follow a moving window closely without polling fast while it rests.
+                let moving = moved_at.elapsed() < Duration::from_millis(500);
+                executor
+                    .timer(Duration::from_millis(if moving { 16 } else { 100 }))
+                    .await;
+            }
+        }));
+    }
+
+    fn docked_height(&self) -> f32 {
+        if self.show_recovery { 188. } else { 132. }
+    }
+
+    fn render_docked(
+        &self,
+        text: PermissionDialogStrings,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind = self.guide.kind;
+        let hint = match (self.show_recovery, kind) {
+            (false, _) => text.dock_hint,
+            (true, PermissionKind::ScreenRecording) => text.restart_hint,
+            (true, PermissionKind::Accessibility) => text.recovery,
+        };
+        let arrow = div()
+            .size(px(30.))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(rgb(0x0A84FF))
+            .flex()
+            .items_center()
+            .justify_center()
+            .relative()
+            .child(Icon::ArrowUp.render(18., rgb(0xFFFFFF)));
+        #[cfg(target_os = "macos")]
+        let still = pinpaste_platform::macos::prefers_reduced_motion();
+        #[cfg(not(target_os = "macos"))]
+        let still = true;
+        let arrow = if still {
+            arrow.into_any_element()
+        } else {
+            arrow
+                .with_animation(
+                    "permission-guide-arrow",
+                    Animation::new(Duration::from_millis(1200))
+                        .repeat()
+                        .with_easing(gpui::bounce(gpui::ease_in_out))
+                        .with_max_fps(30.),
+                    |arrow, delta| arrow.top(px(3. - 6. * delta)),
+                )
+                .into_any_element()
+        };
+        let button = |label: String| {
+            div()
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .text_xs()
+                .cursor_pointer()
+                .child(label)
+        };
+        div()
+            .size_full()
+            .p_3()
+            .rounded_xl()
+            .bg(palette.window_bg)
+            .border_1()
+            .border_color(palette.panel_border)
+            .text_color(palette.text_primary)
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(arrow)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .children(self.app_drag.is_some().then(|| {
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(text.dock_title)
+                            }))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.text_secondary)
+                                    .child(hint),
+                            ),
+                    )
+                    .children(
+                        (self.show_recovery && kind == PermissionKind::ScreenRecording).then(
+                            || {
+                                button(text.restart)
+                                    .bg(palette.accent)
+                                    .text_color(palette.accent_text)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.restart())
+                            },
+                        ),
+                    )
+                    .child(
+                        button(text.later)
+                            .bg(palette.surface)
+                            .text_color(palette.text_secondary)
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                Self::dismiss(kind, window, cx);
+                            }),
+                    ),
+            )
+            .children(
+                self.app_drag
+                    .as_ref()
+                    .map(|app| Self::app_card(app, palette, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn app_card(app: &AppDrag, palette: ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        div()
+            .id("permission-app-drag")
+            .relative()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_1p5()
+            .rounded_lg()
+            .bg(palette.surface)
+            .border_1()
+            .border_color(palette.control_active_border)
+            .hover(move |s| s.bg(palette.surface_hover))
+            .cursor(CursorStyle::OpenHand)
+            .child(img(app.icon.clone()).size(px(36.)).flex_shrink_0())
+            .child(
+                div().text_sm().font_weight(FontWeight::MEDIUM).child(
+                    app.path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    this.pressed_at = Some(event.position);
+                }),
+            )
+            // Window-wide, because a quick drag can leave the card before its first move event.
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase.bubble() {
+                                let _ = view.update(cx, |this, _| this.drag_app(event, window));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
+    }
+
+    fn drag_app(&mut self, event: &MouseMoveEvent, window: &Window) {
+        let Some(start) = self.pressed_at else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.pressed_at = None;
+            return;
+        }
+        let moved = event.position - start;
+        if moved.x.abs().max(moved.y.abs()) < px(3.) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let (Some(app), Some(raw)) = (&self.app_drag, gpui_compat::raw_window_handle(window)) {
+            match pinpaste_platform::macos::begin_app_drag(raw, &app.path) {
+                Ok(()) => self.pressed_at = None,
+                // A replayed move has no AppKit event. The next real one will do.
+                Err(err) => tracing::debug!(%err, "app drag not started yet"),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = window;
+    }
+
+    fn render_dialog(
+        &self,
+        text: PermissionDialogStrings,
+        title: String,
+        denied: String,
+        palette: ThemePalette,
+    ) -> AnyElement {
+        let kind = self.guide.kind;
+        let body = match kind {
+            PermissionKind::ScreenRecording => text.body,
+            PermissionKind::Accessibility => text.accessibility_body,
+        };
+        let button = |label: String| {
+            div()
+                .px_3()
+                .py_1p5()
+                .rounded_sm()
+                .text_xs()
+                .cursor_pointer()
+                .child(label)
+        };
         div()
             .size_full()
             .p_5()
@@ -296,24 +508,19 @@ impl Render for PermissionDialogView {
                                     .min_w_0()
                                     .text_base()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(dlg.title),
+                                    .child(title),
                             )
-                            .child(
+                            .children((self.status == PermissionState::Denied).then(|| {
                                 div()
                                     .flex_shrink_0()
                                     .px_2()
                                     .py_0p5()
                                     .rounded_full()
                                     .text_xs()
-                                    .bg(if is_granted {
-                                        palette.success
-                                    } else {
-                                        rgb(0xDC2626)
-                                    })
+                                    .bg(rgb(0xDC2626))
                                     .text_color(rgb(0xFFFFFF))
-                                    .child(if is_granted { granted_str } else { denied_str }),
-                            ),
+                                    .child(denied)
+                            })),
                     )
                     .child(
                         div()
@@ -321,16 +528,9 @@ impl Render for PermissionDialogView {
                             .min_w_0()
                             .text_sm()
                             .text_color(palette.text_secondary)
-                            .child(if drag.is_some() && self.show_recovery {
-                                dlg.recovery
-                            } else if drag.is_some() {
-                                dlg.drag_body
-                            } else {
-                                dlg.body
-                            }),
+                            .child(body),
                     ),
             )
-            .children(drag.map(|app| app.card(dlg.drag_hint, palette)))
             .child(
                 div()
                     .flex()
@@ -341,58 +541,51 @@ impl Render for PermissionDialogView {
                     .border_t_1()
                     .border_color(palette.divider)
                     .child(
-                        div()
-                            .px_3()
-                            .py_1p5()
-                            .rounded_sm()
-                            .text_xs()
+                        button(text.later)
                             .bg(palette.surface)
                             .text_color(palette.text_secondary)
-                            .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                if kind == PermissionKind::Accessibility {
-                                    Self::set_accessibility_dismissed(true, cx);
-                                }
-                                Self::close_self(window, cx);
-                            })
-                            .child(dlg.later),
+                                Self::dismiss(kind, window, cx);
+                            }),
                     )
                     .child(
-                        div()
-                            .px_3()
-                            .py_1p5()
-                            .rounded_sm()
-                            .text_xs()
+                        button(text.open_settings)
                             .bg(palette.accent)
                             .text_color(palette.accent_text)
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                                // Keep the drag source visible when System Settings comes forward.
-                                #[cfg(target_os = "macos")]
-                                gpui_compat::schedule_native_window_op(
-                                    _window.window_handle(),
-                                    cx,
-                                    move |raw| {
-                                        let _ = pinpaste_platform::macos::float_permission_guide(raw);
-                                    },
-                                );
-                                if kind == PermissionKind::ScreenRecording {
-                                    // Setting up again from the start. Continue with Accessibility
-                                    // afterwards, including when macOS restarts the app in between.
-                                    Self::set_accessibility_dismissed(false, cx);
-                                }
-                                let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
-                                // Native prompts can run a nested event loop. Release the GPUI
-                                // borrow before calling into AppKit.
-                                cx.spawn(async move |_| {
-                                    if let Err(err) = permissions.request_or_open_settings(kind) {
-                                        tracing::warn!(%err, ?kind, "failed to open permission settings");
-                                    }
-                                }).detach();
-                            })
-                            .child(dlg.open_settings),
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                AppStore::authorize(kind, cx);
+                            }),
                     ),
             )
+            .into_any_element()
+    }
+}
+
+impl Render for PermissionDialogView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.permission_watch.is_none() {
+            self.watch_permission(window, cx);
+            if self.guide.docked {
+                self.track_settings(window, cx);
+            }
+            let handle = window.window_handle();
+            let ext = Arc::clone(&cx.global::<AppServices>().platform.window_ext);
+            gpui_compat::schedule_native_window_op(handle, cx, move |raw| {
+                let _ = ext.set_ime_enabled(raw, false);
+            });
+        }
+        let store = cx.global::<AppStore>().config.read(cx);
+        let palette = ThemePalette::resolve(store.config.general.theme);
+        let text = store.strings.permission_dialog.clone();
+        if self.guide.docked {
+            return self.render_docked(text, palette, cx);
+        }
+        let title = match self.guide.kind {
+            PermissionKind::ScreenRecording => text.title.clone(),
+            PermissionKind::Accessibility => store.strings.settings.perm_accessibility.clone(),
+        };
+        let denied = store.strings.settings.perm_denied.clone();
+        self.render_dialog(text, title, denied, palette)
     }
 }
 
@@ -437,13 +630,11 @@ mod tests {
     }
 
     #[test]
-    fn drag_offers_the_running_bundle_as_one_directory() {
+    fn drag_offers_the_running_bundle() {
         let exe = Path::new("/Users/测试/My Apps/PinPaste Beta.app/Contents/MacOS/pinpaste");
-        let bundle = bundle_root(exe).unwrap();
-        let ExternalDragPayload::Files(files) = AppDrag::payload(bundle);
         assert_eq!(
-            files.entries(),
-            &[(PathBuf::from("/Users/测试/My Apps/PinPaste Beta.app"), true)]
+            bundle_root(exe),
+            Some(Path::new("/Users/测试/My Apps/PinPaste Beta.app"))
         );
     }
 

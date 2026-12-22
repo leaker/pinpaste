@@ -194,12 +194,13 @@ hotkey_conflict_hint = "Modifiez dans Préférences → Raccourcis"
 
 [permission_dialog]
 recovery = "Déjà activé ? Dans Réglages Système, sélectionnez PinPaste et cliquez sur −. Faites glisser l’icône ci-dessous dans la liste et réactivez PinPaste. Cette fenêtre se fermera dès que l’accès sera accordé."
-accessibility_body = "Activez PinPaste dans Réglages Système, sous Accessibilité, pour sélectionner les boutons et les champs au survol pendant la capture. La sélection manuelle reste possible sans autorisation."
-accessibility_drag_hint = "Si PinPaste manque, glissez cette icône dans la liste et activez-le."
+accessibility_body = "Autorisez PinPaste dans Réglages Système pour sélectionner les boutons et les champs de texte au survol pendant la capture. La sélection manuelle reste possible sans cette autorisation."
+dock_title = "Faites glisser PinPaste dans la liste ci-dessus"
+dock_hint = "Déjà dans la liste ? Activez simplement son interrupteur."
+restart_hint = "Interrupteur déjà activé ? Rouvrez PinPaste pour appliquer l’autorisation."
+restart = "Rouvrir"
 title = "Autorisation Enregistrement de l’écran requise"
 body = "PinPaste a besoin de l’autorisation Enregistrement de l’écran pour capturer d’autres fenêtres. Ouvrez Réglages Système et activez PinPaste. Cette fenêtre se fermera automatiquement une fois l’autorisation active."
-drag_body = "Ouvrez Réglages Système et activez Enregistrement de l’écran pour PinPaste. S’il n’apparaît pas dans la liste, faites glisser l’icône ci-dessous dans la liste, puis activez le bouton. Cette fenêtre se fermera automatiquement une fois l’autorisation active."
-drag_hint = "Glisser vers la liste Enregistrement de l’écran"
 open_settings = "Ouvrir Réglages Système"
 later = "Plus tard"
 

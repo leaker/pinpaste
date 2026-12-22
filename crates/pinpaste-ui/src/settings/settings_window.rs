@@ -742,7 +742,7 @@ impl SettingsWindowView {
                     .text_color(palette.accent_text)
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        AppStore::show_permission_guide(kind, cx);
+                        AppStore::authorize(kind, cx);
                     })
                     .child(st.perm_open_settings.clone()),
             );

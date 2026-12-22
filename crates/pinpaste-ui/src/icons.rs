@@ -39,6 +39,7 @@ pub enum Icon {
     Rect,
     Ellipse,
     Arrow,
+    ArrowUp,
     Polyline,
     Brush,
     Highlighter,
@@ -88,11 +89,12 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::Select,
         Self::Rect,
         Self::Ellipse,
         Self::Arrow,
+        Self::ArrowUp,
         Self::Polyline,
         Self::Brush,
         Self::Highlighter,
@@ -147,6 +149,7 @@ impl Icon {
             Self::Rect => "icons/rect.svg",
             Self::Ellipse => "icons/ellipse.svg",
             Self::Arrow => "icons/arrow.svg",
+            Self::ArrowUp => "icons/arrow_up.svg",
             Self::Polyline => "icons/polyline.svg",
             Self::Brush => "icons/brush.svg",
             Self::Highlighter => "icons/highlighter.svg",
@@ -202,6 +205,7 @@ impl Icon {
             "icons/rect.svg" => Some(Self::Rect),
             "icons/ellipse.svg" => Some(Self::Ellipse),
             "icons/arrow.svg" => Some(Self::Arrow),
+            "icons/arrow_up.svg" => Some(Self::ArrowUp),
             "icons/polyline.svg" => Some(Self::Polyline),
             "icons/brush.svg" => Some(Self::Brush),
             "icons/highlighter.svg" => Some(Self::Highlighter),
@@ -258,6 +262,7 @@ impl Icon {
             Self::Rect => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2"/></svg>"##,
             Self::Ellipse => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg>"##,
             Self::Arrow => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="19" x2="19" y2="5"/><polyline points="10 5 19 5 19 14"/></svg>"##,
+            Self::ArrowUp => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="20" x2="12" y2="4"/><polyline points="5 11 12 4 19 11"/></svg>"##,
             Self::Polyline => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 18 9.5 8 14.5 15 20 6"/><circle cx="4" cy="18" r="1.5" fill="#FFFFFF"/><circle cx="9.5" cy="8" r="1.5" fill="#FFFFFF"/><circle cx="14.5" cy="15" r="1.5" fill="#FFFFFF"/><circle cx="20" cy="6" r="1.5" fill="#FFFFFF"/></svg>"##,
             Self::Brush => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>"##,
             Self::Highlighter => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l-6 6v3h9l3-3"/><path d="M21 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L13 4l8 8z"/></svg>"##,

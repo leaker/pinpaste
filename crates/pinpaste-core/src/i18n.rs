@@ -340,11 +340,12 @@ pub struct ToastStrings {
 pub struct PermissionDialogStrings {
     pub title: String,
     pub body: String,
-    pub drag_body: String,
-    pub drag_hint: String,
     pub accessibility_body: String,
-    pub accessibility_drag_hint: String,
+    pub dock_title: String,
+    pub dock_hint: String,
     pub recovery: String,
+    pub restart_hint: String,
+    pub restart: String,
     pub open_settings: String,
     pub later: String,
 }

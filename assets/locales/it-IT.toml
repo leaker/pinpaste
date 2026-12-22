@@ -194,12 +194,13 @@ hotkey_conflict_hint = "Modifica in Preferenze → Scorciatoie"
 
 [permission_dialog]
 recovery = "Già attivo? In Impostazioni di Sistema, seleziona PinPaste e fai clic su −. Trascina di nuovo l’icona qui sotto nell’elenco e attiva PinPaste. La finestra si chiuderà quando avrai concesso l’accesso."
-accessibility_body = "Attiva PinPaste in Accessibilità nelle Impostazioni di Sistema per selezionare pulsanti e campi al passaggio del puntatore durante la cattura. Puoi sempre selezionare a mano."
-accessibility_drag_hint = "Se manca, trascina questa icona nell’elenco e attiva PinPaste."
+accessibility_body = "Consenti PinPaste in Impostazioni di Sistema per selezionare pulsanti e campi di testo al passaggio del puntatore durante la cattura. Puoi comunque selezionare l’area manualmente."
+dock_title = "Trascina PinPaste nell’elenco qui sopra"
+dock_hint = "È già nell’elenco? Attiva il suo interruttore."
+restart_hint = "Interruttore già attivo? Riapri PinPaste per applicare il permesso."
+restart = "Riapri"
 title = "Permesso Registrazione schermo richiesto"
 body = "PinPaste richiede il permesso Registrazione schermo per catturare altre finestre. Apri Impostazioni di Sistema e attiva PinPaste. Questa finestra si chiuderà automaticamente non appena il permesso sarà attivo."
-drag_body = "Apri Impostazioni di Sistema e attiva Registrazione schermo per PinPaste. Se non compare nell’elenco, trascina l’icona qui sotto nell’elenco e attiva l’interruttore. Questa finestra si chiuderà automaticamente non appena il permesso sarà attivo."
-drag_hint = "Trascina nell’elenco Registrazione schermo"
 open_settings = "Apri Impostazioni di Sistema"
 later = "Più tardi"
 

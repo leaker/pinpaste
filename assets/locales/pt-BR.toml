@@ -194,12 +194,13 @@ hotkey_conflict_hint = "Ajuste em Preferências → Atalhos"
 
 [permission_dialog]
 recovery = "Já está ativado? Nos Ajustes do Sistema, selecione PinPaste e clique em −. Arraste o ícone abaixo de volta à lista e ative o PinPaste. A janela fechará quando o acesso for concedido."
-accessibility_body = "Ative o PinPaste em Acessibilidade nos Ajustes do Sistema para selecionar botões e campos ao passar o cursor durante a captura. Sem permissão, você ainda pode selecionar a área manualmente."
-accessibility_drag_hint = "Se não aparecer, arraste o ícone para a lista e ative o PinPaste."
+accessibility_body = "Autorize o PinPaste nos Ajustes do Sistema para selecionar botões e campos de texto ao passar o cursor durante a captura. Sem essa permissão, você ainda pode selecionar a área manualmente."
+dock_title = "Arraste o PinPaste para a lista acima"
+dock_hint = "Já está na lista? Basta ativar a chave dele."
+restart_hint = "A chave já está ativada? Reabra o PinPaste para aplicar a permissão."
+restart = "Reabrir"
 title = "Permissão de Gravação da Tela Necessária"
 body = "O PinPaste precisa da permissão de Gravação da Tela para capturar janelas de outros aplicativos. Abra Ajustes do Sistema e ative o PinPaste. Esta janela será fechada automaticamente assim que a permissão entrar em vigor."
-drag_body = "Abra Ajustes do Sistema e ative Gravação da Tela para o PinPaste. Se ele não estiver na lista, arraste o ícone abaixo para a lista e ative a opção. Esta janela será fechada automaticamente assim que a permissão entrar em vigor."
-drag_hint = "Arraste para a lista de Gravação da Tela"
 open_settings = "Abrir Ajustes do Sistema"
 later = "Agora não"
 

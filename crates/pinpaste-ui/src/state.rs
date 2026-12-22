@@ -30,8 +30,8 @@ use pinpaste_render::codec::{decode_image_file, encode_frame};
 use pinpaste_render::compositor::OffscreenCompositor;
 
 use crate::gpui_compat::{
-    self, permission_dialog_window_options, pin_window_options, settings_window_options,
-    snip_overlay_window_options,
+    self, docked_guide_window_options, permission_dialog_window_options, pin_window_options,
+    settings_window_options, snip_overlay_window_options,
 };
 use crate::permission_dialog::PermissionDialogView;
 use crate::pin::PinWindowView;
@@ -69,9 +69,16 @@ impl Global for AppStore {}
 #[derive(Default)]
 struct OpeningWindows {
     settings: bool,
-    permission: Option<PermissionKind>,
+    permission: Option<PermissionGuide>,
 }
 impl Global for OpeningWindows {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PermissionGuide {
+    pub kind: PermissionKind,
+    /// Attached to System Settings instead of a dialog of its own.
+    pub docked: bool,
+}
 
 impl AppStore {
     /// Enable uncoalesced high-frequency mouse sampling strictly while Snip or any Pin annotation
@@ -126,27 +133,65 @@ impl AppStore {
             .is_some_and(|pending| pending.permission.is_some())
     }
 
+    /// Explain the permission, or bring an unfinished guide back into view.
     pub(crate) fn show_permission_guide(kind: PermissionKind, cx: &mut App) {
+        let docked = false;
+        Self::show_guide(PermissionGuide { kind, docked }, cx);
+    }
+
+    /// Open the matching System Settings list and guide the user from there.
+    pub fn authorize(kind: PermissionKind, cx: &mut App) {
+        if cfg!(target_os = "macos") {
+            Self::show_guide(PermissionGuide { kind, docked: true }, cx);
+        }
+        Self::open_permission_settings(kind, cx);
+    }
+
+    fn open_permission_settings(kind: PermissionKind, cx: &mut App) {
+        let permissions = Arc::clone(&cx.global::<AppServices>().platform.permissions);
+        // Native prompts can run a nested event loop. Release the GPUI
+        // borrow before calling into AppKit.
+        cx.spawn(async move |_| {
+            if let Err(err) = permissions.request_or_open_settings(kind) {
+                tracing::warn!(%err, ?kind, "failed to open permission settings");
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn show_guide(guide: PermissionGuide, cx: &mut App) {
+        if guide.docked && guide.kind == PermissionKind::ScreenRecording {
+            // Setting up again from the start. Continue with Accessibility
+            // afterwards, including when macOS restarts the app in between.
+            PermissionDialogView::set_accessibility_dismissed(false, cx);
+        }
         if let Some(requested) = &mut cx.default_global::<OpeningWindows>().permission {
-            *requested = kind;
+            *requested = guide;
             return;
         }
-        cx.default_global::<OpeningWindows>().permission = Some(kind);
+        cx.default_global::<OpeningWindows>().permission = Some(guide);
         // Resolve the handle after any queued close. A later request may also
         // change which guide should be displayed before this task runs.
         cx.spawn(async move |cx: &mut AsyncApp| {
             let focus = cx.update(|cx| {
-                let kind = cx.default_global::<OpeningWindows>().permission.take()?;
+                let guide = cx.default_global::<OpeningWindows>().permission.take()?;
                 if let Some(handle) = cx.global::<Self>().permission_window
                     && let Ok(view) = handle.read(cx)
                 {
-                    if view.kind == kind {
+                    let current = view.guide;
+                    if current == guide && !guide.docked {
                         cx.activate(true);
                         return Some(handle);
                     }
+                    if current.kind == guide.kind && current.docked {
+                        if !guide.docked {
+                            Self::open_permission_settings(guide.kind, cx);
+                        }
+                        return None;
+                    }
                     gpui_compat::close_windows_deferred(vec![handle.into()], cx);
                 }
-                Self::open_permission_guide(kind, cx);
+                Self::open_permission_guide(guide, cx);
                 None
             });
             let Some(handle) = focus else { return };
@@ -164,16 +209,20 @@ impl AppStore {
         .detach();
     }
 
-    fn open_permission_guide(kind: PermissionKind, cx: &mut App) {
+    fn open_permission_guide(guide: PermissionGuide, cx: &mut App) {
         let strings = &cx.global::<AppStore>().config.read(cx).strings;
-        let title = match kind {
+        let title = match guide.kind {
             PermissionKind::ScreenRecording => strings.permission_dialog.title.clone(),
             PermissionKind::Accessibility => strings.settings.perm_accessibility.clone(),
         };
-        cx.default_global::<OpeningWindows>().permission = Some(kind);
-        let options = permission_dialog_window_options(title, cx);
+        cx.default_global::<OpeningWindows>().permission = Some(guide);
+        let options = if guide.docked {
+            docked_guide_window_options()
+        } else {
+            permission_dialog_window_options(title, cx)
+        };
         let open_task = cx.open_window(options, move |_window, cx| {
-            cx.new(|cx| PermissionDialogView::new(kind, cx))
+            cx.new(|cx| PermissionDialogView::new(guide, cx))
         });
 
         cx.spawn(async move |cx: &mut AsyncApp| {
@@ -187,13 +236,16 @@ impl AppStore {
                 cx.update_global::<AppStore, _>(|store, _| {
                     store.permission_window = Some(handle);
                 });
-                if let Some(next) = requested.filter(|next| *next != kind) {
-                    Self::show_permission_guide(next, cx);
+                if let Some(next) = requested.filter(|next| *next != guide) {
+                    Self::show_guide(next, cx);
                     return;
                 }
                 #[cfg(target_os = "macos")]
                 cx.set_activation_policy(gpui::ActivationPolicy::Regular);
-                cx.activate(true);
+                // A docked guide must leave System Settings active.
+                if !guide.docked {
+                    cx.activate(true);
+                }
             });
         })
         .detach();

@@ -39,7 +39,7 @@ pub fn reopen(cx: &mut App) {
     if let Some(handle) = store.permission_window
         && let Ok(view) = handle.read(cx)
     {
-        crate::state::AppStore::show_permission_guide(view.kind, cx);
+        crate::state::AppStore::show_permission_guide(view.guide.kind, cx);
     } else if !store.snip.read(cx).is_active() {
         crate::state::AppStore::open_or_focus_settings(cx);
     }
@@ -166,7 +166,7 @@ pub fn settings_window_options(title: String, cx: &App) -> WindowOptions {
 }
 
 pub fn permission_dialog_window_options(title: String, cx: &App) -> WindowOptions {
-    let (display_id, bounds) = centered_dialog(560., 316., cx);
+    let (display_id, bounds) = centered_dialog(520., 216., cx);
     WindowOptions {
         display_id,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -182,6 +182,27 @@ pub fn permission_dialog_window_options(title: String, cx: &App) -> WindowOption
         is_resizable: false,
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Opaque,
+        app_id: Some("dev.pinpaste.permission".into()),
+        ..Default::default()
+    }
+}
+
+/// Stays hidden until it is placed below System Settings.
+pub fn docked_guide_window_options() -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(500.), px(132.)),
+        ))),
+        titlebar: None,
+        focus: false,
+        show: false,
+        // A non-activating panel keeps System Settings active during the drag.
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
         app_id: Some("dev.pinpaste.permission".into()),
         ..Default::default()
     }

@@ -9,12 +9,13 @@ use std::process::Command;
 use objc2::rc::{Retained, autoreleasepool};
 #[cfg(feature = "mas")]
 use objc2::runtime::Bool;
-use objc2::runtime::{AnyClass, AnyObject};
+use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{
     NSAllRomanInputSourcesLocaleIdentifier, NSApplication, NSApplicationActivationPolicy, NSCursor,
-    NSEvent, NSImage, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
+    NSDraggingItem, NSEvent, NSEventType, NSImage, NSRunningApplication, NSScreen, NSView,
+    NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWindowStyleMask,
 };
 #[cfg(not(feature = "mas"))]
 use objc2_core_foundation::CGSize;
@@ -31,12 +32,13 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSData, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString,
+    NSURL,
 };
 use pinpaste_core::geometry::{DisplayId, LogicalPoint, LogicalRect, MonitorInfo};
 use pinpaste_core::snip::{BgraFrame, DetectedElement, DetectedKind};
 use raw_window_handle::RawWindowHandle;
 
-use crate::permission::{PermissionKind, PermissionState};
+use crate::permission::{PermissionKind, PermissionState, SettingsWindow};
 use crate::window_ext::{CursorReticleSpec, render_reticle_rgba};
 use crate::{PlatformError, PlatformResult};
 
@@ -73,8 +75,6 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
-    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
-    static kAXTrustedCheckOptionPrompt: &'static CFString;
     fn AXUIElementCreateSystemWide() -> *const c_void;
     fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
     fn AXUIElementCopyElementAtPosition(
@@ -495,11 +495,147 @@ pub fn set_window_frame_global(handle: RawWindowHandle, bounds: LogicalRect) -> 
     Ok(())
 }
 
-/// Keep the drag source above ordinary windows but below modal panels.
-pub fn float_permission_guide(handle: RawWindowHandle) -> PlatformResult<()> {
+/// Move the permission guide with System Settings, or hide it. Never activates
+/// PinPaste, so the list stays in front as a drop target.
+pub fn place_permission_guide(
+    handle: RawWindowHandle,
+    frame: Option<LogicalRect>,
+) -> PlatformResult<()> {
+    // Above ordinary windows but below modal panels.
+    const LEVEL: isize = 3;
     let (_, window) = ns_view_and_window(handle)?;
-    window.setLevel(3);
+    let Some(frame) = frame else {
+        window.orderOut(None);
+        return Ok(());
+    };
+    if window.level() != LEVEL {
+        window.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
+        window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        window.setLevel(LEVEL);
+        window.setHidesOnDeactivate(false);
+        window.setHasShadow(true);
+    }
+    window.setFrame_display(cg_rect_to_appkit_rect(frame), true);
+    if !window.isVisible() {
+        window.orderFrontRegardless();
+    }
     Ok(())
+}
+
+/// Start dragging an app bundle out of `handle` during a mouse-drag event.
+/// GPUI's own file drag shows a generic folder icon for bundles.
+pub fn begin_app_drag(handle: RawWindowHandle, bundle: &std::path::Path) -> PlatformResult<()> {
+    let (view, window) = ns_view_and_window(handle)?;
+    let fail = |msg: &str| PlatformError::WindowHandle(msg.into());
+    let mtm = MainThreadMarker::new().ok_or_else(|| fail("drag must start on the main thread"))?;
+    let event = NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .filter(|e| e.r#type() == NSEventType::LeftMouseDragged)
+        .ok_or_else(|| fail("no mouse drag in progress"))?;
+    let path = NSString::from_str(bundle.to_str().ok_or_else(|| fail("bundle path"))?);
+    let url = NSURL::fileURLWithPath_isDirectory(&path, true);
+    let item = NSDraggingItem::initWithPasteboardWriter(
+        NSDraggingItem::alloc(),
+        ProtocolObject::from_ref(&*url),
+    );
+    const SIDE: f64 = 56.;
+    let at = view.convertPoint_fromView(event.locationInWindow(), None);
+    let frame = NSRect::new(
+        NSPoint::new(at.x - SIDE / 2., at.y - SIDE / 2.),
+        NSSize::new(SIDE, SIDE),
+    );
+    let icon = objc2_app_kit::NSWorkspace::sharedWorkspace().iconForFile(&path);
+    // SAFETY: NSImage is a supported contents type. GPUI's window class implements
+    // the NSDraggingSource methods and resets its own drag state when they fire.
+    unsafe {
+        item.setDraggingFrame_contents(frame, Some(&icon));
+        let _: Retained<AnyObject> = msg_send![
+            view,
+            beginDraggingSessionWithItems: &*NSArray::from_retained_slice(&[item]),
+            event: &*event,
+            source: &*window
+        ];
+    }
+    Ok(())
+}
+
+pub fn prefers_reduced_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// Locate System Settings. Window bounds need no permission.
+pub fn system_settings_window() -> SettingsWindow {
+    let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+        "com.apple.systempreferences",
+    ));
+    let Some(pid) = apps.firstObject().map(|app| app.processIdentifier()) else {
+        return SettingsWindow::Closed;
+    };
+    let Some(windows) = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    ) else {
+        return SettingsWindow::Hidden;
+    };
+    let own_pid = std::process::id() as i32;
+    let mut in_front = Vec::new();
+    let mut best: Option<(CGRect, usize)> = None;
+    for i in 0..windows.count() {
+        // SAFETY: the index is in range and CoreGraphics stores CFDictionary values.
+        let Some(dict) = (unsafe { windows.value_at_index(i).cast::<CFDictionary>().as_ref() })
+        else {
+            continue;
+        };
+        // Ordinary windows and modal panels. The Dock and menu bar span displays.
+        if !matches!(cf_dict_i32(dict, "kCGWindowLayer"), Some(0 | 8))
+            || cf_dict_f64(dict, "kCGWindowAlpha").is_some_and(|alpha| alpha <= 0.01)
+        {
+            continue;
+        }
+        let (Some(owner), Some(rect)) = (
+            cf_dict_i32(dict, "kCGWindowOwnerPID"),
+            cf_dict_rect(dict, "kCGWindowBounds"),
+        ) else {
+            continue;
+        };
+        if owner == pid {
+            // Sheets and popovers are smaller than the window they belong to.
+            let area = |r: &CGRect| r.size.width * r.size.height;
+            if best.as_ref().is_none_or(|(b, _)| area(&rect) > area(b)) {
+                best = Some((rect, in_front.len()));
+            }
+        } else if owner != own_pid {
+            in_front.push(cg_rect_to_logical(rect));
+        }
+    }
+    let Some((rect, count)) = best else {
+        return SettingsWindow::Hidden;
+    };
+    in_front.truncate(count);
+    let frame = cg_rect_to_logical(rect);
+    let center = LogicalPoint::new(frame.x + frame.width / 2., frame.y + frame.height / 2.);
+    let screen = MainThreadMarker::new()
+        .and_then(|mtm| {
+            NSScreen::screens(mtm)
+                .iter()
+                .find(|s| appkit_rect_to_cg_rect(s.frame()).contains(center))
+                .map(|s| appkit_rect_to_cg_rect(s.visibleFrame()))
+        })
+        .unwrap_or(frame);
+    SettingsWindow::Visible {
+        frame,
+        screen,
+        above: in_front,
+    }
+}
+
+fn cg_rect_to_logical(rect: CGRect) -> LogicalRect {
+    LogicalRect::new(
+        rect.origin.x as f32,
+        rect.origin.y as f32,
+        rect.size.width as f32,
+        rect.size.height as f32,
+    )
 }
 
 pub fn set_always_on_top(handle: RawWindowHandle, enabled: bool) -> PlatformResult<()> {
@@ -961,23 +1097,6 @@ fn open_system_url(url_str: &str) -> PlatformResult<()> {
     })
 }
 
-#[cfg(not(feature = "mas"))]
-fn request_accessibility_once() {
-    use objc2_core_foundation::CFBoolean;
-    static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    ensure_access(
-        || check_permission(PermissionKind::Accessibility) == PermissionState::Granted,
-        || {
-            // SAFETY: ApplicationServices exports the prompt key as a constant
-            // CFString. The options dictionary lives through the synchronous call.
-            let key = unsafe { kAXTrustedCheckOptionPrompt };
-            let options = CFDictionary::from_slices(&[key], &[CFBoolean::new(true)]);
-            unsafe { AXIsProcessTrustedWithOptions(std::ptr::from_ref(&*options).cast()) }
-        },
-        &REQUESTED,
-    );
-}
-
 pub fn open_permission_settings(kind: PermissionKind) -> PlatformResult<()> {
     let url = match kind {
         PermissionKind::ScreenRecording => {
@@ -993,7 +1112,8 @@ pub fn open_permission_settings(kind: PermissionKind) -> PlatformResult<()> {
             }
             #[cfg(not(feature = "mas"))]
             {
-                request_accessibility_once();
+                // The docked guide lets people add the app themselves. The system
+                // prompt would only cover it with a second dialog.
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
             }
         }
