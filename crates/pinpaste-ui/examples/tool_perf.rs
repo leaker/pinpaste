@@ -23,7 +23,7 @@ use pinpaste_core::config::{AppConfig, AppPaths};
 use pinpaste_core::geometry::{DisplayId, LogicalPoint, LogicalRect, MonitorInfo, PhysicalRect};
 use pinpaste_core::history::SnipHistoryStore;
 use pinpaste_core::pin::{ImageStorage, PinContent, PinGroupId, PinId, PinItem, PinTransform};
-use pinpaste_core::snip::{BgraFrame, CapturedDisplay, SnipSession};
+use pinpaste_core::snip::{BgraFrame, CapturedDisplay, DetectedElement, DetectedKind, SnipSession};
 use pinpaste_platform::PlatformBundle;
 use pinpaste_ui::gpui_compat;
 use pinpaste_ui::pin::PinWindowView;
@@ -131,6 +131,57 @@ impl Probe {
         report(name, &input, &draw, Some(release));
     }
 
+    /// Move the pointer along `path` with no button held.
+    fn hover(
+        &self,
+        cx: &mut AsyncApp,
+        name: &str,
+        frames: usize,
+        path: impl Fn(f32) -> (f32, f32),
+    ) {
+        let total = frames * EVENTS_PER_FRAME;
+        let (mut input, mut draw) = (Vec::new(), Vec::new());
+        for frame in 0..frames {
+            let moves = (1..=EVENTS_PER_FRAME)
+                .map(|i| {
+                    let (x, y) = path((frame * EVENTS_PER_FRAME + i) as f32 / total as f32);
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(x), px(y)),
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    })
+                })
+                .collect();
+            input.push(self.send(cx, moves));
+            draw.push(self.draw(cx));
+        }
+        report(name, &input, &draw, None);
+    }
+
+    /// Click at `(x, y)` and return the cost of the click and of the frame after it.
+    fn click(&self, cx: &mut AsyncApp, (x, y): (f32, f32)) -> (f64, f64) {
+        let position = point(px(x), px(y));
+        let input = self.send(
+            cx,
+            vec![
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    first_mouse: false,
+                    modifiers: Default::default(),
+                }),
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+            ],
+        );
+        (input, self.draw(cx))
+    }
+
     /// Change the session once per frame.
     fn series(
         &self,
@@ -191,23 +242,12 @@ async fn pin_zoom(probe: &Probe, cx: &mut AsyncApp) {
         s.clone()
     });
     maker.select_rect(LogicalRect::new(0.0, 0.0, w as f32, h as f32));
-    for (row, tool, effect) in [
-        (0, AnnotationTool::Text, TextEffect::None),
-        (1, AnnotationTool::Text, TextEffect::Glow),
-        (2, AnnotationTool::Text, TextEffect::Shadow),
-        (3, AnnotationTool::Text, TextEffect::Outline),
-        (4, AnnotationTool::Arrow, TextEffect::None),
-        (5, AnnotationTool::Brush, TextEffect::None),
-        (6, AnnotationTool::Highlighter, TextEffect::None),
-        (7, AnnotationTool::Mosaic, TextEffect::None),
-        (8, AnnotationTool::StepNumber, TextEffect::None),
-    ] {
+    let add = |maker: &mut SnipSession, y: f32, tool: AnnotationTool, effect: TextEffect| {
         // Choosing the active tool again would put it away.
         maker.set_active_tool(None);
         maker.set_active_tool(Some(tool));
         maker.current_style = AnnotationStyle::default_for_tool(tool);
         maker.current_style.text_effect = effect;
-        let y = 40.0 + row as f32 * 80.0;
         maker.begin_drag(LogicalPoint::new(60.0, y));
         for i in 1..=400 {
             let x = i as f32;
@@ -221,14 +261,45 @@ async fn pin_zoom(probe: &Probe, cx: &mut AsyncApp) {
             draft.insert_str("Send it here by Friday 请寄到这里");
             maker.commit_text_draft();
         }
+    };
+    let effects = [
+        TextEffect::None,
+        TextEffect::Glow,
+        TextEffect::Shadow,
+        TextEffect::Outline,
+    ];
+    // A pin covered in notes: every one of them is drawn again at each zoom step.
+    let mut notes = maker.clone();
+    for row in 0..20 {
+        add(
+            &mut notes,
+            20.0 + row as f32 * 38.0,
+            AnnotationTool::Text,
+            effects[row % effects.len()],
+        );
+    }
+    assert_eq!(notes.annotations.items.len(), 20);
+    for (row, tool, effect) in [
+        (0, AnnotationTool::Text, TextEffect::None),
+        (1, AnnotationTool::Text, TextEffect::Glow),
+        (2, AnnotationTool::Text, TextEffect::Shadow),
+        (3, AnnotationTool::Text, TextEffect::Outline),
+        (4, AnnotationTool::Arrow, TextEffect::None),
+        (5, AnnotationTool::Brush, TextEffect::None),
+        (6, AnnotationTool::Highlighter, TextEffect::None),
+        (7, AnnotationTool::Mosaic, TextEffect::None),
+        (8, AnnotationTool::StepNumber, TextEffect::None),
+    ] {
+        add(&mut maker, 40.0 + row as f32 * 80.0, tool, effect);
     }
     assert_eq!(maker.annotations.items.len(), 9);
-    for (name, keep) in [
-        ("pin zoom: no annotations", 0),
-        ("pin zoom: 4 texts", 4),
-        ("pin zoom: 9 annotations", 9),
+    for (name, source, keep) in [
+        ("pin zoom: no annotations", &maker, 0),
+        ("pin zoom: 4 texts", &maker, 4),
+        ("pin zoom: 9 annotations", &maker, 9),
+        ("pin zoom: 20 texts", &notes, 20),
     ] {
-        let mut annotations = maker.annotations.clone();
+        let mut annotations = source.annotations.clone();
         annotations.items.truncate(keep);
         annotations.selected_id = None;
         let item = PinItem {
@@ -308,6 +379,23 @@ async fn run(cx: &mut AsyncApp, filter: &str) {
         physical_bounds: PhysicalRect::new(0, 0, W, H),
         scale_factor: 1.0,
     };
+    // Overlapping windows to snap to while nothing is selected yet.
+    let windows = (0..40u32)
+        .map(|i| DetectedElement {
+            bounds_logical: LogicalRect::new(
+                (i * 83 % 2600) as f32,
+                (i * 47 % 1300) as f32,
+                900.0 + (i * 31 % 500) as f32,
+                600.0 + (i * 17 % 300) as f32,
+            ),
+            display_id: DisplayId(1),
+            z_order: i as i32,
+            kind: DetectedKind::Window {
+                pid: 1,
+                title: format!("Window {i}"),
+            },
+        })
+        .collect();
     let session = SnipSession::new(
         1,
         vec![CapturedDisplay {
@@ -316,8 +404,9 @@ async fn run(cx: &mut AsyncApp, filter: &str) {
             mosaic_cache: None,
             blur_cache: None,
         }],
-        vec![],
+        windows,
     );
+    let (open_monitor, open_frame) = (monitor.clone(), frame.clone());
     let mut options = gpui_compat::snip_overlay_window_options(&monitor, false);
     options.display_id = None;
     let session = cx.update(|cx| cx.new(|_| session));
@@ -652,8 +741,140 @@ async fn run(cx: &mut AsyncApp, filter: &str) {
         });
     }
 
+    // Clicks instead of drags: a polyline follows the pointer between its corners.
+    if wants("polyline") {
+        probe.reset(cx);
+        probe.session(cx, |s| {
+            s.set_active_tool(Some(AnnotationTool::Polyline));
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::Polyline);
+        });
+        probe.draw(cx);
+        for i in 0..24 {
+            probe.click(cx, wave(i as f32 / 24.0));
+        }
+        probe.hover(cx, "polyline (24 corners)", 40, diagonal);
+        let start = Instant::now();
+        probe.session(cx, |s| s.commit_polyline_draft());
+        let commit = ms(start) + probe.draw(cx);
+        println!("{:<34} {commit:.2}", "polyline: finish");
+    }
+    if wants("step") {
+        probe.reset(cx);
+        probe.session(cx, |s| {
+            s.set_active_tool(Some(AnnotationTool::StepNumber));
+            s.current_style = AnnotationStyle::default_for_tool(AnnotationTool::StepNumber);
+        });
+        probe.draw(cx);
+        let (input, draw): (Vec<f64>, Vec<f64>) = (0..40)
+            .map(|i| {
+                probe.click(
+                    cx,
+                    (300.0 + i as f32 * 80.0, 400.0 + (i % 5) as f32 * 200.0),
+                )
+            })
+            .unzip();
+        report("step numbers (40 clicks)", &input, &draw, None);
+    }
+    if wants("undo") {
+        probe.reset(cx);
+        for (i, tool) in [
+            AnnotationTool::Mosaic,
+            AnnotationTool::Brush,
+            AnnotationTool::Rect,
+            AnnotationTool::Mosaic,
+        ]
+        .into_iter()
+        .cycle()
+        .take(20)
+        .enumerate()
+        {
+            probe.session(cx, |s| {
+                s.set_active_tool(None);
+                s.set_active_tool(Some(tool));
+                s.current_style = AnnotationStyle::default_for_tool(tool);
+                if i % 4 == 3 {
+                    s.current_style.mosaic_effect = MosaicEffect::Blur;
+                    s.current_style.mosaic_shape = MosaicShape::Rect;
+                }
+                let y = 200.0 + i as f32 * 80.0;
+                s.begin_drag(LogicalPoint::new(300.0, y));
+                for k in 1..=200 {
+                    let x = k as f32 * 14.0;
+                    s.update_drag(LogicalPoint::new(
+                        300.0 + x,
+                        y + 60.0 * (x * 0.01).sin() + 70.0,
+                    ));
+                }
+                s.finish_drag();
+            });
+            probe.draw(cx);
+        }
+        probe.series(cx, "undo (20 large items)", 20, |s, _| {
+            s.undo_committed_annotation();
+        });
+        probe.series(cx, "redo", 20, |s, _| {
+            s.redo_committed_annotation();
+        });
+    }
+
     if wants("pin") {
         pin_zoom(&probe, cx).await;
+    }
+
+    // Before an area is chosen: windows light up under the pointer and the magnifier follows it.
+    if wants("hover") {
+        probe.session(cx, |s| s.clear_selection());
+        probe.draw(cx);
+        probe.hover(cx, "hover with magnifier", 60, diagonal);
+    }
+
+    // What a new snip does on the main thread once the screen is captured.
+    if wants("open") {
+        let start = Instant::now();
+        let image = gpui_compat::bgra_frame_to_render_image(&open_frame);
+        let copy = ms(start);
+        let session = cx.update(|cx| {
+            cx.new(|_| {
+                SnipSession::new(
+                    2,
+                    vec![CapturedDisplay {
+                        monitor: open_monitor.clone(),
+                        frame: open_frame.clone(),
+                        mosaic_cache: None,
+                        blur_cache: None,
+                    }],
+                    vec![],
+                )
+            })
+        });
+        let mut options = gpui_compat::snip_overlay_window_options(&open_monitor, false);
+        options.display_id = None;
+        let start = Instant::now();
+        let task = cx.update(|cx| {
+            cx.open_window(options, move |window, cx| {
+                cx.new(|cx| {
+                    SnipOverlayView::new_with_image(
+                        open_monitor,
+                        open_frame,
+                        image,
+                        session,
+                        window,
+                        cx,
+                    )
+                })
+            })
+        });
+        let window: AnyWindowHandle = task.await.unwrap().into();
+        let open = ms(start);
+        let start = Instant::now();
+        cx.update_window(window, |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        let first = ms(start);
+        println!(
+            "{:<34} image {copy:.2}   window {open:.2}   first frame {first:.2}",
+            "open overlay"
+        );
+        let _ = cx.update_window(window, |_, w, _| w.remove_window());
     }
 
     // Choosing the area itself.
@@ -684,8 +905,10 @@ fn main() {
             hotkey_guard: None,
             event_tx: None,
         });
-        let config =
-            cx.new(|_| ConfigStore::new(AppConfig::default(), root.join("config/config.toml")));
+        // Hovering would otherwise ask the apps on the real desktop what is under the pointer.
+        let mut config = AppConfig::default();
+        config.snip.auto_detect_ui_elements = false;
+        let config = cx.new(|_| ConfigStore::new(config, root.join("config/config.toml")));
         let history = root.join("history");
         let snip = cx.new(|_| SnipCoordinator::with_history(SnipHistoryStore::load(history, 10)));
         let pins = cx.new(|_| PinManager::default());
