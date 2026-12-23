@@ -1717,35 +1717,40 @@ impl OffscreenCompositor {
             Pixmap::new(base.width, base.height).ok_or(RenderError::PixmapAllocationFailed)?;
 
         // Load base BGRA pixels into premultiplied RGBA pixmap (SIMD fast branch for opaque pixels).
-        let dst = pixmap.data_mut();
+        const BAND_ROWS: usize = 16;
         let row_bytes = base.width as usize * 4;
-        for y in 0..base.height as usize {
-            let src_off = y * base.stride as usize;
-            let dst_off = y * row_bytes;
-            let s_row = &base.pixels[src_off..src_off + row_bytes];
-            let d_row = &mut dst[dst_off..dst_off + row_bytes];
-            for (s, d) in s_row
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(d_row.as_chunks_mut::<4>().0.iter_mut())
-            {
-                let a = s[3];
-                if a == 255 {
-                    *d = [s[2], s[1], s[0], 255];
-                } else if a == 0 {
-                    *d = [0, 0, 0, 0];
-                } else {
-                    let af = a as f32 * (1.0 / 255.0);
-                    *d = [
-                        (s[2] as f32 * af).round() as u8,
-                        (s[1] as f32 * af).round() as u8,
-                        (s[0] as f32 * af).round() as u8,
-                        a,
-                    ];
+        let stride = base.stride as usize;
+        pixmap
+            .data_mut()
+            .par_chunks_mut(row_bytes * BAND_ROWS)
+            .enumerate()
+            .for_each(|(band, dst)| {
+                for (row, d_row) in dst.chunks_exact_mut(row_bytes).enumerate() {
+                    let src_off = (band * BAND_ROWS + row) * stride;
+                    let s_row = &base.pixels[src_off..src_off + row_bytes];
+                    for (s, d) in s_row
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(d_row.as_chunks_mut::<4>().0.iter_mut())
+                    {
+                        let a = s[3];
+                        if a == 255 {
+                            *d = [s[2], s[1], s[0], 255];
+                        } else if a == 0 {
+                            *d = [0, 0, 0, 0];
+                        } else {
+                            let af = a as f32 * (1.0 / 255.0);
+                            *d = [
+                                (s[2] as f32 * af).round() as u8,
+                                (s[1] as f32 * af).round() as u8,
+                                (s[0] as f32 * af).round() as u8,
+                                a,
+                            ];
+                        }
+                    }
                 }
-            }
-        }
+            });
 
         // Pass 1: Unified pixel-accurate redaction layer (frosted Gaussian blur & pixelation),
         // identical to GPUI's live preview overlay and rendered underneath vector overlays.
