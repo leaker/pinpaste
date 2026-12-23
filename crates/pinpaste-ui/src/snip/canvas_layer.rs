@@ -868,13 +868,88 @@ fn hash_vector_item(item: &AnnotationItem, ox: f32, oy: f32) -> u64 {
     h.finish()
 }
 
+/// An upright copy of a rotated text, kept so that turning it further only resamples pixels:
+/// signature, bounds, pivot, pixel scale and the pixels themselves.
+type TextBase = (u64, LogicalRect, Vec2, f32, BgraFrame);
+
+struct RebuiltText {
+    /// A new upright copy to remember, when the old one no longer matches.
+    base: Option<TextBase>,
+    image: Option<(LogicalRect, Arc<RenderImage>)>,
+}
+
+/// Draws one `Text` or `StepNumber` at the size it is shown at. Touches nothing shared, so
+/// several can run at once.
+fn rebuild_text_bitmap(
+    item: &AnnotationItem,
+    display_scale: f32,
+    backing_scale: f32,
+    cached_base: Option<&TextBase>,
+) -> RebuiltText {
+    let mut canonical = item.scaled(display_scale);
+    match &mut canonical.geometry {
+        AnnotationGeometry::Text { origin, .. } => *origin = Vec2::new(0.0, 0.0),
+        AnnotationGeometry::StepNumber { center, .. } => *center = Vec2::new(0.0, 0.0),
+        _ => {}
+    }
+    let upright = |item: &AnnotationItem| {
+        let (rect, frame) = OffscreenCompositor::render_text_preview_bitmap(item, backing_scale)?;
+        Some((rect, gpui_compat::bgra_frame_to_render_image(&frame)?))
+    };
+    if canonical.rotation_rad.abs() <= 1e-4 {
+        return RebuiltText {
+            base: None,
+            image: upright(&canonical),
+        };
+    }
+
+    let mut unrot = canonical.clone();
+    unrot.rotation_rad = 0.0;
+    // Blur-heavy effects (Glow/Shadow) are inherently soft-haloed, so 1.35x
+    // supersampling avoids 4x `<feGaussianBlur>` area blowup during rapid HSV
+    // color/size scrubbing while keeping crisp glyph strokes!
+    let min_ss = if matches!(
+        canonical.style.text_effect,
+        pinpaste_core::annotation::TextEffect::Glow | pinpaste_core::annotation::TextEffect::Shadow
+    ) {
+        1.35
+    } else {
+        2.0
+    };
+    let src_scale = backing_scale.clamp(1.0, 4.0).max(min_ss);
+    let base_sig = hash_rich_text_item(&unrot, 1.0, src_scale, false);
+    let base = if cached_base.is_some_and(|(sig, ..)| *sig == base_sig) {
+        None
+    } else {
+        let pivot = unrot.pivot().unwrap_or(Vec2::new(0.0, 0.0));
+        OffscreenCompositor::render_text_preview_bitmap(&unrot, src_scale)
+            .map(|(rect, frame)| (base_sig, rect, pivot, src_scale, frame))
+    };
+    let image = base
+        .as_ref()
+        .or(cached_base)
+        .map(|(_, b_rect, pivot, s_sc, b_frame)| {
+            let (rect, image) = rotate_text_frame_bilinear(
+                b_frame,
+                *b_rect,
+                *pivot,
+                *s_sc,
+                canonical.rotation_rad,
+                backing_scale,
+            );
+            (rect, gpui_compat::bgra_image_to_render_image(image))
+        })
+        .or_else(|| upright(&canonical));
+    RebuiltText { base, image }
+}
+
 /// Cached Retina SVG-rendered GPU overlays for `Text` & `StepNumber` annotations, paired with
 /// unrotated 2x-supersampled base bitmaps (for O(1) < 1ms bilinear live rotation!) and per-window
 /// tessellated vector path caching (`LiveVectorPathCache`).
 #[derive(Default)]
 pub struct LiveTextEffectsCache {
     entries: HashMap<AnnotationId, (u64, LogicalRect, Arc<RenderImage>)>,
-    unrotated_bases: HashMap<AnnotationId, (u64, LogicalRect, Vec2, f32, BgraFrame)>,
+    unrotated_bases: HashMap<AnnotationId, TextBase>,
     draft_entry: Option<(u64, LogicalRect, Arc<RenderImage>, CaretLayout)>,
     vector_paths: LiveVectorPathCache,
 }
@@ -1026,7 +1101,8 @@ impl LiveTextEffectsCache {
         window: &mut Window,
     ) -> Vec<(usize, AnyElement)> {
         let mut active_ids = HashSet::new();
-        let mut elements = Vec::new();
+        let mut shown = Vec::new();
+        let mut outdated = Vec::new();
 
         for (index, item) in items.into_iter().enumerate() {
             if Some(item.id) == editing_id || !item.needs_rich_text_bitmap() {
@@ -1038,81 +1114,44 @@ impl LiveTextEffectsCache {
                 _ => continue,
             };
             active_ids.insert(item.id);
+            shown.push((index, item.id, anchor));
             let sig = hash_rich_text_item(item, display_scale, backing_scale, false);
-
-            let needs_rebuild = self
+            if self
                 .entries
                 .get(&item.id)
-                .is_none_or(|(cached_sig, _, _)| *cached_sig != sig);
-            if needs_rebuild {
-                let mut canonical = item.scaled(display_scale);
-                match &mut canonical.geometry {
-                    AnnotationGeometry::Text { origin, .. } => *origin = Vec2::new(0.0, 0.0),
-                    AnnotationGeometry::StepNumber { center, .. } => *center = Vec2::new(0.0, 0.0),
-                    _ => {}
-                }
-                let upright = |item: &AnnotationItem| {
-                    let (rect, frame) =
-                        OffscreenCompositor::render_text_preview_bitmap(item, backing_scale)?;
-                    Some((rect, gpui_compat::bgra_frame_to_render_image(&frame)?))
-                };
-                let built = if canonical.rotation_rad.abs() <= 1e-4 {
-                    upright(&canonical)
-                } else {
-                    let mut unrot = canonical.clone();
-                    unrot.rotation_rad = 0.0;
-                    // Blur-heavy effects (Glow/Shadow) are inherently soft-haloed, so 1.35x
-                    // supersampling avoids 4x `<feGaussianBlur>` area blowup during rapid HSV
-                    // color/size scrubbing while keeping crisp glyph strokes!
-                    let min_ss = if matches!(
-                        canonical.style.text_effect,
-                        pinpaste_core::annotation::TextEffect::Glow
-                            | pinpaste_core::annotation::TextEffect::Shadow
-                    ) {
-                        1.35
-                    } else {
-                        2.0
-                    };
-                    let src_scale = backing_scale.clamp(1.0, 4.0).max(min_ss);
-                    let base_sig = hash_rich_text_item(&unrot, 1.0, src_scale, false);
-                    let needs_base = self
-                        .unrotated_bases
-                        .get(&item.id)
-                        .is_none_or(|(s, _, _, _, _)| *s != base_sig);
-                    if needs_base {
-                        let pivot = unrot.pivot().unwrap_or(Vec2::new(0.0, 0.0));
-                        if let Some((b_rect, b_frame)) =
-                            OffscreenCompositor::render_text_preview_bitmap(&unrot, src_scale)
-                        {
-                            self.unrotated_bases
-                                .insert(item.id, (base_sig, b_rect, pivot, src_scale, b_frame));
-                        }
-                    }
-                    self.unrotated_bases
-                        .get(&item.id)
-                        .map(|(_, b_rect, pivot, s_sc, b_frame)| {
-                            let (rect, image) = rotate_text_frame_bilinear(
-                                b_frame,
-                                *b_rect,
-                                *pivot,
-                                *s_sc,
-                                canonical.rotation_rad,
-                                backing_scale,
-                            );
-                            (rect, gpui_compat::bgra_image_to_render_image(image))
-                        })
-                        .or_else(|| upright(&canonical))
-                };
-
-                if let Some((rel_rect, new_img)) = built
-                    && let Some((_, _, old)) =
-                        self.entries.insert(item.id, (sig, rel_rect, new_img))
-                {
-                    let _ = window.drop_image(old);
-                }
+                .is_none_or(|(cached_sig, _, _)| *cached_sig != sig)
+            {
+                outdated.push((item, sig));
             }
+        }
 
-            if let Some((_, rel_rect, image)) = self.entries.get(&item.id) {
+        // Zooming a pin redraws every text on it in the same frame, so they are drawn side by
+        // side instead of one after another.
+        let bases = &self.unrotated_bases;
+        let rebuild = |&(item, sig): &(&AnnotationItem, u64)| {
+            let cached_base = bases.get(&item.id);
+            let rebuilt = rebuild_text_bitmap(item, display_scale, backing_scale, cached_base);
+            (item.id, sig, rebuilt)
+        };
+        let rebuilt: Vec<_> = if outdated.len() > 1 {
+            outdated.par_iter().map(rebuild).collect()
+        } else {
+            outdated.iter().map(rebuild).collect()
+        };
+        for (id, sig, RebuiltText { base, image }) in rebuilt {
+            if let Some(base) = base {
+                self.unrotated_bases.insert(id, base);
+            }
+            if let Some((rel_rect, new_img)) = image
+                && let Some((_, _, old)) = self.entries.insert(id, (sig, rel_rect, new_img))
+            {
+                let _ = window.drop_image(old);
+            }
+        }
+
+        let mut elements = Vec::with_capacity(shown.len());
+        for (index, id, anchor) in shown {
+            if let Some((_, rel_rect, image)) = self.entries.get(&id) {
                 let ax = anchor.x * display_scale;
                 let ay = anchor.y * display_scale;
                 elements.push((
