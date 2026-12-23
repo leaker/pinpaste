@@ -1201,6 +1201,9 @@ impl SnipCoordinator {
         };
         let pins_entity = cx.global::<AppStore>().pins.clone();
         let coord_entity = entity.clone();
+        // A pin only needs the finished picture, so it goes up before the copy for the history
+        // list is compressed and written to disk.
+        let (pin_tx, pin_rx) = async_channel::bounded::<(BgraFrame, f32)>(1);
 
         let platform_bg = Arc::clone(&platform);
         let busy = crate::updates::activity();
@@ -1218,6 +1221,9 @@ impl SnipCoordinator {
                     &scaled_annotations,
                     out_scale,
                 )?;
+                if mode == SnipCommitMode::PinToScreen {
+                    let _ = pin_tx.try_send((composited.clone(), out_scale));
+                }
                 let png =
                     encode_frame(&composited, OutputImageFormat::Png, output_cfg.jpeg_quality)?;
 
@@ -1274,8 +1280,18 @@ impl SnipCoordinator {
                 ))
             });
 
+            // Closed without a picture when the image could not be put together; the error is
+            // reported below.
+            if mode == SnipCommitMode::PinToScreen
+                && let Ok((frame, scale)) = pin_rx.recv().await
+            {
+                cx.update(|cx| {
+                    PinManager::spawn_image_pin(pins_entity, frame, scale, selection, cx);
+                });
+            }
+
             match work.await {
-                Ok((composited, out_scale, png, save_bytes, hist_entry, early_copy_res)) => {
+                Ok((composited, _, png, save_bytes, hist_entry, early_copy_res)) => {
                     if let Some(entry) = hist_entry {
                         cx.update(|cx| {
                             coord_entity.update(cx, |this, cx| {
@@ -1446,17 +1462,8 @@ impl SnipCoordinator {
                                 }
                             }
                         }
-                        SnipCommitMode::PinToScreen => {
-                            cx.update(|cx| {
-                                PinManager::spawn_image_pin(
-                                    pins_entity,
-                                    composited,
-                                    out_scale,
-                                    selection,
-                                    cx,
-                                );
-                            });
-                        }
+                        // Already on screen.
+                        SnipCommitMode::PinToScreen => {}
                     }
                 }
                 Err(err) => {
