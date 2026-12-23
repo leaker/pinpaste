@@ -4664,6 +4664,7 @@ dependencies = [
  "fontdb 0.24.0",
  "image",
  "pinpaste-core",
+ "rayon",
  "resvg",
  "thiserror 2.0.21",
  "tiny-skia",

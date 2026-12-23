@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -14,6 +15,7 @@ use pinpaste_core::annotation::{
 use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalRect, PhysicalRect, Vec2};
 use pinpaste_core::snip::{BgraFrame, CapturedDisplay};
+use rayon::prelude::*;
 use tiny_skia::{
     BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke,
     StrokeDash as SkiaStrokeDash, Transform,
@@ -21,8 +23,7 @@ use tiny_skia::{
 
 use crate::RenderError;
 use crate::filters::{
-    gaussian_blur_alpha_1ch, generate_gaussian_blur_sigma, generate_gaussian_blur_subregion,
-    generate_mosaic, generate_mosaic_subregion,
+    gaussian_blur_alpha_1ch, generate_gaussian_blur_subregion, generate_mosaic_subregion,
 };
 
 /// Tile side (in physical pixels) used for on-demand 1:1 redaction filtering and sparse GPU tiles.
@@ -56,31 +57,101 @@ fn tile_span_for_rect(rect: PhysicalRect, max_w: u32, max_h: u32) -> Option<(u16
     Some((tx0, ty0, tx1, ty1))
 }
 
-/// On-demand `128x128` tile filter cache producing 100% bit-for-bit identical pixels to full-frame
-/// `generate_gaussian_blur_sigma` / `generate_mosaic` without ever filtering untouched 4K regions.
+fn tile_coords((tx0, ty0, tx1, ty1): (u16, u16, u16, u16)) -> impl Iterator<Item = TileCoord> {
+    (ty0..=ty1).flat_map(move |ty| (tx0..=tx1).map(move |tx| (tx, ty)))
+}
+
+fn for_each_tile<T: Send>(tiles: &mut [T], blend: impl Fn(&mut T) + Sync + Send) {
+    if tiles.len() >= PARALLEL_MIN_WORK {
+        tiles.par_iter_mut().for_each(blend);
+    } else {
+        tiles.iter_mut().for_each(blend);
+    }
+}
+
+type TileCoord = (u16, u16);
+
+/// The filter one redaction shows, rounded the way tiles are keyed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TileFilter {
+    /// Sigma in tenths of a pixel.
+    Blur(u32),
+    /// Block side in pixels.
+    Mosaic(u32),
+}
+
+impl TileFilter {
+    fn blur(sigma: f32) -> Self {
+        Self::Blur((sigma.clamp(0.5, 48.0) * 10.0).round() as u32)
+    }
+
+    fn mosaic(block_size: u32) -> Self {
+        Self::Mosaic(block_size.max(2))
+    }
+
+    fn of(item: &AnnotationItem) -> Option<Self> {
+        match item.geometry {
+            AnnotationGeometry::GaussianBlur { sigma, .. } => Some(Self::blur(sigma)),
+            AnnotationGeometry::Mosaic { block_size, .. } => Some(Self::mosaic(block_size)),
+            AnnotationGeometry::RedactRect {
+                effect,
+                block_size,
+                sigma,
+                ..
+            } => Some(match effect {
+                MosaicEffect::Blur => Self::blur(sigma),
+                MosaicEffect::Pixelate => Self::mosaic(block_size),
+            }),
+            _ => None,
+        }
+    }
+
+    fn render(self, source: &BgraFrame, crop: PhysicalRect, sub: PhysicalRect) -> Vec<u8> {
+        match self {
+            Self::Blur(tenths) => {
+                generate_gaussian_blur_subregion(source, crop, sub, tenths as f32 / 10.0)
+            }
+            Self::Mosaic(block) => generate_mosaic_subregion(source, crop, sub, block),
+        }
+    }
+}
+
+/// Columns and rows of neighboring tiles filtered in one go. They share the pixels a blur reads
+/// around them. Larger blocks share more, smaller ones spread better over the cores.
+const FILTER_BLOCK_TILES: (u16, u16) = (3, 3);
+
+/// Below this many tiles or stamped segments, waking other cores costs more than it saves.
+const PARALLEL_MIN_WORK: usize = 24;
+
+/// On-demand `128x128` tile filter cache producing 100% bit-for-bit identical pixels to filtering
+/// the full frame, without ever filtering untouched 4K regions.
 #[derive(Default)]
 pub struct RedactionFilterCache {
     source_key: Option<(usize, u32, u32, u32, PhysicalRect)>,
-    blur_key: Option<u32>,
-    blur_tiles: HashMap<(u16, u16), Box<[u8]>>,
-    mosaic_key: Option<u32>,
-    mosaic_tiles: HashMap<(u16, u16), Box<[u8]>>,
-    full_blur: Option<(u32, BgraFrame)>,
-    full_mosaic: Option<(u32, BgraFrame)>,
+    blur: FilteredTiles,
+    mosaic: FilteredTiles,
+}
+
+#[derive(Default)]
+struct FilteredTiles {
+    filter: Option<TileFilter>,
+    tiles: HashMap<TileCoord, Box<[u8]>>,
 }
 
 impl RedactionFilterCache {
     pub fn clear(&mut self) {
-        self.source_key = None;
-        self.blur_key = None;
-        self.blur_tiles.clear();
-        self.mosaic_key = None;
-        self.mosaic_tiles.clear();
-        self.full_blur = None;
-        self.full_mosaic = None;
+        *self = Self::default();
     }
 
-    fn ensure_target(&mut self, source: &BgraFrame, crop: PhysicalRect) {
+    /// Filter the tiles of `coords` that are missing, on all cores when there are several,
+    /// and return the tiles of that filter.
+    fn prepare(
+        &mut self,
+        source: &BgraFrame,
+        crop: PhysicalRect,
+        filter: TileFilter,
+        coords: impl IntoIterator<Item = TileCoord>,
+    ) -> &HashMap<TileCoord, Box<[u8]>> {
         let key = (
             source.pixels.as_ptr() as usize,
             source.width,
@@ -89,73 +160,56 @@ impl RedactionFilterCache {
             crop,
         );
         if self.source_key != Some(key) {
+            self.clear();
             self.source_key = Some(key);
-            self.blur_tiles.clear();
-            self.mosaic_tiles.clear();
-            self.full_blur = None;
-            self.full_mosaic = None;
         }
-    }
+        let cached = match filter {
+            TileFilter::Blur(_) => &mut self.blur,
+            TileFilter::Mosaic(_) => &mut self.mosaic,
+        };
+        if cached.filter != Some(filter) {
+            cached.filter = Some(filter);
+            cached.tiles.clear();
+        }
 
-    pub fn get_blur_tile(
-        &mut self,
-        source: &BgraFrame,
-        crop: PhysicalRect,
-        tx: u16,
-        ty: u16,
-        sigma: f32,
-    ) -> &[u8] {
-        self.ensure_target(source, crop);
-        let clamped = sigma.clamp(0.5, 48.0);
-        let key = (clamped * 10.0).round() as u32;
-        if self.blur_key != Some(key) {
-            self.blur_key = Some(key);
-            self.blur_tiles.clear();
+        let mut missing: Vec<TileCoord> = coords
+            .into_iter()
+            .filter(|coord| !cached.tiles.contains_key(coord))
+            .collect();
+        let block = |&(tx, ty): &TileCoord| (ty / FILTER_BLOCK_TILES.1, tx / FILTER_BLOCK_TILES.0);
+        missing.sort_unstable_by_key(|coord| (block(coord), *coord));
+        missing.dedup();
+        let blocks: Vec<&[TileCoord]> = missing.chunk_by(|a, b| block(a) == block(b)).collect();
+        let render = |coords: &&[TileCoord]| -> Vec<(TileCoord, Box<[u8]>)> {
+            let bounds = |coord: &TileCoord| redaction_tile_bounds(crop, coord.0, coord.1);
+            let area = coords
+                .iter()
+                .map(bounds)
+                .reduce(union_physical_rect)
+                .unwrap();
+            let pixels = filter.render(source, crop, area);
+            let cut = |coord: &TileCoord| {
+                let tile = bounds(coord);
+                let left = (tile.x - area.x) as usize * 4;
+                let rows = pixels.chunks_exact(area.width as usize * 4);
+                let mut cut = Vec::with_capacity((tile.width * tile.height * 4) as usize);
+                for row in rows
+                    .skip((tile.y - area.y) as usize)
+                    .take(tile.height as usize)
+                {
+                    cut.extend_from_slice(&row[left..left + tile.width as usize * 4]);
+                }
+                (*coord, cut.into_boxed_slice())
+            };
+            coords.iter().map(cut).collect()
+        };
+        if blocks.len() > 1 {
+            let rendered: Vec<_> = blocks.par_iter().map(render).collect();
+            cached.tiles.extend(rendered.into_iter().flatten());
+        } else {
+            cached.tiles.extend(blocks.iter().flat_map(render));
         }
-        let sub = redaction_tile_bounds(crop, tx, ty);
-        self.blur_tiles.entry((tx, ty)).or_insert_with(|| {
-            generate_gaussian_blur_subregion(source, crop, sub, key as f32 / 10.0)
-                .into_boxed_slice()
-        })
-    }
-
-    pub fn get_mosaic_tile(
-        &mut self,
-        source: &BgraFrame,
-        crop: PhysicalRect,
-        tx: u16,
-        ty: u16,
-        block_size: u32,
-    ) -> &[u8] {
-        self.ensure_target(source, crop);
-        let bs = block_size.max(2);
-        if self.mosaic_key != Some(bs) {
-            self.mosaic_key = Some(bs);
-            self.mosaic_tiles.clear();
-        }
-        let sub = redaction_tile_bounds(crop, tx, ty);
-        self.mosaic_tiles
-            .entry((tx, ty))
-            .or_insert_with(|| generate_mosaic_subregion(source, crop, sub, bs).into_boxed_slice())
-    }
-
-    pub fn get_blur<'a>(&'a mut self, base: &BgraFrame, sigma: f32) -> &'a BgraFrame {
-        self.ensure_target(base, PhysicalRect::new(0, 0, base.width, base.height));
-        let clamped = sigma.clamp(0.5, 48.0);
-        let key = (clamped * 10.0).round() as u32;
-        if self.full_blur.as_ref().is_none_or(|(k, _)| *k != key) {
-            self.full_blur = Some((key, generate_gaussian_blur_sigma(base, key as f32 / 10.0)));
-        }
-        &self.full_blur.as_ref().expect("populated above").1
-    }
-
-    pub fn get_mosaic<'a>(&'a mut self, base: &BgraFrame, block_size: u32) -> &'a BgraFrame {
-        self.ensure_target(base, PhysicalRect::new(0, 0, base.width, base.height));
-        let bs = block_size.max(2);
-        if self.full_mosaic.as_ref().is_none_or(|(k, _)| *k != bs) {
-            self.full_mosaic = Some((bs, generate_mosaic(base, bs)));
-        }
-        &self.full_mosaic.as_ref().expect("populated above").1
+        &cached.tiles
     }
 }
 
@@ -170,7 +224,8 @@ pub struct RedactionTile {
 #[derive(Debug, Clone)]
 pub struct DraftRedactionTile {
     pub rect: PhysicalRect,
-    cov: Vec<f32>,
+    /// Squared distance of every pixel from the brush stroke, empty for a rectangle.
+    dist_sq: Vec<f32>,
     clip_sig: u64,
     pub pixels: Vec<u8>,
     pub generation: u64,
@@ -205,20 +260,19 @@ fn copy_crop_subregion_from_source(
     source: &BgraFrame,
     crop: PhysicalRect,
     sub: PhysicalRect,
-    dst: &mut Vec<u8>,
-) {
+) -> Vec<u8> {
     let tw = sub.width as usize;
     let th = sub.height as usize;
     let row_bytes = tw * 4;
-    dst.resize(row_bytes * th, 0);
+    let mut dst = Vec::with_capacity(row_bytes * th);
     let sx0 = (crop.x + sub.x).max(0) as usize * 4;
     let sy0 = (crop.y + sub.y).max(0) as usize;
     let src_stride = source.stride as usize;
     for ly in 0..th {
         let s = (sy0 + ly) * src_stride + sx0;
-        let d = ly * row_bytes;
-        dst[d..d + row_bytes].copy_from_slice(&source.pixels[s..s + row_bytes]);
+        dst.extend_from_slice(&source.pixels[s..s + row_bytes]);
     }
+    dst
 }
 
 /// Persistent O(1)-incremental sparse-tiled redaction canvas backing GPUI live preview.
@@ -322,14 +376,14 @@ impl IncrementalRedactionCanvas {
         // On mouse-up the last preview may be one or more samples behind the release.
         // Finish that stroke against the same base, then transfer the sparse tiles in place.
         let promote = can_append
-            && self.draft.is_incremental_brush
             && hashes.len() == self.committed_hashes.len() + 1
             && redactions.last().is_some_and(|item| {
                 item.rotation_rad.abs() <= 1e-5
-                    && matches!(
-                        item.geometry,
-                        AnnotationGeometry::GaussianBlur { .. } | AnnotationGeometry::Mosaic { .. }
-                    )
+                    && if matches!(item.geometry, AnnotationGeometry::RedactRect { .. }) {
+                        self.draft.is_incremental_rect
+                    } else {
+                        self.draft.is_incremental_brush
+                    }
             });
         if promote {
             self.update_draft_in_crop(source, crop, redactions[self.committed_hashes.len()], cache);
@@ -399,65 +453,53 @@ impl IncrementalRedactionCanvas {
         let Some(item_rect) = redaction_item_bounds(item, crop.width, crop.height) else {
             return;
         };
-        let Some((tx0, ty0, tx1, ty1)) = tile_span_for_rect(item_rect, crop.width, crop.height)
-        else {
+        let Some(span) = tile_span_for_rect(item_rect, crop.width, crop.height) else {
             return;
         };
-
-        for ty in ty0..=ty1 {
-            for tx in tx0..=tx1 {
-                // A thin diagonal stroke may have a screen-sized bounding box. Reject
-                // untouched tiles before filtering, copying pixels or allocating coverage.
-                if item.rotation_rad.abs() <= 1e-5
-                    && let AnnotationGeometry::Mosaic {
-                        strokes,
-                        brush_radius,
-                        ..
-                    }
-                    | AnnotationGeometry::GaussianBlur {
-                        strokes,
-                        brush_radius,
-                        ..
-                    } = &item.geometry
-                    && strokes.len() > 1
-                {
-                    let rect = redaction_tile_bounds(crop, tx, ty);
-                    let r = brush_radius.max(2.);
-                    let x = rect.x as f32;
-                    let y = rect.y as f32;
-                    if !strokes.windows(2).any(|seg| {
-                        let [a, b] = [seg[0], seg[1]];
-                        a.x.max(b.x) + r > x
-                            && a.y.max(b.y) + r > y
-                            && a.x.min(b.x) - r < x + rect.width as f32
-                            && a.y.min(b.y) - r < y + rect.height as f32
-                    }) {
-                        continue;
-                    }
-                }
-                let gen_id = self.alloc_gen();
-                let tile = self.committed_tiles.entry((tx, ty)).or_insert_with(|| {
-                    let sub = redaction_tile_bounds(crop, tx, ty);
-                    let mut pixels = Vec::new();
-                    copy_crop_subregion_from_source(source, crop, sub, &mut pixels);
-                    RedactionTile {
-                        rect: sub,
-                        pixels,
-                        generation: gen_id,
-                    }
-                });
-                tile.generation = gen_id;
-                blend_redaction_item_into_tile(
-                    &mut tile.pixels,
-                    tile.rect,
-                    tx,
-                    ty,
-                    source,
-                    crop,
-                    item,
-                    cache,
-                );
+        let Some(filter) = TileFilter::of(item) else {
+            return;
+        };
+        let strokes = redaction_strokes(item);
+        let r = redaction_brush_radius(item);
+        // A thin diagonal stroke may have a screen-sized bounding box. Reject untouched
+        // tiles before filtering, copying pixels or allocating coverage.
+        let touches = |coord: &TileCoord| {
+            if strokes.len() < 2 {
+                return true;
             }
+            let rect = redaction_tile_bounds(crop, coord.0, coord.1);
+            let x = rect.x as f32;
+            let y = rect.y as f32;
+            strokes.windows(2).any(|seg| {
+                let [a, b] = [seg[0], seg[1]];
+                a.x.max(b.x) + r > x
+                    && a.y.max(b.y) + r > y
+                    && a.x.min(b.x) - r < x + rect.width as f32
+                    && a.y.min(b.y) - r < y + rect.height as f32
+            })
+        };
+        let coords: Vec<TileCoord> = tile_coords(span).filter(touches).collect();
+        let filtered = cache.prepare(source, crop, filter, coords.iter().copied());
+        let mut tiles: Vec<(TileCoord, Option<RedactionTile>)> = coords
+            .into_iter()
+            .map(|coord| (coord, self.committed_tiles.remove(&coord)))
+            .collect();
+        for_each_tile(&mut tiles, |(coord, tile)| {
+            let tile = tile.get_or_insert_with(|| {
+                let rect = redaction_tile_bounds(crop, coord.0, coord.1);
+                RedactionTile {
+                    rect,
+                    pixels: copy_crop_subregion_from_source(source, crop, rect),
+                    generation: 0,
+                }
+            });
+            let filtered = &filtered[coord];
+            blend_redaction_item_into_tile(&mut tile.pixels, tile.rect, filtered, item, &strokes);
+        });
+        for (coord, tile) in tiles {
+            let Some(mut tile) = tile else { continue };
+            tile.generation = self.alloc_gen();
+            self.committed_tiles.insert(coord, tile);
         }
 
         self.committed_bounds = Some(match self.committed_bounds {
@@ -497,48 +539,25 @@ impl IncrementalRedactionCanvas {
 
         // Fast O(1) incremental path for unrotated live brush strokes (Blur or Pixelate).
         if draft.rotation_rad.abs() <= 1e-5 {
-            let brush_params = match &draft.geometry {
-                AnnotationGeometry::GaussianBlur {
-                    strokes,
-                    brush_radius,
-                    sigma,
-                } => {
-                    let r = brush_radius.max(2.0);
-                    let feather = (r * 0.22).clamp(1.2, 2.5);
-                    let param_key = (sigma.clamp(0.5, 48.0) * 10.0).round() as u32;
-                    Some((
-                        strokes.as_slice(),
-                        r,
-                        feather,
-                        true,
-                        param_key,
-                        *sigma,
-                        0u32,
-                    ))
-                }
-                AnnotationGeometry::Mosaic {
-                    strokes,
-                    brush_radius,
-                    block_size,
-                } => {
-                    let r = brush_radius.max(2.0);
-                    let bs = (*block_size).max(2);
-                    Some((strokes.as_slice(), r, 1.0_f32, false, bs, 0.0_f32, bs))
+            let brush = match &draft.geometry {
+                AnnotationGeometry::GaussianBlur { strokes, .. }
+                | AnnotationGeometry::Mosaic { strokes, .. } => {
+                    TileFilter::of(draft).map(|filter| (strokes.as_slice(), filter))
                 }
                 _ => None,
             };
 
-            if let Some((strokes, radius, feather, is_blur, param_key, sigma, block_size)) =
-                brush_params
-            {
+            if let Some((strokes, filter)) = brush {
+                let radius = redaction_brush_radius(draft);
                 if strokes.is_empty() {
                     let had = !self.draft.tiles.is_empty();
                     self.draft.clear();
                     return had;
                 }
                 let mut h = DefaultHasher::new();
-                is_blur.hash(&mut h);
-                param_key.hash(&mut h);
+                std::mem::discriminant(&filter).hash(&mut h);
+                let (TileFilter::Blur(param) | TileFilter::Mosaic(param)) = filter;
+                param.hash(&mut h);
                 radius.to_bits().hash(&mut h);
                 let style_key = h.finish();
 
@@ -560,29 +579,15 @@ impl IncrementalRedactionCanvas {
                 }
                 let start_idx = self.draft.processed.len();
 
-                let mut changed = !can_continue;
-                if start_idx == 0 {
-                    if strokes.len() == 1 {
-                        changed |= self.stamp_draft_brush_segment(
-                            source, crop, strokes[0], strokes[0], radius, feather, is_blur, sigma,
-                            block_size, cache,
-                        );
-                    } else {
-                        for seg in strokes.windows(2) {
-                            changed |= self.stamp_draft_brush_segment(
-                                source, crop, seg[0], seg[1], radius, feather, is_blur, sigma,
-                                block_size, cache,
-                            );
-                        }
-                    }
-                } else {
-                    for seg in strokes[start_idx - 1..].windows(2) {
-                        changed |= self.stamp_draft_brush_segment(
-                            source, crop, seg[0], seg[1], radius, feather, is_blur, sigma,
-                            block_size, cache,
-                        );
-                    }
-                }
+                let changed = self.stamp_draft_brush(
+                    source,
+                    crop,
+                    &strokes[start_idx.saturating_sub(1)..],
+                    radius,
+                    brush_feather(filter, radius),
+                    filter,
+                    cache,
+                ) || !can_continue;
 
                 self.draft
                     .processed
@@ -651,60 +656,30 @@ impl IncrementalRedactionCanvas {
             let x1 = min.x.max(max.x);
             let y1 = min.y.max(max.y);
 
-            for ty in ty0..=ty1 {
-                for tx in tx0..=tx1 {
-                    let sub = redaction_tile_bounds(crop, tx, ty);
-                    let sx0 = sub.x as f32;
-                    let sy0 = sub.y as f32;
-                    let sx1 = (sub.x + sub.width as i32) as f32;
-                    let sy1 = (sub.y + sub.height as i32) as f32;
-                    let mut th = DefaultHasher::new();
-                    x0.clamp(sx0, sx1).to_bits().hash(&mut th);
-                    y0.clamp(sy0, sy1).to_bits().hash(&mut th);
-                    x1.clamp(sx0, sx1).to_bits().hash(&mut th);
-                    y1.clamp(sy0, sy1).to_bits().hash(&mut th);
-                    let clip_sig = th.finish().max(1);
-
-                    if self
-                        .draft
-                        .tiles
-                        .get(&(tx, ty))
-                        .is_some_and(|t| t.clip_sig == clip_sig && t.rect == sub)
-                    {
-                        continue;
-                    }
-
-                    let mut pixels = if let Some(comm) = self.committed_tiles.get(&(tx, ty)) {
-                        comm.pixels.clone()
-                    } else {
-                        let mut buf = Vec::new();
-                        copy_crop_subregion_from_source(source, crop, sub, &mut buf);
-                        buf
-                    };
-                    blend_redaction_item_into_tile(
-                        &mut pixels,
-                        sub,
-                        tx,
-                        ty,
-                        source,
-                        crop,
-                        draft,
-                        cache,
-                    );
-                    let gen_id = self.alloc_gen();
-                    self.draft.tiles.insert(
-                        (tx, ty),
-                        DraftRedactionTile {
-                            rect: sub,
-                            cov: Vec::new(),
-                            clip_sig,
-                            pixels,
-                            generation: gen_id,
-                        },
-                    );
-                    any_changed = true;
+            let mut stale = Vec::new();
+            for coord in tile_coords((tx0, ty0, tx1, ty1)) {
+                let sub = redaction_tile_bounds(crop, coord.0, coord.1);
+                let sx0 = sub.x as f32;
+                let sy0 = sub.y as f32;
+                let sx1 = (sub.x + sub.width as i32) as f32;
+                let sy1 = (sub.y + sub.height as i32) as f32;
+                let mut th = DefaultHasher::new();
+                x0.clamp(sx0, sx1).to_bits().hash(&mut th);
+                y0.clamp(sy0, sy1).to_bits().hash(&mut th);
+                x1.clamp(sx0, sx1).to_bits().hash(&mut th);
+                y1.clamp(sy0, sy1).to_bits().hash(&mut th);
+                let clip_sig = th.finish().max(1);
+                if self
+                    .draft
+                    .tiles
+                    .get(&coord)
+                    .is_none_or(|t| t.clip_sig != clip_sig || t.rect != sub)
+                {
+                    stale.push((coord, clip_sig));
                 }
             }
+            any_changed |= !stale.is_empty();
+            self.blend_draft_tiles(source, crop, draft, stale, cache);
             return any_changed;
         }
 
@@ -723,195 +698,161 @@ impl IncrementalRedactionCanvas {
         let Some(item_rect) = redaction_item_bounds(draft, crop.width, crop.height) else {
             return true;
         };
-        let Some((tx0, ty0, tx1, ty1)) = tile_span_for_rect(item_rect, crop.width, crop.height)
-        else {
+        let Some(span) = tile_span_for_rect(item_rect, crop.width, crop.height) else {
             return true;
         };
         self.draft.bounds = Some(item_rect);
 
-        for ty in ty0..=ty1 {
-            for tx in tx0..=tx1 {
-                let sub = redaction_tile_bounds(crop, tx, ty);
-                let mut pixels = if let Some(comm) = self.committed_tiles.get(&(tx, ty)) {
-                    comm.pixels.clone()
-                } else {
-                    let mut buf = Vec::new();
-                    copy_crop_subregion_from_source(source, crop, sub, &mut buf);
-                    buf
-                };
-                blend_redaction_item_into_tile(
-                    &mut pixels,
-                    sub,
-                    tx,
-                    ty,
-                    source,
-                    crop,
-                    draft,
-                    cache,
-                );
-                let gen_id = self.alloc_gen();
-                self.draft.tiles.insert(
-                    (tx, ty),
-                    DraftRedactionTile {
-                        rect: sub,
-                        cov: Vec::new(),
-                        clip_sig: 0,
-                        pixels,
-                        generation: gen_id,
-                    },
-                );
-            }
-        }
+        let all = tile_coords(span).map(|coord| (coord, 0)).collect();
+        self.blend_draft_tiles(source, crop, draft, all, cache);
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn stamp_draft_brush_segment(
+    fn base_pixels(&self, source: &BgraFrame, crop: PhysicalRect, coord: TileCoord) -> Vec<u8> {
+        match self.committed_tiles.get(&coord) {
+            Some(tile) => tile.pixels.clone(),
+            None => copy_crop_subregion_from_source(
+                source,
+                crop,
+                redaction_tile_bounds(crop, coord.0, coord.1),
+            ),
+        }
+    }
+
+    /// Draw the whole `draft` again in the given tiles, over what is committed there.
+    fn blend_draft_tiles(
         &mut self,
         source: &BgraFrame,
         crop: PhysicalRect,
-        a: Vec2,
-        b: Vec2,
+        draft: &AnnotationItem,
+        tiles: Vec<(TileCoord, u64)>,
+        cache: &mut RedactionFilterCache,
+    ) {
+        let Some(filter) = TileFilter::of(draft) else {
+            return;
+        };
+        let filtered = cache.prepare(source, crop, filter, tiles.iter().map(|&(coord, _)| coord));
+        let strokes = redaction_strokes(draft);
+        let mut work: Vec<(TileCoord, u64, Vec<u8>)> = tiles
+            .into_iter()
+            .map(|(coord, clip_sig)| (coord, clip_sig, Vec::new()))
+            .collect();
+        let this = &*self;
+        for_each_tile(&mut work, |(coord, _, pixels)| {
+            *pixels = this.base_pixels(source, crop, *coord);
+            let rect = redaction_tile_bounds(crop, coord.0, coord.1);
+            blend_redaction_item_into_tile(pixels, rect, &filtered[coord], draft, &strokes);
+        });
+        for (coord, clip_sig, pixels) in work {
+            let generation = self.alloc_gen();
+            self.draft.tiles.insert(
+                coord,
+                DraftRedactionTile {
+                    rect: redaction_tile_bounds(crop, coord.0, coord.1),
+                    dist_sq: Vec::new(),
+                    clip_sig,
+                    pixels,
+                    generation,
+                },
+            );
+        }
+    }
+
+    /// Stamp the segments between `points` onto the brush draft. A tile only depends on its own
+    /// segments, so a long stroke that has to be drawn again is spread over the cores.
+    #[allow(clippy::too_many_arguments)]
+    fn stamp_draft_brush(
+        &mut self,
+        source: &BgraFrame,
+        crop: PhysicalRect,
+        points: &[Vec2],
         radius: f32,
         feather: f32,
-        is_blur: bool,
-        sigma: f32,
-        block_size: u32,
+        filter: TileFilter,
         cache: &mut RedactionFilterCache,
     ) -> bool {
-        let cw = crop.width as i32;
-        let ch = crop.height as i32;
-        let sx0 = ((a.x.min(b.x) - radius - 1.0).floor() as i32).clamp(0, cw);
-        let sy0 = ((a.y.min(b.y) - radius - 1.0).floor() as i32).clamp(0, ch);
-        let sx1 = ((a.x.max(b.x) + radius + 1.0).ceil() as i32).clamp(0, cw);
-        let sy1 = ((a.y.max(b.y) + radius + 1.0).ceil() as i32).clamp(0, ch);
-        if sx1 <= sx0 || sy1 <= sy0 {
-            return false;
+        struct Work {
+            coord: TileCoord,
+            tile: Option<DraftRedactionTile>,
+            segments: Vec<BrushSegment>,
+            modified: bool,
         }
-        let seg_rect = PhysicalRect::new(sx0, sy0, (sx1 - sx0) as u32, (sy1 - sy0) as u32);
-        let Some((tx0, ty0, tx1, ty1)) = tile_span_for_rect(seg_rect, crop.width, crop.height)
-        else {
-            return false;
-        };
 
-        let abx = b.x - a.x;
-        let aby = b.y - a.y;
-        let ab_len_sq = abx * abx + aby * aby;
-        let r_sq = radius * radius;
-        let inner_r = (radius - feather).max(0.0);
-        let inv_feather = if feather > 1e-3 { 1.0 / feather } else { 0.0 };
-        let src_stride = source.stride as usize;
-        let crop_x0 = crop.x.max(0) as usize;
-        let crop_y0 = crop.y.max(0) as usize;
-        let mut any_modified = false;
-
-        for ty in ty0..=ty1 {
-            for tx in tx0..=tx1 {
-                let sub = redaction_tile_bounds(crop, tx, ty);
-                let tw = sub.width as usize;
-                let th = sub.height as usize;
-                let cx0 = sx0.clamp(sub.x, sub.x + sub.width as i32);
-                let cy0 = sy0.clamp(sub.y, sub.y + sub.height as i32);
-                let cx1 = sx1.clamp(sub.x, sub.x + sub.width as i32);
-                let cy1 = sy1.clamp(sub.y, sub.y + sub.height as i32);
-                if cx1 <= cx0 || cy1 <= cy0 {
-                    continue;
-                }
-
-                let filt_tile = if is_blur {
-                    cache.get_blur_tile(source, crop, tx, ty, sigma)
-                } else {
-                    cache.get_mosaic_tile(source, crop, tx, ty, block_size)
-                };
-
-                if !self.draft.tiles.contains_key(&(tx, ty)) {
-                    let pixels = if let Some(comm) = self.committed_tiles.get(&(tx, ty)) {
-                        comm.pixels.clone()
-                    } else {
-                        let mut buf = Vec::new();
-                        copy_crop_subregion_from_source(source, crop, sub, &mut buf);
-                        buf
-                    };
-                    self.draft.tiles.insert(
-                        (tx, ty),
-                        DraftRedactionTile {
-                            rect: sub,
-                            cov: vec![0.0_f32; tw * th],
-                            clip_sig: 0,
-                            pixels,
-                            generation: 0,
-                        },
-                    );
-                }
-
-                let committed_tile = self.committed_tiles.get(&(tx, ty));
-                let tile = self.draft.tiles.get_mut(&(tx, ty)).expect("inserted above");
-                let mut tile_modified = false;
-
-                for y in cy0..cy1 {
-                    let py = y as f32 + 0.5;
-                    let ly = (y - sub.y) as usize;
-                    let tile_row = ly * tw;
-                    let src_row_off = (crop_y0 + y as usize) * src_stride;
-
-                    for x in cx0..cx1 {
-                        let px = x as f32 + 0.5;
-                        let dist_sq = if ab_len_sq < 1e-4 {
-                            let dx = px - a.x;
-                            let dy = py - a.y;
-                            dx * dx + dy * dy
-                        } else {
-                            let t =
-                                (((px - a.x) * abx + (py - a.y) * aby) / ab_len_sq).clamp(0.0, 1.0);
-                            let dx = px - (a.x + abx * t);
-                            let dy = py - (a.y + aby * t);
-                            dx * dx + dy * dy
-                        };
-                        if dist_sq >= r_sq {
-                            continue;
-                        }
-                        let dist = dist_sq.sqrt();
-                        let alpha = if dist <= inner_r || inv_feather == 0.0 {
-                            1.0
-                        } else {
-                            let t = ((radius - dist) * inv_feather).clamp(0.0, 1.0);
-                            t * t * (3.0 - 2.0 * t)
-                        };
-                        let idx = tile_row + (x - sub.x) as usize;
-                        if alpha <= 0.001 || alpha <= tile.cov[idx] {
-                            continue;
-                        }
-                        tile.cov[idx] = alpha;
-                        tile_modified = true;
-
-                        let d = idx * 4;
-                        if alpha >= 0.999 {
-                            tile.pixels[d..d + 4].copy_from_slice(&filt_tile[d..d + 4]);
-                        } else {
-                            let base_px = if let Some(comm) = committed_tile {
-                                &comm.pixels[d..d + 4]
-                            } else {
-                                let s = src_row_off + (crop_x0 + x as usize) * 4;
-                                &source.pixels[s..s + 4]
-                            };
-                            let inv = 1.0 - alpha;
-                            for c in 0..4 {
-                                let blended =
-                                    base_px[c] as f32 * inv + filt_tile[d + c] as f32 * alpha;
-                                tile.pixels[d + c] = blended.round().clamp(0.0, 255.0) as u8;
-                            }
-                        }
-                    }
-                }
-
-                if tile_modified {
-                    self.next_gen = self.next_gen.wrapping_add(1).max(1);
-                    tile.generation = self.next_gen;
-                    any_modified = true;
-                }
+        let mut segments: HashMap<TileCoord, Vec<BrushSegment>> = HashMap::new();
+        let mut stamps = 0;
+        for segment in BrushSegment::all(points, radius) {
+            let Some(span) = segment.tile_span(crop) else {
+                continue;
+            };
+            for coord in tile_coords(span) {
+                segments.entry(coord).or_default().push(segment);
+                stamps += 1;
             }
         }
 
+        let filtered = cache.prepare(source, crop, filter, segments.keys().copied());
+        let mut work: Vec<Work> = segments
+            .into_iter()
+            .map(|(coord, segments)| Work {
+                coord,
+                tile: self.draft.tiles.remove(&coord),
+                segments,
+                modified: false,
+            })
+            .collect();
+        let this = &*self;
+        let edge = BrushEdge::new(radius, feather);
+        let stamp = |work: &mut Work| {
+            let tile = work.tile.get_or_insert_with(|| {
+                let rect = redaction_tile_bounds(crop, work.coord.0, work.coord.1);
+                DraftRedactionTile {
+                    rect,
+                    dist_sq: vec![f32::INFINITY; (rect.width * rect.height) as usize],
+                    clip_sig: 0,
+                    pixels: this.base_pixels(source, crop, work.coord),
+                    generation: 0,
+                }
+            });
+            let filtered = filtered[&work.coord].as_chunks::<4>().0;
+            let committed = this.committed_tiles.get(&work.coord);
+            let committed = committed.map(|t| t.pixels.as_chunks::<4>().0);
+            let rect = tile.rect;
+            let base = |i: usize| {
+                if let Some(committed) = committed {
+                    return committed[i];
+                }
+                let x = crop.x.max(0) as usize + rect.x as usize + i % rect.width as usize;
+                let y = crop.y.max(0) as usize + rect.y as usize + i / rect.width as usize;
+                let s = y * source.stride as usize + x * 4;
+                source.pixels[s..s + 4].try_into().unwrap()
+            };
+            let pixels = tile.pixels.as_chunks_mut::<4>().0;
+            stamp_segments(
+                &mut tile.dist_sq,
+                rect,
+                &work.segments,
+                edge,
+                |i, coverage| {
+                    pixels[i] = mix_filtered(base(i), filtered[i], coverage);
+                    work.modified = true;
+                },
+            );
+        };
+        if stamps >= PARALLEL_MIN_WORK && work.len() > 1 {
+            work.par_iter_mut().for_each(stamp);
+        } else {
+            work.iter_mut().for_each(stamp);
+        }
+
+        let mut any_modified = false;
+        for work in work {
+            let Some(mut tile) = work.tile else { continue };
+            if work.modified {
+                tile.generation = self.alloc_gen();
+                any_modified = true;
+            }
+            self.draft.tiles.insert(work.coord, tile);
+        }
         any_modified
     }
 
@@ -995,8 +936,7 @@ fn stitch_tiles_into_region<'a>(
 ) -> BgraFrame {
     let rw = rect.width;
     let rh = rect.height;
-    let mut out = Vec::new();
-    copy_crop_subregion_from_source(source, crop, rect, &mut out);
+    let mut out = copy_crop_subregion_from_source(source, crop, rect);
 
     if let Some((tx0, ty0, tx1, ty1)) = tile_span_for_rect(rect, crop.width, crop.height) {
         let dst_stride = (rw * 4) as usize;
@@ -1201,81 +1141,206 @@ fn redaction_item_bounds(item: &AnnotationItem, base_w: u32, base_h: u32) -> Opt
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+fn redaction_brush_radius(item: &AnnotationItem) -> f32 {
+    match item.geometry {
+        AnnotationGeometry::GaussianBlur { brush_radius, .. }
+        | AnnotationGeometry::Mosaic { brush_radius, .. } => brush_radius.max(2.0),
+        _ => 0.0,
+    }
+}
+
+fn brush_feather(filter: TileFilter, radius: f32) -> f32 {
+    match filter {
+        TileFilter::Blur(_) => (radius * 0.22).clamp(1.2, 2.5),
+        TileFilter::Mosaic(_) => 1.0,
+    }
+}
+
+/// The points of a brush redaction where they show on screen. Empty for a rectangle.
+fn redaction_strokes(item: &AnnotationItem) -> Cow<'_, [Vec2]> {
+    let (AnnotationGeometry::GaussianBlur { strokes, .. }
+    | AnnotationGeometry::Mosaic { strokes, .. }) = &item.geometry
+    else {
+        return Cow::Borrowed(&[]);
+    };
+    match item.pivot() {
+        Some(pivot) if item.rotation_rad.abs() > 1e-5 => strokes
+            .iter()
+            .map(|&p| rotate_vec2(p, pivot, item.rotation_rad))
+            .collect(),
+        _ => Cow::Borrowed(strokes),
+    }
+}
+
+/// How much a brush covers a pixel, by the distance of the pixel from the stroke.
+#[derive(Clone, Copy)]
+struct BrushEdge {
+    radius: f32,
+    inner: f32,
+    inv_feather: f32,
+}
+
+impl BrushEdge {
+    fn new(radius: f32, feather: f32) -> Self {
+        Self {
+            radius,
+            inner: (radius - feather).max(0.0),
+            inv_feather: if feather > 1e-3 { 1.0 / feather } else { 0.0 },
+        }
+    }
+
+    fn coverage(self, dist_sq: f32) -> f32 {
+        if dist_sq >= self.radius * self.radius {
+            return 0.0;
+        }
+        let dist = dist_sq.sqrt();
+        if dist <= self.inner || self.inv_feather == 0.0 {
+            return 1.0;
+        }
+        let t = ((self.radius - dist) * self.inv_feather).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// One capsule of a brush stroke and the pixels it can reach.
+#[derive(Clone, Copy)]
+struct BrushSegment {
+    a: Vec2,
+    b: Vec2,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+impl BrushSegment {
+    fn new(a: Vec2, b: Vec2, radius: f32) -> Self {
+        Self {
+            a,
+            b,
+            x0: (a.x.min(b.x) - radius - 1.0).floor() as i32,
+            y0: (a.y.min(b.y) - radius - 1.0).floor() as i32,
+            x1: (a.x.max(b.x) + radius + 1.0).ceil() as i32,
+            y1: (a.y.max(b.y) + radius + 1.0).ceil() as i32,
+        }
+    }
+
+    /// The segments between `points`. A single point is a dot.
+    fn all(points: &[Vec2], radius: f32) -> impl Iterator<Item = Self> + '_ {
+        let dot = (points.len() == 1).then(|| Self::new(points[0], points[0], radius));
+        let lines = points
+            .windows(2)
+            .map(move |p| Self::new(p[0], p[1], radius));
+        dot.into_iter().chain(lines)
+    }
+
+    fn touches(&self, rect: PhysicalRect) -> bool {
+        self.x0 < rect.x + rect.width as i32
+            && self.x1 > rect.x
+            && self.y0 < rect.y + rect.height as i32
+            && self.y1 > rect.y
+    }
+
+    fn tile_span(&self, crop: PhysicalRect) -> Option<(u16, u16, u16, u16)> {
+        let x0 = self.x0.clamp(0, crop.width as i32);
+        let y0 = self.y0.clamp(0, crop.height as i32);
+        let x1 = self.x1.clamp(0, crop.width as i32);
+        let y1 = self.y1.clamp(0, crop.height as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let rect = PhysicalRect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32);
+        tile_span_for_rect(rect, crop.width, crop.height)
+    }
+
+    /// Lower `row`, the pixels of row `y` from `x` on, to the squared distance from this segment.
+    /// No branches, so it compiles to vector instructions.
+    fn lower(&self, row: &mut [f32], x: i32, y: i32) {
+        let Self { a, b, .. } = *self;
+        let (mut abx, mut aby) = (b.x - a.x, b.y - a.y);
+        let mut len_sq = abx * abx + aby * aby;
+        if len_sq < 1e-4 {
+            (abx, aby, len_sq) = (0.0, 0.0, 1.0);
+        }
+        let py = y as f32 + 0.5;
+        let along_y = (py - a.y) * aby;
+        for (i, dist_sq) in row.iter_mut().enumerate() {
+            let px = (x + i as i32) as f32 + 0.5;
+            let t = (((px - a.x) * abx + along_y) / len_sq).clamp(0.0, 1.0);
+            let dx = px - (a.x + abx * t);
+            let dy = py - (a.y + aby * t);
+            *dist_sq = dist_sq.min(dx * dx + dy * dy);
+        }
+    }
+}
+
+/// Add `segments` to a tile whose pixels are `dist_sq` away from the stroke so far. Calls `paint`
+/// with the index and the new coverage of every pixel that is covered more than before.
+fn stamp_segments(
+    dist_sq: &mut [f32],
+    rect: PhysicalRect,
+    segments: &[BrushSegment],
+    edge: BrushEdge,
+    mut paint: impl FnMut(usize, f32),
+) {
+    let width = rect.width as usize;
+    let reach = edge.radius * edge.radius;
+    let mut before = vec![0.0_f32; width];
+    for (i, row) in dist_sq.chunks_exact_mut(width).enumerate() {
+        let y = rect.y + i as i32;
+        let (mut from, mut to) = (width, 0);
+        for segment in segments {
+            if y < segment.y0 || y >= segment.y1 {
+                continue;
+            }
+            let x0 = (segment.x0 - rect.x).clamp(0, width as i32) as usize;
+            let x1 = (segment.x1 - rect.x).clamp(0, width as i32) as usize;
+            if x0 >= x1 {
+                continue;
+            }
+            if from >= to {
+                before.copy_from_slice(row);
+            }
+            from = from.min(x0);
+            to = to.max(x1);
+            segment.lower(&mut row[x0..x1], rect.x + x0 as i32, y);
+        }
+        for x in from..to {
+            if row[x] >= reach || row[x] >= before[x] {
+                continue;
+            }
+            let coverage = edge.coverage(row[x]);
+            if coverage > 0.001 && coverage > edge.coverage(before[x]) {
+                paint(i * width + x, coverage);
+            }
+        }
+    }
+}
+
+/// `filtered` over `base` where a brush covers `coverage` of the pixel.
+fn mix_filtered(base: [u8; 4], filtered: [u8; 4], coverage: f32) -> [u8; 4] {
+    if coverage >= 0.999 {
+        return filtered;
+    }
+    std::array::from_fn(|c| {
+        let mixed = base[c] as f32 * (1.0 - coverage) + filtered[c] as f32 * coverage;
+        mixed.round().clamp(0.0, 255.0) as u8
+    })
+}
+
 fn blend_redaction_item_into_tile(
     tile_out: &mut [u8],
     tile_rect: PhysicalRect,
-    tx: u16,
-    ty: u16,
-    source: &BgraFrame,
-    crop: PhysicalRect,
+    filtered: &[u8],
     item: &AnnotationItem,
-    cache: &mut RedactionFilterCache,
+    strokes: &[Vec2],
 ) {
-    if tile_rect.is_empty() {
-        return;
-    }
-    match &item.geometry {
-        AnnotationGeometry::GaussianBlur {
-            strokes,
-            brush_radius,
-            sigma,
-        } => {
-            let filt_tile = cache.get_blur_tile(source, crop, tx, ty, *sigma);
-            let r = brush_radius.max(2.0);
-            let feather = (r * 0.22).clamp(1.2, 2.5);
-            if item.rotation_rad.abs() > 1e-5
-                && let Some(pivot) = item.pivot()
-            {
-                let rotated: Vec<Vec2> = strokes
-                    .iter()
-                    .map(|&p| rotate_vec2(p, pivot, item.rotation_rad))
-                    .collect();
-                blend_stroke_into_tile(tile_out, tile_rect, filt_tile, &rotated, r, feather);
-            } else {
-                blend_stroke_into_tile(tile_out, tile_rect, filt_tile, strokes, r, feather);
-            }
-        }
-        AnnotationGeometry::Mosaic {
-            strokes,
-            brush_radius,
-            block_size,
-        } => {
-            let filt_tile = cache.get_mosaic_tile(source, crop, tx, ty, *block_size);
-            let r = brush_radius.max(2.0);
-            if item.rotation_rad.abs() > 1e-5
-                && let Some(pivot) = item.pivot()
-            {
-                let rotated: Vec<Vec2> = strokes
-                    .iter()
-                    .map(|&p| rotate_vec2(p, pivot, item.rotation_rad))
-                    .collect();
-                blend_stroke_into_tile(tile_out, tile_rect, filt_tile, &rotated, r, 1.0);
-            } else {
-                blend_stroke_into_tile(tile_out, tile_rect, filt_tile, strokes, r, 1.0);
-            }
-        }
-        AnnotationGeometry::RedactRect {
-            min,
-            max,
-            effect,
-            block_size,
-            sigma,
-        } => {
-            let filt_tile = match effect {
-                MosaicEffect::Blur => cache.get_blur_tile(source, crop, tx, ty, *sigma),
-                MosaicEffect::Pixelate => cache.get_mosaic_tile(source, crop, tx, ty, *block_size),
-            };
-            blend_rect_into_tile(
-                tile_out,
-                tile_rect,
-                filt_tile,
-                *min,
-                *max,
-                item.rotation_rad,
-            );
-        }
-        _ => {}
+    if let AnnotationGeometry::RedactRect { min, max, .. } = item.geometry {
+        blend_rect_into_tile(tile_out, tile_rect, filtered, min, max, item.rotation_rad);
+    } else if let Some(filter) = TileFilter::of(item) {
+        let radius = redaction_brush_radius(item);
+        let feather = brush_feather(filter, radius);
+        blend_stroke_into_tile(tile_out, tile_rect, filtered, strokes, radius, feather);
     }
 }
 
@@ -2276,11 +2341,7 @@ fn render_annotation(pixmap: &mut Pixmap, item: &AnnotationItem, sc: f32) {
     }
 }
 
-/// Blend a smooth capsule-distance brush stroke from `filtered` into an opaque BGRA sub-region
-/// using a continuous `smoothstep` feathered coverage mask (zero scalloped dab seams).
-#[allow(clippy::too_many_arguments)]
-/// Blend a smooth capsule-distance brush stroke from a matching `128x128` `filt_tile` into
-/// `tile_out` (both covering `tile_rect`) with per-segment spatial culling.
+/// Blend a brush stroke from the matching `filt_tile` into `tile_out`, both covering `tile_rect`.
 fn blend_stroke_into_tile(
     tile_out: &mut [u8],
     tile_rect: PhysicalRect,
@@ -2289,124 +2350,19 @@ fn blend_stroke_into_tile(
     radius: f32,
     feather: f32,
 ) {
-    if strokes.is_empty() || tile_rect.is_empty() {
+    let segments: Vec<BrushSegment> = BrushSegment::all(strokes, radius)
+        .filter(|segment| segment.touches(tile_rect))
+        .collect();
+    if segments.is_empty() || tile_rect.is_empty() {
         return;
     }
-    let rx0 = tile_rect.x;
-    let ry0 = tile_rect.y;
-    let rw = tile_rect.width;
-    let rx1 = rx0 + rw as i32;
-    let ry1 = ry0 + tile_rect.height as i32;
-    let pad = radius.ceil() as i32 + 1;
-
-    let mut ix0 = rx1;
-    let mut iy0 = ry1;
-    let mut ix1 = rx0;
-    let mut iy1 = ry0;
-    for pt in strokes {
-        ix0 = ix0.min(pt.x.floor() as i32 - pad);
-        iy0 = iy0.min(pt.y.floor() as i32 - pad);
-        ix1 = ix1.max(pt.x.ceil() as i32 + pad);
-        iy1 = iy1.max(pt.y.ceil() as i32 + pad);
-    }
-    ix0 = ix0.clamp(rx0, rx1);
-    iy0 = iy0.clamp(ry0, ry1);
-    ix1 = ix1.clamp(rx0, rx1);
-    iy1 = iy1.clamp(ry0, ry1);
-    if ix1 <= ix0 || iy1 <= iy0 {
-        return;
-    }
-
-    let lw = (ix1 - ix0) as usize;
-    let lh = (iy1 - iy0) as usize;
-    let mut cov = vec![0.0_f32; lw * lh];
-    let inner_r = (radius - feather).max(0.0);
-    let inv_feather = if feather > 1e-3 { 1.0 / feather } else { 0.0 };
-    let mut any_hit = false;
-
-    let mut stamp_segment = |a: Vec2, b: Vec2| {
-        let sx0 = (a.x.min(b.x) - radius - 1.0).floor() as i32;
-        let sy0 = (a.y.min(b.y) - radius - 1.0).floor() as i32;
-        let sx1 = (a.x.max(b.x) + radius + 1.0).ceil() as i32;
-        let sy1 = (a.y.max(b.y) + radius + 1.0).ceil() as i32;
-        if sx1 <= ix0 || sx0 >= ix1 || sy1 <= iy0 || sy0 >= iy1 {
-            return;
-        }
-        let cx0 = sx0.clamp(ix0, ix1);
-        let cy0 = sy0.clamp(iy0, iy1);
-        let cx1 = sx1.clamp(ix0, ix1);
-        let cy1 = sy1.clamp(iy0, iy1);
-        let abx = b.x - a.x;
-        let aby = b.y - a.y;
-        let ab_len_sq = abx * abx + aby * aby;
-        let r_sq = radius * radius;
-
-        for y in cy0..cy1 {
-            let py = y as f32 + 0.5;
-            let row = (y - iy0) as usize * lw;
-            for x in cx0..cx1 {
-                let px = x as f32 + 0.5;
-                let dist_sq = if ab_len_sq < 1e-4 {
-                    let dx = px - a.x;
-                    let dy = py - a.y;
-                    dx * dx + dy * dy
-                } else {
-                    let t = (((px - a.x) * abx + (py - a.y) * aby) / ab_len_sq).clamp(0.0, 1.0);
-                    let dx = px - (a.x + abx * t);
-                    let dy = py - (a.y + aby * t);
-                    dx * dx + dy * dy
-                };
-                if dist_sq >= r_sq {
-                    continue;
-                }
-                let dist = dist_sq.sqrt();
-                let alpha = if dist <= inner_r || inv_feather == 0.0 {
-                    1.0
-                } else {
-                    let t = ((radius - dist) * inv_feather).clamp(0.0, 1.0);
-                    t * t * (3.0 - 2.0 * t)
-                };
-                let slot = &mut cov[row + (x - ix0) as usize];
-                if alpha > *slot {
-                    *slot = alpha;
-                    any_hit = true;
-                }
-            }
-        }
-    };
-
-    if strokes.len() == 1 {
-        stamp_segment(strokes[0], strokes[0]);
-    } else {
-        for seg in strokes.windows(2) {
-            stamp_segment(seg[0], seg[1]);
-        }
-    }
-    if !any_hit {
-        return;
-    }
-
-    let tile_stride = (rw * 4) as usize;
-    for y in iy0..iy1 {
-        let cov_row = (y - iy0) as usize * lw;
-        let row_off = (y - ry0) as usize * tile_stride;
-        for x in ix0..ix1 {
-            let alpha = cov[cov_row + (x - ix0) as usize];
-            if alpha <= 0.001 {
-                continue;
-            }
-            let d = row_off + ((x - rx0) as usize) * 4;
-            if alpha >= 0.999 {
-                tile_out[d..d + 4].copy_from_slice(&filt_tile[d..d + 4]);
-            } else {
-                let inv = 1.0 - alpha;
-                for c in 0..4 {
-                    let blended = tile_out[d + c] as f32 * inv + filt_tile[d + c] as f32 * alpha;
-                    tile_out[d + c] = blended.round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        }
-    }
+    let mut dist_sq = vec![f32::INFINITY; (tile_rect.width * tile_rect.height) as usize];
+    let edge = BrushEdge::new(radius, feather);
+    let filtered = filt_tile.as_chunks::<4>().0;
+    let pixels = tile_out.as_chunks_mut::<4>().0;
+    stamp_segments(&mut dist_sq, tile_rect, &segments, edge, |i, coverage| {
+        pixels[i] = mix_filtered(pixels[i], filtered[i], coverage);
+    });
 }
 
 /// Blend a rectangular redaction (axis-aligned or rotated) from a matching `128x128` `filt_tile`
@@ -5318,6 +5274,86 @@ mod tests {
     }
 
     #[test]
+    fn tiles_filtered_together_match_tiles_filtered_alone() {
+        let (w, h) = (900u32, 420u32);
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|i| [(i * 7) as u8, (i / w * 5) as u8, (i % w) as u8, 255])
+            .collect();
+        let source = BgraFrame::from_rgba(w, h, &rgba);
+        let crop = PhysicalRect::new(13, 9, 860, 400);
+        // A gap, neighbors in both directions, the short last column and the short last row.
+        let coords = [
+            (0, 0),
+            (0, 1),
+            (1, 1),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 0),
+            (6, 0),
+            (1, 2),
+            (6, 3),
+        ];
+        for filter in [
+            TileFilter::blur(4.0),
+            TileFilter::blur(20.0),
+            TileFilter::mosaic(10),
+        ] {
+            let mut cache = RedactionFilterCache::default();
+            // Some tiles are already there, as while dragging.
+            cache.prepare(&source, crop, filter, [(3, 0)]);
+            let tiles = cache.prepare(&source, crop, filter, coords);
+            assert_eq!(tiles.len(), coords.len());
+            for (coord, tile) in tiles {
+                let alone =
+                    filter.render(&source, crop, redaction_tile_bounds(crop, coord.0, coord.1));
+                assert!(tile[..] == alone[..], "{filter:?} differs at {coord:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn released_rectangle_keeps_its_tiles_and_matches_export() {
+        let (w, h) = (900u32, 600u32);
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|i| [(i * 7) as u8, (i / w * 5) as u8, (i % w) as u8, 255])
+            .collect();
+        let base = BgraFrame::from_rgba(w, h, &rgba);
+        let full = PhysicalRect::new(0, 0, w, h);
+        let rect = |x1: f32, y1: f32| AnnotationItem {
+            id: pinpaste_core::annotation::AnnotationId(1),
+            style: Default::default(),
+            geometry: AnnotationGeometry::RedactRect {
+                min: Vec2::new(40.0, 30.0),
+                max: Vec2::new(x1, y1),
+                effect: MosaicEffect::Blur,
+                block_size: 10,
+                sigma: 12.0,
+            },
+            z_index: 1,
+            rotation_rad: 0.0,
+        };
+        let mut cache = RedactionFilterCache::default();
+        let mut canvas = IncrementalRedactionCanvas::default();
+        canvas.update_draft_in_crop(&base, full, &rect(700.0, 500.0), &mut cache);
+        let interior = canvas.draft_tiles()[&(2, 2)].generation;
+
+        // The button is released a little further than the last drawn frame.
+        let released = [rect(733.5, 541.25)];
+        assert!(canvas.sync_committed_in_crop(&base, full, &released, &mut cache));
+        assert_eq!(canvas.committed_tiles()[&(2, 2)].generation, interior);
+        let live = canvas.extract_committed_region(&base).unwrap();
+        let export = OffscreenCompositor::build_redaction_overlay_region(
+            &base,
+            &released,
+            &mut RedactionFilterCache::default(),
+        )
+        .unwrap();
+        assert_eq!(live.0, export.0);
+        assert!(live.1.pixels[..] == export.1.pixels[..]);
+    }
+
+    #[test]
     fn replacing_brush_interior_invalidates_incremental_mask() {
         let base = BgraFrame::from_rgba(128, 128, &vec![255; 128 * 128 * 4]);
         let mut cache = RedactionFilterCache::default();
@@ -5336,8 +5372,8 @@ mod tests {
         canvas.update_draft_in_crop(&base, crop, &stroke(20.), &mut cache);
         canvas.update_draft_in_crop(&base, crop, &stroke(90.), &mut cache);
         let tile = &canvas.draft_tiles()[&(0, 0)];
-        assert_eq!(tile.cov[90 * 128 + 64], 1.);
-        assert_eq!(tile.cov[20 * 128 + 64], 0.);
+        assert!(tile.dist_sq[90 * 128 + 64] < 1.);
+        assert!(tile.dist_sq[20 * 128 + 64] > 25.);
     }
 
     #[test]
