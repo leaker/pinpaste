@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(unix))]
 use clipboard_rs::RustImageData;
 use clipboard_rs::common::RustImage;
 use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext, ContentFormat};
@@ -270,7 +270,19 @@ impl ClipboardService for ClipboardRsService {
                 .map_err(|e| PlatformError::Clipboard(e.to_string()))
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            // X11 and Wayland both carry images as `image/png`, so the bytes go out as they are.
+            // Handing over a decoded image would have it compressed a second time.
+            self.with_ctx(|ctx| {
+                ctx.set(vec![ClipboardContent::Other(
+                    "image/png".to_string(),
+                    png_bytes.to_vec(),
+                )])
+                .map_err(|e| PlatformError::Clipboard(e.to_string()))
+            })
+        }
+        #[cfg(not(unix))]
         {
             let img = RustImageData::from_bytes(png_bytes)
                 .map_err(|e| PlatformError::Clipboard(e.to_string()))?;
