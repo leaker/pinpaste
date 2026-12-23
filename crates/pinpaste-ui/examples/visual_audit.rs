@@ -4,6 +4,7 @@
 //! to capture the toolbar rows in target/site-audit. Inspect the crops before copying primary.png,
 //! en-US.png and zh-CN.png, which the READMEs show, to packaging/site/toolbar when the toolbar
 //! layout changes. The website draws its toolbar in packaging/site/demo.py.
+//! `PINPASTE_AUDIT_FRAME=1` instead checks that the mask and the selection frame meet without a gap.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -97,6 +98,8 @@ fn main() {
             PathBuf::from("target/site-audit")
         } else if std::env::var_os("PINPASTE_AUDIT_LOCALES").is_some() {
             PathBuf::from("target/locale-audit")
+        } else if std::env::var_os("PINPASTE_AUDIT_FRAME").is_some() {
+            PathBuf::from("target/frame-audit")
         } else {
             let path = PathBuf::from("/tmp/pinpaste_visual_audit");
             let _ = std::fs::remove_dir_all(&path);
@@ -253,6 +256,137 @@ async fn capture_site_toolbar(cx: &mut AsyncApp, out_dir: &std::path::Path) -> R
     Ok(())
 }
 
+/// Drag selections that end between pixels over a white frame and read the drawn pixels back.
+/// Exactly the exported pixels may stay unmasked.
+#[cfg(target_os = "macos")]
+async fn check_frame_edges(
+    cx: &mut AsyncApp,
+    platform: &Arc<PlatformBundle>,
+    config: &gpui::Entity<ConfigStore>,
+    out_dir: &std::path::Path,
+) -> Result<(), String> {
+    use pinpaste_core::geometry::{DisplayId, MonitorInfo, PhysicalRect};
+    use pinpaste_core::snip::{CapturedDisplay, SnipSession};
+    const W: u32 = 400;
+    const H: u32 = 260;
+    let monitors = platform
+        .capturer
+        .list_monitors()
+        .map_err(|e| e.to_string())?;
+    let scale = monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .map_or(1., |m| m.scale_factor);
+    let (pw, ph) = ((W as f32 * scale) as u32, (H as f32 * scale) as u32);
+    let monitor = MonitorInfo {
+        id: DisplayId(1),
+        name: "Preview".into(),
+        is_primary: true,
+        logical_bounds: LogicalRect::new(0., 0., W as f32, H as f32),
+        physical_bounds: PhysicalRect::new(0, 0, pw, ph),
+        scale_factor: scale,
+    };
+    let frame = BgraFrame::from_rgba(pw, ph, &[255; 4].repeat((pw * ph) as usize));
+    let session = SnipSession::new(
+        1,
+        vec![CapturedDisplay {
+            monitor: monitor.clone(),
+            frame: frame.clone(),
+            mosaic_cache: None,
+            blur_cache: None,
+        }],
+        vec![],
+    );
+    cx.update(|cx| {
+        config.update(cx, |store, _| store.config.snip.show_magnifier = false);
+    });
+    let mut options = gpui_compat::snip_overlay_window_options(&monitor, false);
+    options.display_id = None;
+    options.show = true;
+    let session = cx.update(|cx| cx.new(|_| session));
+    let (view_session, view_monitor) = (session.clone(), monitor.clone());
+    let task = cx.update(|cx| {
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| SnipOverlayView::new(view_monitor, frame, view_session, window, cx))
+        })
+    });
+    let handle = task.await.map_err(|e| e.to_string())?;
+    sleep_ms(cx, 450).await;
+    let mut number = None;
+    gpui_compat::apply_native_window_op_async(handle.into(), cx, |raw| {
+        number = pinpaste_platform::macos::native_window_number(raw).ok();
+    });
+    let id = number.filter(|n| *n > 0).ok_or("missing overlay window")?;
+
+    let mut failures = 0;
+    for i in 0..24 {
+        let step = i as f32 * 1.37;
+        let from = LogicalPoint::new(60.3 + step, 50.6 + step * 0.7);
+        let to = LogicalPoint::new(250.45 + step * 1.3, 170.2 + step * 1.1);
+        // The last ones are released to show the resize handles. The toolbar covers the probes
+        // then, so inspect those pictures instead.
+        let released = i >= 20;
+        session.update(cx, |s, cx| {
+            s.selection = None;
+            s.phase = pinpaste_core::snip::SnipPhase::HoverDetect;
+            s.begin_drag(from);
+            s.update_drag(to);
+            if released {
+                s.finish_drag();
+            }
+            cx.notify();
+        });
+        sleep_ms(cx, 120).await;
+        let path = out_dir.join(format!("frame_{i:02}.png"));
+        let status = std::process::Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-o", "-t", "png", &format!("-l{id}")])
+            .arg(&path)
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("Could not capture the overlay".into());
+        }
+        if released {
+            continue;
+        }
+        let shot = image::open(&path).map_err(|e| e.to_string())?.to_rgb8();
+        if shot.dimensions() != (pw, ph) {
+            return Err(format!("Unexpected window size {:?}", shot.dimensions()));
+        }
+        let expected = monitor
+            .logical_rect_to_local_physical(LogicalRect::from_points(from, to))
+            .ok_or("empty selection")?;
+        let (x0, y0) = (expected.x as u32, expected.y as u32);
+        let (x1, y1) = (x0 + expected.width, y0 + expected.height);
+        // The mask turns white into a neutral mid gray. The frame is close to white.
+        let masked = |x: u32, y: u32| {
+            let [r, g, b] = shot.get_pixel(x, y).0;
+            r.abs_diff(b) < 12 && r.abs_diff(g) < 12 && r < 220
+        };
+        // Cross the selection away from its handles and badge, then follow its lower right sides.
+        let (mid_x, mid_y) = (x0 + expected.width * 3 / 4, y0 + expected.height * 3 / 4);
+        let bad = (0..ph)
+            .filter(|&y| masked(mid_x, y) == (y0..y1).contains(&y))
+            .map(|y| (mid_x, y))
+            .chain(
+                (0..pw)
+                    .filter(|&x| masked(x, mid_y) == (x0..x1).contains(&x))
+                    .map(|x| (x, mid_y)),
+            )
+            .chain((0..ph).filter(|&y| !masked(pw - 2, y)).map(|y| (pw - 2, y)))
+            .collect::<Vec<_>>();
+        if !bad.is_empty() {
+            failures += 1;
+            println!("FRAME {i}: expected {expected:?}, wrong pixels at {bad:?}");
+        }
+    }
+    if failures > 0 {
+        return Err(format!("{failures} of 20 selections do not meet the mask"));
+    }
+    println!("FRAME_OK at {scale}x");
+    Ok(())
+}
+
 async fn capture_all(
     cx: &mut AsyncApp,
     platform: &Arc<PlatformBundle>,
@@ -266,6 +400,12 @@ async fn capture_all(
         return Err("Toolbar capture requires macOS".into());
         #[cfg(target_os = "macos")]
         return capture_site_toolbar(cx, out_dir).await;
+    }
+    if std::env::var_os("PINPASTE_AUDIT_FRAME").is_some() {
+        #[cfg(not(target_os = "macos"))]
+        return Err("Frame check requires macOS".into());
+        #[cfg(target_os = "macos")]
+        return check_frame_edges(cx, platform, config_store, out_dir).await;
     }
     // 1. Settings window across ALL 5 tabs in Dark + zh-CN, then Light + en-US
     cx.update(AppStore::open_or_focus_settings);

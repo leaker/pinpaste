@@ -2097,8 +2097,11 @@ impl Render for SnipOverlayView {
         let mon_bounds = self.viewport.logical_bounds;
         let units = self.units_per_point;
         let desktop_rect = active_rect;
-        let active_rect = active_rect.map(|r| r.divided_by(units));
-        let selection = selection.map(|r| r.divided_by(units));
+        // Pointer positions can fall between pixels. The mask, frame, handles and annotations all
+        // start from the same pixel edges so no unmasked line shows between them.
+        let to_viewport = |r: LogicalRect| self.viewport.snap_to_pixels(r.divided_by(units));
+        let active_rect = active_rect.map(to_viewport);
+        let selection = selection.map(to_viewport);
         let cursor_pos = LogicalPoint::new(cursor_pos.x / units, cursor_pos.y / units);
         let local_rect = active_rect.and_then(|r| r.intersect(mon_bounds));
         // Drive OS IME strictly from the currently active input's IME policy:
@@ -2424,48 +2427,24 @@ impl Render for SnipOverlayView {
             let bottom_h = (mon_bounds.height - (rel_y + rel_h)).max(0.0);
 
             // 4-rect outside dimming mask so the selected/hovered area stays 100% clear & bright.
+            // The outer sides are pinned to the window so they always reach its edges.
+            let shade = || div().absolute().bg(mask_color);
             if rel_y > 0.0 {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .w_full()
-                        .h(px(rel_y))
-                        .bg(mask_color),
-                );
+                root = root.child(shade().left_0().right_0().top_0().h(px(rel_y)));
             }
             if bottom_h > 0.0 {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(rel_y + rel_h))
-                        .w_full()
-                        .h(px(bottom_h))
-                        .bg(mask_color),
-                );
+                root = root.child(shade().left_0().right_0().top(px(rel_y + rel_h)).bottom_0());
             }
             if rel_x > 0.0 && rel_h > 0.0 {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(rel_y))
-                        .w(px(rel_x))
-                        .h(px(rel_h))
-                        .bg(mask_color),
-                );
+                root = root.child(shade().left_0().w(px(rel_x)).top(px(rel_y)).h(px(rel_h)));
             }
             if right_w > 0.0 && rel_h > 0.0 {
                 root = root.child(
-                    div()
-                        .absolute()
+                    shade()
                         .left(px(rel_x + rel_w))
+                        .right_0()
                         .top(px(rel_y))
-                        .w(px(right_w))
-                        .h(px(rel_h))
-                        .bg(mask_color),
+                        .h(px(rel_h)),
                 );
             }
 
@@ -2492,14 +2471,14 @@ impl Render for SnipOverlayView {
             }
 
             // Show dimension badge deterministically on ONE monitor (`badge_owner_display`),
-            // using the exact export backing scale (`effective_scale_for_rect`) so multi-DPI
-            // selections always display the exact exported pixel dimensions and never vanish when panned!
-            let (owns_badge, eff_scale) = {
+            // using the exported size (`export_size_for_rect`) so multi-DPI selections always
+            // display the exact exported pixel dimensions and never vanish when panned!
+            let (owns_badge, (phys_w, phys_h)) = {
                 let s = self.session.read(cx);
+                let rect = desktop_rect.unwrap_or(full_sel);
                 (
-                    s.badge_owner_display(desktop_rect.unwrap_or(full_sel))
-                        == Some(self.monitor.id),
-                    s.effective_scale_for_rect(desktop_rect.unwrap_or(full_sel)) * units,
+                    s.badge_owner_display(rect) == Some(self.monitor.id),
+                    s.export_size_for_rect(rect),
                 )
             };
             if owns_badge {
@@ -2513,8 +2492,6 @@ impl Render for SnipOverlayView {
                 } else {
                     6.0
                 };
-                let phys_w = (full_sel.width * eff_scale).round() as u32;
-                let phys_h = (full_sel.height * eff_scale).round() as u32;
                 let label = format!("{phys_w} × {phys_h}");
                 frame_box = frame_box.child(
                     div()
@@ -2540,8 +2517,15 @@ impl Render for SnipOverlayView {
             if phase == SnipPhase::Editing {
                 let dot_sz = if active_tool.is_none() { 8.0 } else { 7.0 };
                 let half = dot_sz * 0.5;
+                // The 2px frame lies inside the selection. Center the handles on its stroke.
+                let stroke = LogicalRect::new(
+                    full_sel.x + 1.0,
+                    full_sel.y + 1.0,
+                    (full_sel.width - 2.0).max(0.0),
+                    (full_sel.height - 2.0).max(0.0),
+                );
                 for handle in ResizeHandle::ALL {
-                    let pt = handle.anchor_point(full_sel);
+                    let pt = handle.anchor_point(stroke);
                     if mon_bounds.contains(pt) {
                         let hx = pt.x - mon_bounds.x - half;
                         let hy = pt.y - mon_bounds.y - half;

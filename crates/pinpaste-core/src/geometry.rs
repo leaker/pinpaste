@@ -249,6 +249,23 @@ impl MonitorInfo {
             Some(PhysicalRect::new(x0, y0, final_w, final_h))
         }
     }
+
+    /// Move each edge of a global logical rect onto this monitor's pixel grid, rounding like
+    /// [`Self::logical_rect_to_local_physical`] so the drawn frame covers exactly the exported
+    /// pixels. Drawing code that rounds position and size separately can otherwise be off by one.
+    pub fn snap_to_pixels(&self, global_rect: LogicalRect) -> LogicalRect {
+        let scale = self.scale_factor.max(0.25);
+        let origin = self.logical_bounds;
+        let snap = |edge: f32, start: f32| start + ((edge - start) * scale).round() / scale;
+        let x = snap(global_rect.x, origin.x);
+        let y = snap(global_rect.y, origin.y);
+        LogicalRect::new(
+            x,
+            y,
+            snap(global_rect.right(), origin.x) - x,
+            snap(global_rect.bottom(), origin.y) - y,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -268,6 +285,51 @@ mod tests {
         let sel = LogicalRect::new(100.0, 50.0, 200.0, 120.0);
         let phys = monitor.logical_rect_to_local_physical(sel).unwrap();
         assert_eq!(phys, PhysicalRect::new(200, 100, 400, 240));
+    }
+
+    #[test]
+    fn snapped_edges_match_the_exported_pixels() {
+        for (scale, x, y) in [
+            (1.0, 0.0, 0.0),
+            (1.25, -1536.0, 0.0),
+            (1.5, 0.0, -720.0),
+            (2.0, 1920.0, 312.0),
+        ] {
+            let monitor = MonitorInfo {
+                id: DisplayId(1),
+                name: "Any".into(),
+                is_primary: true,
+                logical_bounds: LogicalRect::new(x, y, 1536.0, 864.0),
+                physical_bounds: PhysicalRect::new(
+                    0,
+                    0,
+                    (1536.0 * scale) as u32,
+                    (864.0 * scale) as u32,
+                ),
+                scale_factor: scale,
+            };
+            for i in 0..400 {
+                let step = i as f32 * 0.37;
+                let raw =
+                    LogicalRect::new(x + 10.0 + step, y + 20.5 + step, 90.3 + step, 60.6 + step);
+                let exported = monitor.logical_rect_to_local_physical(raw).unwrap();
+                let snapped = monitor.snap_to_pixels(raw);
+                // Position and size are rounded separately when they are laid out.
+                let px = |v: f32| {
+                    let value = v * scale;
+                    assert!((value - value.round()).abs() < 0.01, "{value} at {scale}x");
+                    value.round() as i32
+                };
+                assert_eq!(px(snapped.x - x), exported.x);
+                assert_eq!(px(snapped.y - y), exported.y);
+                assert_eq!(px(snapped.width), exported.width as i32);
+                assert_eq!(px(snapped.height), exported.height as i32);
+                assert_eq!(
+                    monitor.logical_rect_to_local_physical(snapped),
+                    Some(exported)
+                );
+            }
+        }
     }
 
     #[test]

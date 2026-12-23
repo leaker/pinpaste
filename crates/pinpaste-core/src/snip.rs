@@ -1277,6 +1277,30 @@ impl SnipSession {
         }
     }
 
+    /// Pixel size of the image `OffscreenCompositor::crop_displays` produces for `rect`.
+    pub fn export_size_for_rect(&self, rect: LogicalRect) -> (u32, u32) {
+        let mut touched = self
+            .displays
+            .values()
+            .map(|d| &d.monitor)
+            .filter(|m| rect.intersect(m.logical_bounds).is_some());
+        if let (Some(monitor), None) = (touched.next(), touched.next())
+            && rect.x >= monitor.logical_bounds.x
+            && rect.y >= monitor.logical_bounds.y
+            && rect.right() <= monitor.logical_bounds.right()
+            && rect.bottom() <= monitor.logical_bounds.bottom()
+        {
+            return monitor
+                .logical_rect_to_local_physical(rect)
+                .map_or((0, 0), |r| (r.width, r.height));
+        }
+        let scale = self.effective_scale_for_rect(rect);
+        (
+            (rect.width * scale).round() as u32,
+            (rect.height * scale).round() as u32,
+        )
+    }
+
     /// Return `(pid, window_bounds)` of the topmost detected application window containing `pos`,
     /// used to query `AXUIElementCreateApplication(pid)` directly past PinPaste's fullscreen overlay.
     pub fn topmost_window_at(&self, pos: LogicalPoint) -> Option<(u32, LogicalRect)> {
@@ -3325,6 +3349,10 @@ mod tests {
         assert_eq!(s.toolbar_owner_display(), Some(DisplayId(2)));
         assert_eq!(s.badge_owner_display(cross_sel), Some(DisplayId(1)));
         assert!((s.effective_scale_for_rect(cross_sel) - 2.0).abs() < 1e-4);
+        assert_eq!(s.export_size_for_rect(cross_sel), (1000, 600));
+        // On one display the size follows the rounded edges, like the exported crop.
+        let between_pixels = LogicalRect::new(1500.5, 100.4, 100.0, 100.2);
+        assert_eq!(s.export_size_for_rect(between_pixels), (100, 101));
 
         // Even when selection top-left is panned slightly off-screen (-20, -15), BOTH toolbar and
         // dimension badge still have exactly ONE deterministic owner display!
