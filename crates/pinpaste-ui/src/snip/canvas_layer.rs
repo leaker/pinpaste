@@ -460,10 +460,12 @@ fn sync_gpu_tile_map_xy<'a>(
     let mut keep = HashSet::with_capacity(live_tiles.size_hint().0);
     for (coord, rect, gen_id, pixels) in live_tiles {
         keep.insert(coord);
-        let x0 = (phys_crop.x + rect.x) as f32 * scale_x;
-        let y0 = (phys_crop.y + rect.y) as f32 * scale_y;
-        let x1 = (phys_crop.x + rect.x + rect.width as i32) as f32 * scale_x;
-        let y1 = (phys_crop.y + rect.y + rect.height as i32) as f32 * scale_y;
+        // A zoomed pin puts tile edges between pixels. Snap them so neighbors share an edge.
+        let edge = |v: i32, scale: f32| f32::from(window.pixel_snap(px(v as f32 * scale)));
+        let x0 = edge(phys_crop.x + rect.x, scale_x);
+        let y0 = edge(phys_crop.y + rect.y, scale_y);
+        let x1 = edge(phys_crop.x + rect.x + rect.width as i32, scale_x);
+        let y1 = edge(phys_crop.y + rect.y + rect.height as i32, scale_y);
         let logical = LogicalRect::new(x0, y0, x1 - x0, y1 - y0);
 
         let needs_upload = gpu_tiles
