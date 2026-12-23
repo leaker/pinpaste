@@ -253,6 +253,8 @@ impl AppStore {
 
     // Both the native close control and the in-window button end up here.
     // Minimizing or switching apps must leave the Dock entry intact.
+    // Only macOS has more to do after the early return.
+    #[cfg_attr(not(target_os = "macos"), allow(clippy::needless_return))]
     pub(crate) fn on_window_closed(cx: &mut App, id: gpui::WindowId) {
         let Some(store) = cx.try_global::<Self>() else {
             return;

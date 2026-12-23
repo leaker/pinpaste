@@ -6,6 +6,9 @@
 //! layout changes. The website draws its toolbar in packaging/site/demo.py.
 //! `PINPASTE_AUDIT_FRAME=1` instead checks that the mask and the selection frame meet without a gap.
 
+// Screen capture stops early everywhere but on macOS.
+#![cfg_attr(not(target_os = "macos"), allow(unreachable_code, unused_variables))]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
