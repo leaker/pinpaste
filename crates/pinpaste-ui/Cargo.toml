@@ -20,6 +20,7 @@ pinpaste-core.workspace = true
 pinpaste-platform.workspace = true
 pinpaste-render.workspace = true
 raw-window-handle.workspace = true
+rayon.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

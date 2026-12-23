@@ -4684,6 +4684,7 @@ dependencies = [
  "pinpaste-platform",
  "pinpaste-render",
  "raw-window-handle",
+ "rayon",
  "tracing",
  "tracing-subscriber",
 ]

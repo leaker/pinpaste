@@ -17,8 +17,8 @@ use pinpaste_core::geometry::{LogicalRect, PhysicalRect, Vec2};
 use pinpaste_core::snip::{BgraFrame, CapturedDisplay};
 use rayon::prelude::*;
 use tiny_skia::{
-    BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke,
-    StrokeDash as SkiaStrokeDash, Transform,
+    BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapMut,
+    Rect, Stroke, StrokeDash as SkiaStrokeDash, Transform,
 };
 
 use crate::RenderError;
@@ -1349,9 +1349,38 @@ fn system_fontdb() -> &'static Arc<fontdb::Database> {
     FONT_DB.get_or_init(|| {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        keep_system_fonts_mapped(&mut db);
         db.load_font_data(STEP_BADGE_FONT_BYTES.to_vec());
         Arc::new(db)
     })
+}
+
+/// Leave the fonts that ship with the system mapped. Otherwise every glyph and every lookup of a
+/// missing character opens, maps and unmaps its font file again.
+fn keep_system_fonts_mapped(db: &mut fontdb::Database) {
+    #[cfg(target_os = "macos")]
+    let system_dir = std::path::PathBuf::from("/System/Library");
+    #[cfg(target_os = "windows")]
+    let system_dir = std::path::PathBuf::from(
+        std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
+    )
+    .join("Fonts");
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let system_dir = std::path::PathBuf::from("/usr/share/fonts");
+
+    let ids: Vec<fontdb::ID> = db
+        .faces()
+        .filter(|face| {
+            matches!(&face.source, fontdb::Source::File(path) if path.starts_with(&system_dir))
+        })
+        .map(|face| face.id)
+        .collect();
+    for id in ids {
+        // SAFETY: nobody rewrites these files in place. macOS keeps them on a read-only volume or
+        // swaps whole assets, Windows refuses to change a mapped file, and Linux packages replace
+        // files by renaming. Fonts the user installed stay unmapped.
+        let _ = unsafe { db.make_shared_face_data(id) };
+    }
 }
 
 /// Exact shaped logical coordinates of the live text caret returned by
@@ -1779,31 +1808,98 @@ impl OffscreenCompositor {
 }
 
 fn pixmap_to_straight_bgra(pixmap: &Pixmap) -> Vec<u8> {
-    let mut bgra = vec![0u8; (pixmap.width() * pixmap.height() * 4) as usize];
-    for (src_px, dst_px) in pixmap
-        .data()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
-    {
-        let a = src_px[3];
-        if a == 0 {
-            dst_px.copy_from_slice(&[0, 0, 0, 0]);
-        } else if a == 255 {
-            dst_px[0] = src_px[2];
-            dst_px[1] = src_px[1];
-            dst_px[2] = src_px[0];
-            dst_px[3] = 255;
-        } else {
-            let inv = 255.0 / a as f32;
-            dst_px[0] = (src_px[2] as f32 * inv).min(255.0).round() as u8;
-            dst_px[1] = (src_px[1] as f32 * inv).min(255.0).round() as u8;
-            dst_px[2] = (src_px[0] as f32 * inv).min(255.0).round() as u8;
-            dst_px[3] = a;
-        }
-    }
+    let mut bgra = vec![0u8; pixmap.data().len()];
+    let band = pixmap.width() as usize * 4 * 16;
+    bgra.par_chunks_mut(band)
+        .zip(pixmap.data().par_chunks(band))
+        .for_each(|(dst, src)| {
+            for (src_px, dst_px) in src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+            {
+                let a = src_px[3];
+                if a == 0 {
+                    dst_px.copy_from_slice(&[0, 0, 0, 0]);
+                } else if a == 255 {
+                    dst_px[0] = src_px[2];
+                    dst_px[1] = src_px[1];
+                    dst_px[2] = src_px[0];
+                    dst_px[3] = 255;
+                } else {
+                    let inv = 255.0 / a as f32;
+                    dst_px[0] = (src_px[2] as f32 * inv).min(255.0).round() as u8;
+                    dst_px[1] = (src_px[1] as f32 * inv).min(255.0).round() as u8;
+                    dst_px[2] = (src_px[0] as f32 * inv).min(255.0).round() as u8;
+                    dst_px[3] = a;
+                }
+            }
+        });
     bgra
+}
+
+/// `resvg::render`, one band of rows per task. The bands follow the drawing and not the pixmap, so
+/// the same text gets the same bands wherever it is drawn.
+fn render_tree(tree: &usvg::Tree, transform: Transform, pixmap: &mut PixmapMut) {
+    let (width, height) = (pixmap.width(), pixmap.height());
+    let bounds = tree.root().abs_layer_bounding_box().transform(transform);
+    let (top, bottom) = bounds.map_or((0, height), |b| {
+        // One spare row on both sides for anti-aliasing.
+        let row = |y: f32| y.clamp(0.0, height as f32) as u32;
+        (row(b.top().floor() - 1.0), row(b.bottom().ceil() + 1.0))
+    });
+    let stride = width as usize * 4;
+    let band_rows = ((bottom - top) as usize).div_ceil(12).max(8);
+    let rows = &mut pixmap.data_mut()[top as usize * stride..bottom as usize * stride];
+    rows.par_chunks_mut(stride * band_rows)
+        .enumerate()
+        .for_each(|(i, band)| {
+            let y = top as usize + i * band_rows;
+            let height = (band.len() / stride) as u32;
+            if let Some(mut band) = PixmapMut::from_bytes(band, width, height) {
+                resvg::render(tree, transform.post_translate(0.0, -(y as f32)), &mut band);
+            }
+        });
+}
+
+/// Stack `depth` copies of `stamp` over `pixmap`, each one pixel further down and right, the
+/// furthest first.
+fn stack_extrusion(pixmap: &mut PixmapMut, stamp: &Pixmap, depth: usize) {
+    let stride = pixmap.width() as usize * 4;
+    let height = stamp.height() as usize;
+    let used = |row: &[u8]| {
+        let px = row.as_chunks::<4>().0;
+        let first = px.iter().position(|p| p[3] != 0)?;
+        Some(first..px.iter().rposition(|p| p[3] != 0)? + 1)
+    };
+    let spans: Vec<Option<std::ops::Range<usize>>> =
+        stamp.data().par_chunks(stride).map(used).collect();
+    pixmap
+        .data_mut()
+        .par_chunks_mut(stride)
+        .enumerate()
+        .for_each(|(y, dst)| {
+            let dst = dst.as_chunks_mut::<4>().0;
+            for step in (1..=depth.min(y)).rev() {
+                let from = y - step;
+                if from >= height {
+                    continue;
+                }
+                let Some(span) = spans[from].clone() else {
+                    continue;
+                };
+                let src = &stamp.data()[from * stride..][..stride].as_chunks::<4>().0[span.clone()];
+                for (d, s) in dst.iter_mut().skip(span.start + step).zip(src) {
+                    let inv = 255 - s[3] as u32;
+                    for c in 0..4 {
+                        // `v / 255`, rounded.
+                        let v = d[c] as u32 * inv + 128;
+                        d[c] = (s[c] as u32 + ((v + (v >> 8)) >> 8)).min(255) as u8;
+                    }
+                }
+            }
+        });
 }
 
 fn build_rounded_rect_path(x0: f32, y0: f32, x1: f32, y1: f32, corner_radius: f32) -> Option<Path> {
@@ -2785,9 +2881,7 @@ fn render_text_svg(
     let mut sel_line_probes: Vec<(usize, String, String)> = Vec::new();
     let mut marked_line_probes: Vec<(usize, String, String)> = Vec::new();
 
-    let mut shadow_group = String::new();
-    let mut glow_group = String::new();
-    let mut emboss_group = String::new();
+    let mut effect_group = String::new();
     let mut stroke_and_fill = String::new();
 
     for (idx, line) in lines.iter().copied().enumerate() {
@@ -2800,7 +2894,7 @@ fn render_text_svg(
             TextEffect::Shadow => {
                 let dx = (font_size * 0.10).clamp(2.0 * sc, 6.0 * sc);
                 let dy = (font_size * 0.13).clamp(2.5 * sc, 7.0 * sc);
-                shadow_group.push_str(&format!(
+                effect_group.push_str(&format!(
                     r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb(0,0,0)" fill-opacity="{:.3}">{escaped}</text>"#,
                     x + dx,
                     y + dy,
@@ -2810,7 +2904,7 @@ fn render_text_svg(
             }
             TextEffect::Glow => {
                 let glow_stroke_w = (font_size * 0.20).clamp(2.8 * sc, 8.5 * sc) + outline_width;
-                glow_group.push_str(&format!(
+                effect_group.push_str(&format!(
                     r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({},{},{})" stroke="rgb({},{},{})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}">{escaped}</text>"#,
                     x,
                     y,
@@ -2827,7 +2921,6 @@ fn render_text_svg(
                 ));
             }
             TextEffect::Emboss3d => {
-                let depth = (font_size * 0.16).clamp(3.0 * sc, 9.0 * sc).round() as i32;
                 let out_luma = 0.299 * outline_color.r as f32
                     + 0.587 * outline_color.g as f32
                     + 0.114 * outline_color.b as f32;
@@ -2850,18 +2943,15 @@ fn render_text_svg(
                         outline_color.b.max(54),
                     )
                 };
-                for step in (1..=depth).rev() {
-                    let s = step as f32;
-                    emboss_group.push_str(&format!(
-                        r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({dr},{dg},{db})" stroke="rgb({dr},{dg},{db})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}">{escaped}</text>"#,
-                        x + s,
-                        y + s,
-                        font_size,
-                        glyph_stroke_w * 0.90,
-                        (opacity * 0.92).clamp(0.0, 1.0),
-                        (opacity * 0.92).clamp(0.0, 1.0),
-                    ));
-                }
+                effect_group.push_str(&format!(
+                    r#"<text x="{:.1}" y="{:.1}" font-family="{font_family}" font-size="{:.1}" font-weight="{weight}" font-style="{font_style}" fill="rgb({dr},{dg},{db})" stroke="rgb({dr},{dg},{db})" stroke-width="{:.1}" stroke-linejoin="round" fill-opacity="{:.3}" stroke-opacity="{:.3}">{escaped}</text>"#,
+                    x,
+                    y,
+                    font_size,
+                    glyph_stroke_w * 0.90,
+                    (opacity * 0.92).clamp(0.0, 1.0),
+                    (opacity * 0.92).clamp(0.0, 1.0),
+                ));
             }
             TextEffect::None | TextEffect::Outline => {}
         }
@@ -2954,25 +3044,31 @@ fn render_text_svg(
         }
     }
 
-    let mut full_body =
-        String::with_capacity(emboss_group.len() + stroke_and_fill.len() + body.len() + 32);
-    full_body.push_str(&emboss_group);
+    let mut full_body = String::with_capacity(stroke_and_fill.len() + body.len() + 32);
     full_body.push_str(&stroke_and_fill);
     full_body.push_str(&body);
 
     // Keep SVG unrotated and apply `xform` at render time so every `usvg` measurement probe
     // (`pp_line_*`, `pp_caret_prefix`, `pp_sel_*`, `pp_mk_*`) stays in exact local coordinates.
-    let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{full_body}</svg>"#,
-        pixmap.width(),
-        pixmap.height(),
-    );
-
-    let options = usvg::Options {
-        fontdb: Arc::clone(system_fontdb()),
-        ..usvg::Options::default()
+    // Lay out the glyphs and their effect copy side by side.
+    let layout = |body: &str| {
+        let options = usvg::Options {
+            fontdb: Arc::clone(system_fontdb()),
+            ..usvg::Options::default()
+        };
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{body}</svg>"#,
+            pixmap.width(),
+            pixmap.height(),
+        );
+        usvg::Tree::from_str(&svg, &options).ok()
     };
-    let tree = usvg::Tree::from_str(&svg, &options).ok()?;
+    let (tree, fx_tree) = if effect_group.is_empty() {
+        (layout(&full_body), None)
+    } else {
+        rayon::join(|| layout(&full_body), || layout(&effect_group))
+    };
+    let tree = tree?;
     let mut pixmap_mut = pixmap.as_mut();
     let line_x = origin.x + pad_x + border;
     let xform = if rotation_rad.abs() > 1e-5 {
@@ -3115,7 +3211,9 @@ fn render_text_svg(
 
     // Pass B2: Monochromatic 1-channel integer Gaussian blur for Shadow / Neon Glow (avoids
     // `resvg`'s 4-channel `f64` IIR filter passes, running ~30x faster!).
-    if !shadow_group.is_empty() || !glow_group.is_empty() {
+    if let Some(fx_tree) = &fx_tree
+        && matches!(text_effect, TextEffect::Shadow | TextEffect::Glow)
+    {
         let fx_corners = [
             Vec2::new(fx_x, fx_y),
             Vec2::new(fx_x + fx_w, fx_y),
@@ -3152,85 +3250,88 @@ fn render_text_svg(
         let sub_w = (px1 - px0) as u32;
         let sub_h = (py1 - py0) as u32;
 
-        if sub_w >= 2 && sub_h >= 2 {
-            let fx_xml = if !shadow_group.is_empty() {
-                &shadow_group
-            } else {
-                &glow_group
-            };
-            let sub_svg = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{fx_xml}</svg>"#,
-                pixmap_mut.width(),
-                pixmap_mut.height(),
-            );
-            let fx_opts = usvg::Options {
-                fontdb: Arc::clone(system_fontdb()),
-                ..usvg::Options::default()
-            };
-            if let Ok(fx_tree) = usvg::Tree::from_str(&sub_svg, &fx_opts)
-                && let Some(mut sub_pm) = Pixmap::new(sub_w, sub_h)
+        if sub_w >= 2
+            && sub_h >= 2
+            && let Some(mut sub_pm) = Pixmap::new(sub_w, sub_h)
+        {
+            let sub_xform = xform.post_translate(-(px0 as f32), -(py0 as f32));
+            render_tree(fx_tree, sub_xform, &mut sub_pm.as_mut());
+            let sw = sub_w as usize;
+            let sh = sub_h as usize;
+            let mut alpha = vec![0u8; sw * sh];
+            for (a_dst, px) in alpha
+                .iter_mut()
+                .zip(sub_pm.data().as_chunks::<4>().0.iter())
             {
-                let sub_xform = xform.post_translate(-(px0 as f32), -(py0 as f32));
-                resvg::render(&fx_tree, sub_xform, &mut sub_pm.as_mut());
-                let sw = sub_w as usize;
-                let sh = sub_h as usize;
-                let mut alpha = vec![0u8; sw * sh];
-                for (a_dst, px) in alpha
-                    .iter_mut()
-                    .zip(sub_pm.data().as_chunks::<4>().0.iter())
-                {
-                    *a_dst = px[3];
+                *a_dst = px[3];
+            }
+
+            let (cr, cg, cb, blurred_a) = if text_effect == TextEffect::Shadow {
+                (
+                    0u32,
+                    0u32,
+                    0u32,
+                    gaussian_blur_alpha_1ch(&alpha, sw, sh, shadow_std),
+                )
+            } else {
+                let (mut b_out, b_in) = rayon::join(
+                    || gaussian_blur_alpha_1ch(&alpha, sw, sh, glow_outer_std),
+                    || gaussian_blur_alpha_1ch(&alpha, sw, sh, glow_inner_std),
+                );
+                for (ao, &ai) in b_out.iter_mut().zip(b_in.iter()) {
+                    let inv = (255 - *ao as u32) * (255 - ai as u32);
+                    *ao = (255 - (inv + 127) / 255) as u8;
                 }
+                (
+                    outline_color.r as u32,
+                    outline_color.g as u32,
+                    outline_color.b as u32,
+                    b_out,
+                )
+            };
 
-                let (cr, cg, cb, blurred_a) = if !shadow_group.is_empty() {
-                    (
-                        0u32,
-                        0u32,
-                        0u32,
-                        gaussian_blur_alpha_1ch(&alpha, sw, sh, shadow_std),
-                    )
-                } else {
-                    let mut b_out = gaussian_blur_alpha_1ch(&alpha, sw, sh, glow_outer_std);
-                    let b_in = gaussian_blur_alpha_1ch(&alpha, sw, sh, glow_inner_std);
-                    for (ao, &ai) in b_out.iter_mut().zip(b_in.iter()) {
-                        let inv = (255 - *ao as u32) * (255 - ai as u32);
-                        *ao = (255 - (inv + 127) / 255) as u8;
+            let dst_w = pixmap_mut.width() as usize;
+            let dst_data = pixmap_mut.data_mut();
+            for ly in 0..sh {
+                let a_row = &blurred_a[ly * sw..(ly + 1) * sw];
+                let d_off = ((py0 as usize + ly) * dst_w + px0 as usize) * 4;
+                let d_row = &mut dst_data[d_off..d_off + sw * 4];
+                for (&sa_u8, d) in a_row.iter().zip(d_row.as_chunks_mut::<4>().0.iter_mut()) {
+                    if sa_u8 == 0 {
+                        continue;
                     }
-                    (
-                        outline_color.r as u32,
-                        outline_color.g as u32,
-                        outline_color.b as u32,
-                        b_out,
-                    )
-                };
-
-                let dst_w = pixmap_mut.width() as usize;
-                let dst_data = pixmap_mut.data_mut();
-                for ly in 0..sh {
-                    let a_row = &blurred_a[ly * sw..(ly + 1) * sw];
-                    let d_off = ((py0 as usize + ly) * dst_w + px0 as usize) * 4;
-                    let d_row = &mut dst_data[d_off..d_off + sw * 4];
-                    for (&sa_u8, d) in a_row.iter().zip(d_row.as_chunks_mut::<4>().0.iter_mut()) {
-                        if sa_u8 == 0 {
-                            continue;
-                        }
-                        let sa = sa_u8 as u32;
-                        let sr = (cr * sa + 127) / 255;
-                        let sg = (cg * sa + 127) / 255;
-                        let sb = (cb * sa + 127) / 255;
-                        let inv_sa = 255 - sa;
-                        d[0] = (sr + (d[0] as u32 * inv_sa + 127) / 255).min(255) as u8;
-                        d[1] = (sg + (d[1] as u32 * inv_sa + 127) / 255).min(255) as u8;
-                        d[2] = (sb + (d[2] as u32 * inv_sa + 127) / 255).min(255) as u8;
-                        d[3] = (sa + (d[3] as u32 * inv_sa + 127) / 255).min(255) as u8;
-                    }
+                    let sa = sa_u8 as u32;
+                    let sr = (cr * sa + 127) / 255;
+                    let sg = (cg * sa + 127) / 255;
+                    let sb = (cb * sa + 127) / 255;
+                    let inv_sa = 255 - sa;
+                    d[0] = (sr + (d[0] as u32 * inv_sa + 127) / 255).min(255) as u8;
+                    d[1] = (sg + (d[1] as u32 * inv_sa + 127) / 255).min(255) as u8;
+                    d[2] = (sb + (d[2] as u32 * inv_sa + 127) / 255).min(255) as u8;
+                    d[3] = (sa + (d[3] as u32 * inv_sa + 127) / 255).min(255) as u8;
                 }
             }
         }
     }
 
-    // Pass C: Crisp vector glyphs + outlines + artistic effects ON TOP of pill & selection
-    resvg::render(&tree, xform, &mut pixmap_mut);
+    // Pass B3: 3D extrusion, the same glyphs stacked one pixel apart.
+    if let Some(fx_tree) = &fx_tree
+        && text_effect == TextEffect::Emboss3d
+    {
+        let depth = (font_size * 0.16).clamp(3.0 * sc, 9.0 * sc).round() as usize;
+        if rotation_rad.abs() > 1e-5 {
+            for step in (1..=depth).rev() {
+                let step = step as f32;
+                render_tree(fx_tree, xform.pre_translate(step, step), &mut pixmap_mut);
+            }
+        } else if let Some(mut stamp) = Pixmap::new(pixmap_mut.width(), pixmap_mut.height()) {
+            render_tree(fx_tree, xform, &mut stamp.as_mut());
+            stack_extrusion(&mut pixmap_mut, &stamp, depth);
+        }
+    }
+
+    // Pass C: Crisp vector glyphs + outlines ON TOP of pill, selection & effect
+    render_tree(&tree, xform, &mut pixmap_mut);
 
     let _opts = draft_opts?;
 

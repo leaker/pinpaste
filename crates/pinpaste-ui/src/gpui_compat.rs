@@ -312,7 +312,12 @@ pub fn bgra_slice_to_render_image(
         return None;
     }
     let img = RgbaImage::from_raw(width, height, bgra.to_vec())?;
-    Some(Arc::new(RenderImage::new(vec![Frame::new(img)])))
+    Some(bgra_image_to_render_image(img))
+}
+
+/// Hand an image that already holds BGRA bytes to GPUI without copying it.
+pub fn bgra_image_to_render_image(bgra: RgbaImage) -> Arc<RenderImage> {
+    Arc::new(RenderImage::new(vec![Frame::new(bgra)]))
 }
 
 /// Convert a BGRA pixel buffer directly into a GPUI `RenderImage` (which expects BGRA bytes).
@@ -330,5 +335,5 @@ pub fn bgra_frame_to_render_image(frame: &BgraFrame) -> Option<Arc<RenderImage>>
         out.extend_from_slice(&frame.pixels[start..start + row_len]);
     }
     let img = RgbaImage::from_raw(frame.width, frame.height, out)?;
-    Some(Arc::new(RenderImage::new(vec![Frame::new(img)])))
+    Some(bgra_image_to_render_image(img))
 }

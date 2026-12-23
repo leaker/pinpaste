@@ -8,6 +8,7 @@ use gpui::{
     PathBuilder, PathStyle, Pixels, RenderImage, StrokeOptions, Styled, StyledImage, Window,
     canvas, div, fill, img, point, px, rgb, rgba, size,
 };
+use image::RgbaImage;
 use pinpaste_core::annotation::{
     AnnotationGeometry, AnnotationHandle, AnnotationId, AnnotationItem, AnnotationStyle,
     ArrowStyle, MosaicEffect, ResizeHandle, StrokeDash, compute_arrow_head,
@@ -20,6 +21,7 @@ use pinpaste_core::snip::{BgraFrame, TextDraft};
 use pinpaste_render::compositor::{
     CaretLayout, IncrementalRedactionCanvas, OffscreenCompositor, RedactionFilterCache,
 };
+use rayon::prelude::*;
 
 use crate::gpui_compat;
 use crate::icons::Icon;
@@ -1049,8 +1051,13 @@ impl LiveTextEffectsCache {
                     AnnotationGeometry::StepNumber { center, .. } => *center = Vec2::new(0.0, 0.0),
                     _ => {}
                 }
+                let upright = |item: &AnnotationItem| {
+                    let (rect, frame) =
+                        OffscreenCompositor::render_text_preview_bitmap(item, backing_scale)?;
+                    Some((rect, gpui_compat::bgra_frame_to_render_image(&frame)?))
+                };
                 let built = if canonical.rotation_rad.abs() <= 1e-4 {
-                    OffscreenCompositor::render_text_preview_bitmap(&canonical, backing_scale)
+                    upright(&canonical)
                 } else {
                     let mut unrot = canonical.clone();
                     unrot.rotation_rad = 0.0;
@@ -1084,25 +1091,20 @@ impl LiveTextEffectsCache {
                     self.unrotated_bases
                         .get(&item.id)
                         .map(|(_, b_rect, pivot, s_sc, b_frame)| {
-                            rotate_text_frame_bilinear(
+                            let (rect, image) = rotate_text_frame_bilinear(
                                 b_frame,
                                 *b_rect,
                                 *pivot,
                                 *s_sc,
                                 canonical.rotation_rad,
                                 backing_scale,
-                            )
+                            );
+                            (rect, gpui_compat::bgra_image_to_render_image(image))
                         })
-                        .or_else(|| {
-                            OffscreenCompositor::render_text_preview_bitmap(
-                                &canonical,
-                                backing_scale,
-                            )
-                        })
+                        .or_else(|| upright(&canonical))
                 };
 
-                if let Some((rel_rect, frame)) = built
-                    && let Some(new_img) = gpui_compat::bgra_frame_to_render_image(&frame)
+                if let Some((rel_rect, new_img)) = built
                     && let Some((_, _, old)) =
                         self.entries.insert(item.id, (sig, rel_rect, new_img))
                 {
@@ -1155,7 +1157,7 @@ fn rotate_text_frame_bilinear(
     src_scale: f32,
     rotation_rad: f32,
     dst_backing_scale: f32,
-) -> (LogicalRect, BgraFrame) {
+) -> (LogicalRect, RgbaImage) {
     let corners = [
         Vec2::new(base_rect.x, base_rect.y),
         Vec2::new(base_rect.right(), base_rect.y),
@@ -1194,20 +1196,13 @@ fn rotate_text_frame_bilinear(
     let dst_sc = dst_backing_scale.clamp(1.0, 4.0);
     let out_w = (out_rect.width * dst_sc).ceil().clamp(2.0, 4096.0) as u32;
     let out_h = (out_rect.height * dst_sc).ceil().clamp(2.0, 4096.0) as u32;
-    let mut out = vec![0u8; (out_w * out_h * 4) as usize];
+    // Holds BGRA, like every image handed to GPUI.
+    let mut out = RgbaImage::new(out_w, out_h);
 
     let src_w = src.width as i32;
     let src_h = src.height as i32;
     if src_w <= 0 || src_h <= 0 {
-        return (
-            out_rect,
-            BgraFrame {
-                width: out_w,
-                height: out_h,
-                stride: out_w * 4,
-                pixels: out.into(),
-            },
-        );
+        return (out_rect, out);
     }
 
     let cos_t = rotation_rad.cos();
@@ -1239,7 +1234,8 @@ fn rotate_text_frame_bilinear(
         ]
     }
 
-    for oy in 0..out_h {
+    let rows = out.par_chunks_mut(out_w as usize * 4).enumerate();
+    rows.with_min_len(8).for_each(|(oy, out_row)| {
         let ly = out_rect.y + (oy as f32 + 0.5) / dst_sc;
         let dy = ly - pivot.y;
         let lx0 = out_rect.x + 0.5 / dst_sc;
@@ -1249,9 +1245,8 @@ fn rotate_text_frame_bilinear(
 
         let mut fx = (ulx0 - base_rect.x) * src_scale - 0.5;
         let mut fy = (uly0 - base_rect.y) * src_scale - 0.5;
-        let row_off = (oy * out_w * 4) as usize;
 
-        for ox in 0..out_w as usize {
+        for out_px in out_row.as_chunks_mut::<4>().0 {
             if fx > -1.0 && fx < src_w_f && fy > -1.0 && fy < src_h_f {
                 let x0 = fx.floor() as i32;
                 let y0 = fy.floor() as i32;
@@ -1274,27 +1269,16 @@ fn rotate_text_frame_bilinear(
                     let pg = c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11;
                     let pr = c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11;
                     let inv_a = 255.0 / pa;
-                    let d = row_off + ox * 4;
-                    out[d] = (pb * inv_a).round().clamp(0.0, 255.0) as u8;
-                    out[d + 1] = (pg * inv_a).round().clamp(0.0, 255.0) as u8;
-                    out[d + 2] = (pr * inv_a).round().clamp(0.0, 255.0) as u8;
-                    out[d + 3] = pa.round().clamp(0.0, 255.0) as u8;
+                    *out_px = [pb * inv_a, pg * inv_a, pr * inv_a, pa]
+                        .map(|v| v.round().clamp(0.0, 255.0) as u8);
                 }
             }
             fx += step_fx;
             fy += step_fy;
         }
-    }
+    });
 
-    (
-        out_rect,
-        BgraFrame {
-            width: out_w,
-            height: out_h,
-            stride: out_w * 4,
-            pixels: out.into(),
-        },
-    )
+    (out_rect, out)
 }
 
 fn hash_rich_text_item(
@@ -3182,14 +3166,9 @@ mod tests {
             1.0,
         );
         let rot_ms = t_rot.elapsed().as_secs_f64() * 1000.0;
-        assert!(rot_rect.width > base_rect.height && rot_frame.width >= 16);
+        assert!(rot_rect.width > base_rect.height && rot_frame.width() >= 16);
         assert!(
-            rot_frame
-                .pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|px| px[3] > 200),
+            rot_frame.pixels().any(|px| px[3] > 200),
             "rotated glow text bitmap must preserve opaque foreground pixels"
         );
         assert!(
