@@ -88,7 +88,7 @@ PinPaste processes captures, annotations, pins and text recognition on your Mac.
 Welcome to PinPaste 1.0.0!
 
 • Multi-monitor Retina screenshot capture with window auto-detection, pixel magnifier, and HEX/RGB/HSL color picker.
-• Complete vector and privacy annotation toolkit: shapes, arrows, polylines, brush, highlighter, spotlight, auto-incrementing step numbers, mosaic, Gaussian blur, styled text, and eraser, with per-tool remembered styles.
+• Complete vector and privacy annotation toolkit: shapes, arrows, polylines, brush, highlighter, spotlight, auto-incrementing step numbers, mosaic, blur, styled text, and eraser, with per-tool remembered styles.
 • Always-on-top floating pins from screenshots or clipboard (images, image files, text, HTML, and color swatches) with zoom, opacity, rotate/flip, thumbnail mode, in-place annotation, click-through, pin groups, and local backup.
 • 100% offline text recognition powered by Apple Vision OCR (Simplified/Traditional Chinese, Japanese, English).
 • Native menu bar integration, dark/light themes, custom global hotkeys, and 11 built-in interface languages.
@@ -153,7 +153,7 @@ Welcome to PinPaste 1.0.0!
 欢迎使用 PinPaste 1.0.0！
 
 • 多显示器 Retina 截图：支持窗口自动吸附、像素放大镜与 HEX/RGB/HSL 实时取色。
-• 完整标注工作流：矩形、椭圆、箭头、折线、画笔、荧光笔、聚光高亮、自动序号、马赛克、高斯模糊、特效文字与橡皮擦，并独立记忆各工具样式。
+• 完整标注工作流：矩形、椭圆、箭头、折线、画笔、荧光笔、聚光高亮、自动序号、马赛克、模糊、特效文字与橡皮擦，并独立记忆各工具样式。
 • 置顶悬浮贴图：支持截图贴图与剪贴板贴图（图片、图片文件、纯文本、HTML、色值），具备缩放、透明度、旋转翻转、缩略图、贴图二次标注、鼠标穿透、分组管理与本地自动备份。
 • 本地离线 OCR 识字：基于 macOS 原生 Apple Vision（支持简繁中文、日文、英文）。
 • 常驻菜单栏、深浅色主题、自定义全局热键及 11 种内置界面语言。
@@ -342,7 +342,7 @@ Initial 1.0.0 release of PinPaste for Windows:
 ```text
 PinPaste 1.0.0 Windows 首发版本：
 • 多显示器高分屏截图，支持窗口自动识别、像素放大镜与 HEX/RGB/HSL 取色。
-• 完整标注工具箱（形状、箭头、折线、画笔、荧光笔、聚光高亮、序号、马赛克、高斯模糊、特效文字、橡皮擦）并独立记忆各工具样式。
+• 完整标注工具箱（形状、箭头、折线、画笔、荧光笔、聚光高亮、序号、马赛克、模糊、特效文字、橡皮擦）并独立记忆各工具样式。
 • 始终置顶悬浮贴图，支持截图与剪贴板图片/文件/文本/HTML/色值，提供缩放、透明度、旋转翻转、缩略图、贴图二次标注、鼠标穿透、分组与本地自动备份。
 • 支持 PNG/JPEG/WebP 导出、自定义全局热键、深浅主题及 11 种界面语言，免费使用，截图在本机处理，不收集遥测数据。
 ```
