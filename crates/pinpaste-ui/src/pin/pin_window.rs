@@ -2116,6 +2116,26 @@ fn build_transformed_assets(pin: &PinItem) -> (Option<Arc<BgraFrame>>, Option<Ar
     (Some(Arc::new(frame)), image)
 }
 
+/// Where the whole picture of a pin is in its window, whose edges may cut it off. A thumbnail
+/// shows the middle of it.
+fn picture_in_window(pin: &PinItem, window: &Window) -> LogicalRect {
+    let size = window.viewport_size();
+    let (width, height) = (f32::from(size.width), f32::from(size.height));
+    if !pin.thumbnail_mode {
+        return LogicalRect::new(0.0, 0.0, width, height);
+    }
+    let (base_w, base_h) = pin.turned_base_size();
+    let zoom = (width / base_w).max(height / base_h);
+    let snap = |at: f32| f32::from(window.pixel_snap(px(at)));
+    let start = |window: f32, base: f32| snap((window - base * zoom) * 0.5);
+    LogicalRect::new(
+        start(width, base_w),
+        start(height, base_h),
+        snap(base_w * zoom),
+        snap(base_h * zoom),
+    )
+}
+
 fn render_rich_spans(spans: &[RichSpan], palette: ThemePalette) -> AnyElement {
     let mut row = div().flex().flex_wrap().items_baseline();
     for span in spans {
@@ -2231,6 +2251,7 @@ impl Render for PinWindowView {
             pin_scale,
             content_clone,
             eff_base_w,
+            picture,
             pin_ann_selected,
         ) = {
             let pin = self.pin.read(cx);
@@ -2243,6 +2264,7 @@ impl Render for PinWindowView {
                 pin.transform.scale,
                 pin.content.clone(),
                 bw,
+                picture_in_window(pin, window),
                 pin.annotations.selected_id,
             )
         };
@@ -2494,12 +2516,15 @@ impl Render for PinWindowView {
         match &content_clone {
             PinContent::Image { .. } | PinContent::ImageFile { .. } => {
                 if let Some(image) = self.cached_image.clone() {
-                    let fit = if thumbnail_mode {
-                        ObjectFit::Cover
-                    } else {
-                        ObjectFit::Fill
-                    };
-                    container = container.child(img(image).object_fit(fit).size_full());
+                    container = container.child(
+                        img(image)
+                            .object_fit(ObjectFit::Fill)
+                            .absolute()
+                            .left(px(picture.x))
+                            .top(px(picture.y))
+                            .w(px(picture.width))
+                            .h(px(picture.height)),
+                    );
                 }
             }
             PinContent::ColorSwatch { color, source_text } => {
@@ -2581,9 +2606,7 @@ impl Render for PinWindowView {
         }
 
         // Render live non-destructive pin annotations over Image/ImageFile pins (zero Vec cloning!).
-        if !thumbnail_mode && let Some(ref frame_arc) = self.cached_frame {
-            let size = window.viewport_size();
-            let picture = LogicalRect::new(0.0, 0.0, size.width.into(), size.height.into());
+        if let Some(ref frame_arc) = self.cached_frame {
             let is_rotating = matches!(
                 self.transform_handle,
                 Some(AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_))
