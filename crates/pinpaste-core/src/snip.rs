@@ -784,6 +784,8 @@ pub struct SnipSession {
     pub detected_windows: Vec<DetectedElement>,
     pub active_hover_rect: Option<LogicalRect>,
     pub snap_to_windows: bool,
+    /// What the user wants of new redactions, see `AnnotationStyle::mosaic_from_original`.
+    pub mosaic_from_original: bool,
     hovered_control: Option<HoveredControl>,
     pub selection: Option<LogicalRect>,
     pub drag_anchor: Option<LogicalPoint>,
@@ -851,6 +853,7 @@ impl SnipSession {
             detected_windows,
             active_hover_rect: None,
             snap_to_windows: true,
+            mosaic_from_original: false,
             hovered_control: None,
             selection: None,
             drag_anchor: None,
@@ -2017,6 +2020,25 @@ impl SnipSession {
         self.phase = SnipPhase::Editing;
     }
 
+    /// Start over with the area and the annotations of an earlier snip. They cover something new
+    /// now, so its redactions follow the present setting.
+    pub fn replay(&mut self, selection: LogicalRect, annotations: Vec<AnnotationItem>) {
+        self.text_draft = None;
+        self.polyline_building = false;
+        self.drag_anchor = None;
+        self.drag_mode = None;
+        self.move_initial_selection = None;
+        self.last_authored_id = None;
+        self.selection = Some(selection);
+        self.phase = SnipPhase::Editing;
+        self.annotations = AnnotationLayer::default();
+        for mut item in annotations {
+            item.style.mosaic_from_original = self.mosaic_from_original;
+            self.annotations.push_item(item);
+        }
+        self.sync_step_counter_after_layer_mutation();
+    }
+
     fn shift_annotations_for_selection_delta(&mut self, dx: f32, dy: f32) {
         if dx.abs() <= 1e-4 && dy.abs() <= 1e-4 {
             return;
@@ -2086,6 +2108,8 @@ impl SnipSession {
     }
 
     fn start_annotation_draft(&mut self, tool: AnnotationTool, local: Vec2) {
+        // The current style may come from an older annotation.
+        self.current_style.mosaic_from_original = self.mosaic_from_original;
         let style = self.current_style;
         let geometry = match tool {
             AnnotationTool::Rect => AnnotationGeometry::Rect {
@@ -2830,6 +2854,61 @@ mod tests {
         let exported = session.export_tool_styles();
         assert_eq!(exported["rect"].color, Rgba8::rgb(59, 130, 246));
         assert_eq!(exported["brush"].color, Rgba8::rgb(34, 197, 94));
+    }
+
+    #[test]
+    fn new_redactions_follow_the_present_setting() {
+        let mut session = SnipSession::new(1, Vec::new(), Vec::new());
+        session.selection = Some(LogicalRect::new(0.0, 0.0, 400.0, 300.0));
+        session.phase = SnipPhase::Editing;
+        // As saved from a session in which the setting was the other way round.
+        let last = AnnotationStyle {
+            mosaic_from_original: true,
+            mosaic_shape: MosaicShape::Rect,
+            ..AnnotationStyle::default_for_tool(AnnotationTool::Mosaic)
+        };
+        session
+            .tool_styles
+            .insert(AnnotationTool::Mosaic.config_key().into(), last);
+        session.set_active_tool(Some(AnnotationTool::Mosaic));
+        let cover = |session: &mut SnipSession, top: f32| {
+            session.begin_drag(LogicalPoint::new(20.0, top));
+            session.update_drag_ex(LogicalPoint::new(120.0, top + 40.0), false);
+            session.finish_drag();
+        };
+        let drawn = |session: &SnipSession| -> Vec<bool> {
+            let items = session.annotations.items.iter();
+            items.map(|item| item.style.mosaic_from_original).collect()
+        };
+
+        cover(&mut session, 20.0);
+        session.mosaic_from_original = true;
+        cover(&mut session, 80.0);
+        session.mosaic_from_original = false;
+        cover(&mut session, 140.0);
+        assert_eq!(drawn(&session), [false, true, false]);
+
+        // A new style leaves older ones as they were drawn.
+        session.set_active_tool(Some(AnnotationTool::Select));
+        for (id, top) in [(0, 20.0), (1, 80.0)] {
+            session.begin_drag(LogicalPoint::new(60.0, top + 20.0));
+            session.finish_drag();
+            let selected = session.annotations.selected_id;
+            assert_eq!(selected, Some(session.annotations.items[id].id));
+            session.current_style.mosaic_from_original = id == 0;
+            session.update_active_style(|style| style.mosaic_block_size = 12);
+            assert_eq!(session.annotations.items[id].style.mosaic_block_size, 12);
+        }
+        assert_eq!(drawn(&session), [false, true, false]);
+
+        // In a replay they cover something new, too.
+        let earlier = session.annotations.items.clone();
+        session.mosaic_from_original = true;
+        session.replay(LogicalRect::new(10.0, 0.0, 400.0, 300.0), earlier.clone());
+        assert_eq!(drawn(&session), [true; 3]);
+        session.mosaic_from_original = false;
+        session.replay(LogicalRect::new(10.0, 0.0, 400.0, 300.0), earlier);
+        assert_eq!(drawn(&session), [false; 3]);
     }
 
     #[test]

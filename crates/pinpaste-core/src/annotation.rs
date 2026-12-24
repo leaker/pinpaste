@@ -403,6 +403,10 @@ pub struct AnnotationStyle {
     pub mosaic_block_size: u32,
     #[serde(default = "default_blur_sigma")]
     pub blur_sigma: f32,
+    /// Mosaic and blur take their colors from what they cover. That looks closer to the picture,
+    /// but text under them can be recovered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mosaic_from_original: bool,
 }
 
 impl Default for AnnotationStyle {
@@ -429,6 +433,7 @@ impl Default for AnnotationStyle {
             mosaic_shape: MosaicShape::Brush,
             mosaic_block_size: default_mosaic_block_size(),
             blur_sigma: default_blur_sigma(),
+            mosaic_from_original: false,
         }
     }
 }
@@ -1816,8 +1821,12 @@ impl AnnotationItem {
 
     /// Apply a style change to this annotation AND keep geometry-backed properties in sync
     /// (corner radius, arrow head size, step badge radius, text bold, blur/pixelate live conversion).
+    /// Whether it may show what it covers stays as it was drawn.
     pub fn apply_style_sync(&mut self, style: AnnotationStyle) {
-        self.style = style;
+        self.style = AnnotationStyle {
+            mosaic_from_original: self.style.mosaic_from_original,
+            ..style
+        };
         match &mut self.geometry {
             AnnotationGeometry::Rect { corner_radius, .. }
             | AnnotationGeometry::Spotlight { corner_radius, .. } => {
@@ -3036,6 +3045,19 @@ mod tests {
         assert!(layer.items.is_empty());
         assert!(layer.redo());
         assert_eq!(layer.items.len(), 1);
+    }
+
+    #[test]
+    fn redactions_saved_by_older_versions_hide_what_they_cover() {
+        let mut style = AnnotationStyle::default_for_tool(AnnotationTool::Mosaic);
+        let saved = toml::to_string(&style).unwrap();
+        // Older versions wrote exactly this, without the field.
+        assert!(!saved.contains("mosaic_from_original"));
+        assert_eq!(toml::from_str::<AnnotationStyle>(&saved).unwrap(), style);
+
+        style.mosaic_from_original = true;
+        let saved = toml::to_string(&style).unwrap();
+        assert_eq!(toml::from_str::<AnnotationStyle>(&saved).unwrap(), style);
     }
 
     #[test]

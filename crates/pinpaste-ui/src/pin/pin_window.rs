@@ -38,9 +38,8 @@ use crate::cursor::{
 };
 use crate::gpui_compat;
 use crate::icons::{Icon, build_tooltip};
-use crate::snip::canvas_layer::{
-    LiveRedactionPreview, LiveTextEffectsCache, render_pin_annotation_layers,
-};
+use crate::snip::canvas_layer::{LiveTextEffectsCache, render_pin_annotation_layers};
+use crate::snip::redaction_preview::LiveRedactionPreview;
 use crate::state::{AppServices, AppStore, PinManager, format_from_path};
 use crate::theme::ThemePalette;
 use crate::toast::{ToastManager, truncate_preview};
@@ -306,6 +305,10 @@ impl PinWindowView {
     }
 
     fn begin_pin_annotation(&mut self, local: Vec2, tol: f32, cx: &mut Context<Self>) {
+        // The style may come from an older annotation, and the setting may have changed since the
+        // tool was chosen.
+        let snip = &cx.global::<AppStore>().config.read(cx).config.snip;
+        self.annotate_style.mosaic_from_original = snip.mosaic_from_original;
         let style = self.annotate_style;
         let tool = self.active_tool;
 
@@ -2612,9 +2615,8 @@ impl Render for PinWindowView {
 
         // Render live non-destructive pin annotations over Image/ImageFile pins (zero Vec cloning!).
         if !thumbnail_mode && let Some(ref frame_arc) = self.cached_frame {
-            let vp = window.viewport_size();
-            let vp_w = f32::from(vp.width);
-            let vp_h = f32::from(vp.height);
+            let size = window.viewport_size();
+            let picture = LogicalRect::new(0.0, 0.0, size.width.into(), size.height.into());
             let is_rotating = matches!(
                 self.transform_handle,
                 Some(AnnotationHandle::Rotate | AnnotationHandle::CornerRotate(_))
@@ -2624,13 +2626,12 @@ impl Render for PinWindowView {
             } else {
                 None
             };
-            let (redaction_imgs, vector_layers) = {
+            let (redactions, vector_layers) = {
                 let pin_ref = self.pin.read(cx);
                 let redactions = self.redaction_preview.render_for_pin(
                     frame_arc,
                     eff_base_w,
-                    vp_w,
-                    vp_h,
+                    picture,
                     &pin_ref.annotations.items,
                     pin_ref.annotations.draft.as_ref(),
                     active_selected,
@@ -2638,8 +2639,7 @@ impl Render for PinWindowView {
                 );
                 let vectors = render_pin_annotation_layers(
                     eff_base_w,
-                    vp_w,
-                    vp_h,
+                    picture,
                     &pin_ref.annotations.items,
                     pin_ref.annotations.draft.as_ref(),
                     active_selected,
@@ -2649,12 +2649,7 @@ impl Render for PinWindowView {
                 );
                 (redactions, vectors)
             };
-            for redaction_img in redaction_imgs {
-                container = container.child(redaction_img);
-            }
-            for layer in vector_layers {
-                container = container.child(layer);
-            }
+            container = container.children(redactions).children(vector_layers);
         }
 
         // Software fallback cursor reticle (only on platforms without native hardware `NSCursor`).

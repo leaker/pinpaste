@@ -2,6 +2,7 @@ pub mod codec;
 pub mod compositor;
 pub mod filters;
 pub mod magnifier;
+pub mod redaction;
 
 use thiserror::Error;
 

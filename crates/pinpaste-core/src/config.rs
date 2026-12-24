@@ -395,6 +395,8 @@ pub struct SnipConfig {
     pub show_magnifier: bool,
     pub max_history_items: usize,
     pub remember_last_tool: bool,
+    /// See `AnnotationStyle::mosaic_from_original`.
+    pub mosaic_from_original: bool,
     /// Per-tool remembered annotation styles keyed by `AnnotationTool::config_key()`.
     #[serde(default)]
     pub tool_styles: BTreeMap<String, AnnotationStyle>,
@@ -414,6 +416,7 @@ impl Default for SnipConfig {
             show_magnifier: true,
             max_history_items: 20,
             remember_last_tool: true,
+            mosaic_from_original: false,
             tool_styles: BTreeMap::new(),
             tool_custom_colors: BTreeMap::new(),
         }
@@ -810,6 +813,19 @@ mod tests {
         assert_eq!(block(&snip), 11);
         snip.remember_last_tool = false;
         assert_eq!(block(&snip), 6);
+    }
+
+    #[test]
+    fn redactions_hide_what_they_cover_unless_the_user_asks_otherwise() {
+        let older: AppConfig = toml::from_str("[snip]\nremember_last_tool = true").unwrap();
+        assert!(!older.snip.mosaic_from_original);
+
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.snip.mosaic_from_original);
+        cfg.snip.mosaic_from_original = true;
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert!(decoded.snip.mosaic_from_original);
     }
 
     #[test]

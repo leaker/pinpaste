@@ -20,7 +20,7 @@ use pinpaste_core::pin::{
     PinGroupId, PinId, PinItem, PinTransform,
 };
 use pinpaste_core::rich_text::RichDocument;
-use pinpaste_core::snip::{BgraFrame, SnipHistoryEntry, SnipPhase, SnipSession};
+use pinpaste_core::snip::{BgraFrame, SnipHistoryEntry, SnipSession};
 use pinpaste_platform::clipboard::ClipboardPayload;
 use pinpaste_platform::hotkey::HotkeyGuard;
 use pinpaste_platform::permission::{PermissionKind, PermissionState};
@@ -731,19 +731,7 @@ impl SnipCoordinator {
         };
         if let Some(session_entity) = entity.read(cx).active_session.clone() {
             session_entity.update(cx, |session, cx| {
-                session.text_draft = None;
-                session.polyline_building = false;
-                session.drag_anchor = None;
-                session.drag_mode = None;
-                session.move_initial_selection = None;
-                session.last_authored_id = None;
-                session.selection = Some(entry.selection);
-                session.phase = SnipPhase::Editing;
-                session.annotations = AnnotationLayer::default();
-                for item in entry.annotations {
-                    session.annotations.push_item(item);
-                }
-                session.sync_step_counter_after_layer_mutation();
+                session.replay(entry.selection, entry.annotations);
                 cx.notify();
             });
         }
@@ -959,30 +947,21 @@ impl SnipCoordinator {
             })
             .unwrap_or(monitors_and_frames[0].0.id);
 
-        let (remember_style, saved_tool_styles, saved_custom_colors, snap_to_windows) = {
-            let snip_cfg = &cx.global::<AppStore>().config.read(cx).config.snip;
-            (
-                snip_cfg.remember_last_tool,
-                snip_cfg.tool_styles.clone(),
-                snip_cfg.tool_custom_colors.clone(),
-                snip_cfg.auto_detect_windows,
-            )
-        };
-
-        let session = cx.new(|_| {
-            let styles = if remember_style {
-                saved_tool_styles
+        let config = cx.global::<AppStore>().config.clone();
+        let session = cx.new(|cx| {
+            let config = &config.read(cx).config.snip;
+            let (styles, custom) = if config.remember_last_tool {
+                (
+                    config.tool_styles.clone(),
+                    config.tool_custom_colors.clone(),
+                )
             } else {
-                BTreeMap::new()
-            };
-            let custom = if remember_style {
-                saved_custom_colors
-            } else {
-                BTreeMap::new()
+                Default::default()
             };
             let mut s = SnipSession::new_with_tool_styles(session_id, displays, windows, styles)
                 .with_tool_custom_colors(custom);
-            s.snap_to_windows = snap_to_windows;
+            s.snap_to_windows = config.auto_detect_windows;
+            s.mosaic_from_original = config.mosaic_from_original;
             if let Some(cursor) = initial_cursor {
                 s.update_hover(cursor);
             }

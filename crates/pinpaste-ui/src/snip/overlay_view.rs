@@ -39,10 +39,9 @@ use crate::gpui_compat;
 use crate::scrubber::{
     ScrubKeyOutcome, ScrubPointerEnd, ScrubberSpec, ScrubberState, scroll_delta_y,
 };
-use crate::snip::canvas_layer::{
-    LiveRedactionPreview, LiveTextEffectsCache, render_annotation_layers,
-};
+use crate::snip::canvas_layer::{LiveTextEffectsCache, render_annotation_layers};
 use crate::snip::magnifier::render_magnifier;
+use crate::snip::redaction_preview::LiveRedactionPreview;
 use crate::snip::toolbar::{
     ColorTarget, SnipScrubberId, render_snip_toolbar, resolve_active_color_target,
 };
@@ -111,7 +110,11 @@ impl SnipOverlayView {
             .platform
             .window_ext
             .supports_native_reticle_cursor();
-        cx.observe(&cfg, |this, _, cx| {
+        cx.observe(&cfg, |this, cfg, cx| {
+            let from_original = cfg.read(cx).config.snip.mosaic_from_original;
+            this.session.update(cx, |session, _| {
+                session.mosaic_from_original = from_original;
+            });
             this.last_backdrop_state = None;
             cx.notify();
         })
@@ -2338,7 +2341,7 @@ impl Render for SnipOverlayView {
                 sel.height + 160.0,
             );
             if padded_sel.intersect(mon_bounds).is_some() {
-                let (redaction_imgs, vector_layers) = {
+                let (redactions, vector_layers) = {
                     let s_ref = self.session.read(cx);
                     let layer = &s_ref.annotations;
                     let scaled_items;
@@ -2373,19 +2376,9 @@ impl Render for SnipOverlayView {
                             scaled_text.as_ref(),
                         )
                     };
-                    let redactions = self.redaction_preview.render_for_snip(
-                        &self.source_frame,
-                        &self.viewport,
-                        sel,
-                        matches!(
-                            drag_mode,
-                            Some(SnipDragMode::MoveSelection | SnipDragMode::ResizeSelection(_))
-                        ),
-                        items,
-                        draft,
-                        selected_id,
-                        window,
-                    );
+                    let redactions =
+                        self.redaction_preview
+                            .render_for_snip(s_ref, &self.monitor, units, window);
                     let vectors = render_annotation_layers(
                         &self.viewport,
                         sel,
@@ -2402,12 +2395,7 @@ impl Render for SnipOverlayView {
                     );
                     (redactions, vectors)
                 };
-                for redaction_img in redaction_imgs {
-                    root = root.child(redaction_img);
-                }
-                for layer in vector_layers {
-                    root = root.child(layer);
-                }
+                root = root.children(redactions).children(vector_layers);
             } else {
                 self.text_fx_cache.clear_all(window);
             }

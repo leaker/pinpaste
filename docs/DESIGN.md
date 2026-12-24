@@ -10,10 +10,11 @@ PinPaste is a lightweight, fully local, cross-platform screenshot, annotation, a
 - **Platform Priority**: First-class Windows and macOS support; best-effort Linux (X11 / Wayland).
 - **Architectural Choices**:
   1. **Per-Display Frozen Overlays**: Each connected monitor receives its own frameless fullscreen overlay window sharing a single reactive `Entity<SnipSession>`. This avoids macOS Spaces clipping and mixed-DPI scaling artifacts on Windows.
-  2. **Hybrid Live + Offscreen Rendering**: GPUI canvases draw live vector previews. The offscreen renderer composites at output scale, applies mosaic and blur filters, and encodes the result. Text and path edges can differ between renderers.
-  3. **Zero-Polling Event Bridge**: Global hotkeys (`global-hotkey`) and system tray callbacks (`tray-icon`) forward OS events from dedicated lightweight threads through an unbounded `async_channel` directly into GPUI's foreground executor.
-  4. **Lightweight Rich HTML Pins**: Clipboard HTML is parsed into a compact rich-text AST and rendered natively in GPUI without embedding a WebView.
-  5. **Memory Discipline**: Export keeps the source frames alive until compositing finishes. A bounded chronological index references PNG files. History navigation reapplies the saved selection and editable annotations to the current capture. It does not restore the old desktop pixels.
+  2. **Hybrid Live + Offscreen Rendering**: GPUI canvases draw live vector previews. The offscreen renderer composites at output scale and encodes the result. Text and path edges can differ between renderers. Mosaic and blur are drawn by the same code for both and match to the pixel.
+  3. **Redactions That Cannot Be Undone**: Mosaic and blur never read the pixels they cover. Their colors spread inward from what is visible around the edge, and their pattern depends only on the position. Changing what lies underneath leaves the output the same byte for byte, which the tests check. Users can bring the old filters back for decoration. A redaction follows the setting of the moment in which it was drawn or replayed from the history. In a picture with both kinds, all of them hide what they cover.
+  4. **Zero-Polling Event Bridge**: Global hotkeys (`global-hotkey`) and system tray callbacks (`tray-icon`) forward OS events from dedicated lightweight threads through an unbounded `async_channel` directly into GPUI's foreground executor.
+  5. **Lightweight Rich HTML Pins**: Clipboard HTML is parsed into a compact rich-text AST and rendered natively in GPUI without embedding a WebView.
+  6. **Memory Discipline**: Export keeps the source frames alive until compositing finishes. A bounded chronological index references PNG files. History navigation reapplies the saved selection and editable annotations to the current capture. It does not restore the old desktop pixels.
 
 ---
 
@@ -29,7 +30,7 @@ apps/pinpaste
 
 - `crates/pinpaste-core`: Pure Rust domain models (logical/physical geometry, snip state machine, vector annotations & undo/redo command stack, pin transforms & backup manifest, lightweight HTML AST, config, and extensible BCP-47 i18n with English fallback). Zero GUI or OS FFI dependencies.
 - `crates/pinpaste-platform`: Platform traits (`ScreenCapturer`, `WindowInspector`, `WindowExtender`, `GlobalHotkeyService`, `SystemTrayService`, `ClipboardService`, `PermissionManager`, `OcrEngine`, `autostart`) with native macOS, Windows, and Linux implementations.
-- `crates/pinpaste-render`: 1:1 HiDPI offscreen compositor (`OffscreenCompositor`), mosaic & Gaussian blur filters, magnifier sampling, and PNG/JPEG/WebP codecs.
+- `crates/pinpaste-render`: 1:1 HiDPI offscreen compositor (`OffscreenCompositor`), mosaic and blur for exports and the live preview (`redaction`), magnifier sampling, and PNG/JPEG/WebP codecs.
 - `crates/pinpaste-ui`: The sole crate depending on `gpui` / `gpui_platform`, isolating pre-1.0 GPUI APIs in `gpui_compat.rs` and organizing `AppServices`/`AppStore` globals, snip overlays, floating pins, Photoshop-style numeric scrubbers, context menus, toasts, and Preferences.
 - `apps/pinpaste`: Thin binary entrypoint handling single-instance locking, tracing initialization, and app bootstrap.
 
@@ -50,11 +51,10 @@ apps/pinpaste
 
 ## 4. Drawing and persistence regression checks
 
-Run `just ci` first. To inspect the CPU cost of committing a previewed 4K blur stroke, run
-`cargo test -p pinpaste-render diagonal_blur_commit_keeps_sparse_tiles -- --nocapture`.
-The timer covers only the commit after draft rendering. The test checks tile counts
-instead of enforcing a machine-dependent time threshold. A second test compares
-promoted pixels with a fresh composite including the final release segment.
+Run `just ci` first. It replaces what lies under every kind of redaction and expects the
+same picture byte for byte, and it compares a canvas after hundreds of random edits with a
+new one. To see how long a frame takes while drawing mosaic and blur on a 4K screen, run
+`cargo test --release -p pinpaste-render redaction:: -- --nocapture`.
 
 On macOS with screen recording access, run the following in a clean desktop session.
 
