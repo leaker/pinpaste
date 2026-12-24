@@ -2307,8 +2307,6 @@ impl Render for PinWindowView {
             .relative()
             .size_full()
             .overflow_hidden()
-            .border_1()
-            .border_color(border_color)
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
@@ -2762,6 +2760,16 @@ impl Render for PinWindowView {
             container = container.child(hud_el);
         }
 
-        container
+        // The frame lies on top. As a border of the container it would squeeze the picture into
+        // the space it leaves, and blur it.
+        let mut frame = div()
+            .absolute()
+            .inset_0()
+            .border_1()
+            .border_color(border_color);
+        if thumbnail_mode {
+            frame = frame.rounded_md();
+        }
+        container.child(frame)
     }
 }
