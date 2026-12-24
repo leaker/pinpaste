@@ -25,10 +25,55 @@ fn system_fontdb() -> &'static Arc<fontdb::Database> {
     FONT_DB.get_or_init(|| {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        settle_sans_serif(&mut db);
         keep_system_fonts_mapped(&mut db);
         db.load_font_data(STEP_BADGE_FONT_BYTES.to_vec());
         Arc::new(db)
     })
+}
+
+/// Make sure that "sans-serif" stands for a font that is there. On Linux its name comes from the
+/// fontconfig files, which also list fonts that are not installed, and text that finds no font at
+/// all is left out of the picture.
+fn settle_sans_serif(db: &mut fontdb::Database) {
+    let installed = |family| {
+        let families = &[family];
+        db.query(&fontdb::Query {
+            families,
+            ..Default::default()
+        })
+        .is_some()
+    };
+    if installed(fontdb::Family::SansSerif) {
+        return;
+    }
+    // Like PingFang SC on a Mac, the first three draw Chinese and Latin letters in one design.
+    // DejaVu Sans comes last because it is wider than the text boxes expect.
+    let known = [
+        "Noto Sans CJK SC",
+        "Source Han Sans SC",
+        "WenQuanYi Micro Hei",
+        "Noto Sans",
+        "Liberation Sans",
+        "Ubuntu",
+        "Cantarell",
+        "Adwaita Sans",
+        "DejaVu Sans",
+    ];
+    let name = known
+        .into_iter()
+        .find(|name| installed(fontdb::Family::Name(name)))
+        .map(str::to_owned)
+        .or_else(|| {
+            db.faces()
+                .filter(|face| face.style == fontdb::Style::Normal && !face.monospaced)
+                .map(|face| &face.families[0].0)
+                .find(|name| !name.contains("Emoji"))
+                .cloned()
+        });
+    if let Some(name) = name {
+        db.set_sans_serif_family(name);
+    }
 }
 
 /// Leave the fonts that ship with the system mapped. Otherwise every glyph and every lookup of a
@@ -2047,6 +2092,25 @@ mod tests {
         let base = BgraFrame::from_rgba(16, 16, &[7; 16 * 16 * 4]);
         let out = OffscreenCompositor::composite(&base, &[]).unwrap();
         assert!(Arc::ptr_eq(&base.pixels, &out.pixels));
+    }
+
+    #[test]
+    fn sans_serif_stands_for_an_installed_font() {
+        let generic = fontdb::Family::SansSerif;
+        let query = fontdb::Query {
+            families: &[generic],
+            ..Default::default()
+        };
+        let mut db = (**system_fontdb()).clone();
+        db.set_sans_serif_family("Listed but not installed");
+        assert!(db.query(&query).is_none());
+        settle_sans_serif(&mut db);
+        assert!(db.query(&query).is_some());
+
+        // An installed choice of the system stays.
+        db.set_sans_serif_family(STEP_BADGE_FONT_FAMILY);
+        settle_sans_serif(&mut db);
+        assert_eq!(db.family_name(&generic), STEP_BADGE_FONT_FAMILY);
     }
 
     #[test]
