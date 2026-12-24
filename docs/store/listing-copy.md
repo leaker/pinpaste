@@ -8,6 +8,7 @@
 > **Important Platform Parity Notes (Accuracy Guardrails):**
 > - **Offline OCR (`O`)** is implemented on **macOS** via native Apple Vision (`crates/pinpaste-platform/src/macos.rs`, `VNRecognizeTextRequest`, zh-Hans/zh-Hant/ja/en). On **Windows**, `crates/pinpaste-platform/src/ocr.rs` currently returns `Unsupported`. Therefore, **Microsoft Store copy intentionally omits OCR** so it complies with Microsoft Store Policy 10.1.1 (accurate representation).
 > - **Child UI-Control Snapping (`AXUIElement`)** is implemented on macOS via Accessibility API (`crates/pinpaste-platform/src/macos.rs`), which is incompatible with Mac App Store App Sandbox (see `docs/store/store-requirements-checklist.md`). Therefore, **both store listings describe top-level window auto-detection** without promising Accessibility UI-control snapping.
+> - **Mosaic and Blur:** The sentence on covered text is true from `1.0.6` on. Versions `1.0.0` to `1.0.5` averaged what they covered, which can be undone. Do not publish it for them.
 > - **Update Channel Separation:** Direct builds check GitHub Releases by default and can auto-install verified updates when idle. Store builds never contact GitHub.
 
 ---
@@ -56,7 +57,8 @@ MULTI-MONITOR CAPTURE (F1)
 • Fine-tune selections with WASD or Arrow keys (1 px, or 10 px with Shift), select the full monitor with Cmd+A, and step through screenshot history with , and .
 
 MARK UP A SCREENSHOT
-• Full toolset: Select, Rectangle, Ellipse, Arrow (single, double, tapered), Polyline, Brush, Highlighter, Spotlight, Step Numbers, Mosaic (pixelate), Gaussian Blur, Text (with outline, shadow, glow, or 3D effects), and Eraser.
+• Full toolset: Select, Rectangle, Ellipse, Arrow (single, double, tapered), Polyline, Brush, Highlighter, Spotlight, Step Numbers, Mosaic (pixelate), Blur, Text (with outline, shadow, glow, or 3D effects), and Eraser.
+• By default, mosaic and blur take their colors from around the area, not from what they cover, so covered text is not in the exported image.
 • Hold Shift for squares, circles, and 45° arrows; rotate and resize shapes cleanly after drawing.
 • Studio numeric scrubbers let you adjust stroke width, font size, corner radius, opacity, mosaic/blur strength, and step numbers via presets, drag-scrubbing, scroll wheel, or direct typing.
 • Each tool remembers its own style and recent custom colors independently across restarts.
@@ -120,7 +122,8 @@ Welcome to PinPaste 1.0.0!
 • 支持 WASD 或方向键 1px 精调选区（按住 Shift 为 10px），⌘A 一键选中当前全屏，逗号/句号（, / .）快捷回溯历史截图选区与标注。
 
 在截图上标出重点
-• 内置选择、矩形、椭圆、箭头（单向/双向/实心强调）、折线、画笔、荧光笔、聚光高亮、自动递增序号、像素马赛克、高斯模糊、文字（支持描边/投影/发光/立体特效）与橡皮擦。
+• 内置选择、矩形、椭圆、箭头（单向/双向/实心强调）、折线、画笔、荧光笔、聚光高亮、自动递增序号、像素马赛克、模糊、文字（支持描边/投影/发光/立体特效）与橡皮擦。
+• 马赛克和模糊默认只用周围的颜色，不取被盖住的内容，遮住的文字不会留在导出的图片里。
 • 按住 Shift 轻松绘制正方形、正圆或 45° 方向箭头；选中后支持二次缩放、改色与四角外侧旋转。
 • 数值控件支持预设快选、拖拽滑动调节、鼠标滚轮与点击输入精确数字。
 • 每个标注工具的样式与常用自定义颜色独立记忆，重启后自动保留。
@@ -211,7 +214,8 @@ MULTI-MONITOR SCREENSHOT CAPTURE (F1)
 • Nudge your selection pixel-by-pixel with WASD or Arrow keys (+Shift for 10 px), select the entire monitor with Ctrl+A, and step through local screenshot history with , and .
 
 PRECISION ANNOTATION & PRIVACY TOOLS
-• Complete markup toolset: Select, Rectangle, Ellipse, Arrow (single, double, tapered), Polyline, Brush, Highlighter, Spotlight, Step Numbers, Mosaic (pixelate), Gaussian Blur, Text (with outline, shadow, glow, or 3D effects), and Eraser.
+• Complete markup toolset: Select, Rectangle, Ellipse, Arrow (single, double, tapered), Polyline, Brush, Highlighter, Spotlight, Step Numbers, Mosaic (pixelate), Blur, Text (with outline, shadow, glow, or 3D effects), and Eraser.
+• By default, mosaic and blur take their colors from around the area, not from what they cover, so covered text is not in the exported image.
 • Hold Shift for squares, circles, and 45° arrows; resize, recolor, or rotate annotations cleanly after placement.
 • Interactive numeric scrubbers let you tune stroke width, font size, corner radius, opacity, mosaic/blur strength, and step numbers via quick presets, drag-scrubbing, mouse wheel, or typing exact values.
 • Independent style memory remembers each tool's color, thickness, and custom swatches across restarts.
@@ -264,7 +268,7 @@ Initial 1.0.0 release of PinPaste for Windows:
 
 - **Suggested Screenshot Captions** *(limit: 200 chars each)*
   1. `Freeze multi-monitor displays with F1, auto-snap windows, and inspect pixels with the built-in magnifier and color picker.`
-  2. `Mark up screenshots with arrows, spotlight, auto-incrementing step numbers, mosaic, Gaussian blur, and styled text.`
+  2. `Mark up screenshots with arrows, spotlight, auto-incrementing step numbers, mosaic, blur, and styled text.`
   3. `Pin screenshots, clipboard images, text, HTML, or color swatches on top of any window with zoom, opacity, and click-through.`
   4. `Annotate pinned images in place with Space and organize references into Default, Work, and Reference groups.`
   5. `Customize hotkeys, dark/light theme, output format (PNG/JPEG/WebP), and UI language directly from Preferences.`
@@ -291,7 +295,8 @@ Initial 1.0.0 release of PinPaste for Windows:
 • 支持 WASD 或方向键 1px 精调选区（按住 Shift 为 10px），Ctrl+A 一键选中当前显示器全屏，逗号/句号（, / .）回溯历史截图选区与标注。
 
 标出重点，遮住隐私
-• 完整工具箱：选择、矩形、椭圆、箭头（单向/双向/实心强调）、折线、画笔、荧光笔、聚光高亮、自动递增序号、像素马赛克、高斯模糊、文字（支持描边/投影/发光/立体特效）与橡皮擦。
+• 完整工具箱：选择、矩形、椭圆、箭头（单向/双向/实心强调）、折线、画笔、荧光笔、聚光高亮、自动递增序号、像素马赛克、模糊、文字（支持描边/投影/发光/立体特效）与橡皮擦。
+• 马赛克和模糊默认只用周围的颜色，不取被盖住的内容，遮住的文字不会留在导出的图片里。
 • 按住 Shift 绘制正方形、正圆或 45° 方向箭头；绘制后可随时选中调整大小、样式或旋转角度。
 • 数值控件支持预设快选、拖拽滑动、鼠标滚轮调节及点击直接输入数字。
 • 每个工具独立记忆颜色、粗细与自定义色盘，重启后自动保留。
@@ -314,7 +319,7 @@ Initial 1.0.0 release of PinPaste for Windows:
 - **产品功能** *(up to 20 items, limit: 200 chars each)*
   1. `多显示器 Per-Monitor V2 高分屏截图，支持窗口边框自动识别（F1）`
   2. `内置像素放大镜与实时取色器，支持 HEX / RGB / HSL 一键复制（C / Shift）`
-  3. `12 种标注工具：矩形、椭圆、箭头、折线、画笔、荧光笔、聚光高亮、序号、马赛克、高斯模糊、特效文字与橡皮擦`
+  3. `12 种标注工具：矩形、椭圆、箭头、折线、画笔、荧光笔、聚光高亮、序号、马赛克、模糊、特效文字与橡皮擦`
   4. `各标注工具独立记忆样式，数值支持预设、拖拽滑动、滚轮与键入调节`
   5. `置顶悬浮贴图：支持截图贴图及剪贴板图片、图片文件、纯文本、HTML、色值贴图（F3）`
   6. `贴图支持滚轮缩放、透明度、90° 旋转、翻转、缩略图、空格二次标注与鼠标穿透（Shift+F4 解除）`
@@ -344,7 +349,7 @@ PinPaste 1.0.0 Windows 首发版本：
 
 - **建议截图说明** *(limit: 200 chars each)*
   1. `按 F1 冻结多屏画面，自动识别窗口边框，内置像素放大镜与实时取色器。`
-  2. `使用箭头、聚光高亮、自动序号、马赛克、高斯模糊与特效文字快速完成截图标注。`
+  2. `使用箭头、聚光高亮、自动序号、马赛克、模糊与特效文字快速完成截图标注。`
   3. `将截图、剪贴板图片、文本、HTML 或色值置顶贴在屏幕最上方，支持缩放、透明度与鼠标穿透。`
   4. `在贴图上按空格即可二次标注，并可通过默认、工作、参考分组有序管理。`
   5. `在偏好设置中自由配置全局快捷键、深浅色主题、输出格式（PNG/JPEG/WebP）与界面语言。`

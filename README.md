@@ -47,7 +47,7 @@ Select a region to open the toolbar. Here's what you'll see with the arrow tool 
 
 - **Show a sequence.** Press `N` and click each step in order. PinPaste numbers them as you go. Press `H` to spotlight one area.
 - **Adjust a shape.** Hold `Shift` to draw squares, circles, or arrows at 45° intervals. Scroll over the stroke width or click to type a value. Each tool remembers its own style.
-- **Hide distractions.** Press `7` for mosaic or `9` for blur. For sensitive details such as passwords or account numbers, cover them with a fully opaque solid shape and check the exported image before sharing.
+- **Cover private details.** Press `7` for mosaic or `9` for blur. From version 1.0.6, both take their colors from around the covered area and never from what is under them, so the covered text is not in the image you share. Check that the strokes cover all of it. Earlier versions average what is underneath, and that can be undone. There, cover passwords and account numbers with a solid, opaque shape instead. If you only want decoration, **Preferences → Snip** can bring the old look back.
 - **Copy text from an image on macOS.** Press `O` on a selection or pin. Apple Vision recognizes English, Japanese, and Simplified and Traditional Chinese on your Mac and copies the text to the clipboard.
 
 ## Work with pins
