@@ -277,8 +277,66 @@ impl PinWindowView {
 
     fn select_pin_redaction(&mut self, effect: MosaicEffect, cx: &mut Context<Self>) {
         self.select_pin_tool(AnnotationTool::Mosaic, cx);
-        self.annotate_style.mosaic_effect = effect;
+        if self.annotating {
+            self.change_redaction_style(|style| style.mosaic_effect = effect, cx);
+        }
+    }
+
+    /// The style of the redaction that is selected, or of the next one to be drawn.
+    fn redaction_style(&self, cx: &Context<Self>) -> Option<AnnotationStyle> {
+        let annotations = &self.pin.read(cx).annotations;
+        let selected = annotations
+            .items
+            .iter()
+            .find(|item| Some(item.id) == annotations.selected_id);
+        match selected {
+            Some(item) => item.is_redaction().then_some(item.style),
+            None => (self.active_tool == AnnotationTool::Mosaic).then_some(self.annotate_style),
+        }
+    }
+
+    fn change_redaction_style(
+        &mut self,
+        change: impl Fn(&mut AnnotationStyle),
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.annotate_style);
+        self.restyle_selected(change, cx);
+        if self.active_tool == AnnotationTool::Mosaic {
+            // Snips and pins share what the tool did last.
+            let style = self.annotate_style;
+            let config = cx.global::<AppStore>().config.clone();
+            config.update(cx, |store, _| {
+                let mut styles = store.config.snip.tool_styles.clone();
+                styles.insert(AnnotationTool::Mosaic.config_key().into(), style);
+                store.save_tool_styles(styles);
+            });
+        }
         cx.notify();
+    }
+
+    fn restyle_selected(&mut self, change: impl Fn(&mut AnnotationStyle), cx: &mut Context<Self>) {
+        let changed = self.pin.update(cx, |p, cx| {
+            let annotations = &mut p.annotations;
+            let selected = annotations
+                .items
+                .iter()
+                .find(|item| Some(item.id) == annotations.selected_id)
+                .cloned();
+            let Some(before) = selected else {
+                return false;
+            };
+            let mut after = before.clone();
+            let mut style = after.style;
+            change(&mut style);
+            after.apply_style_sync(style);
+            annotations.commit_modify(before.id, before, after);
+            cx.notify();
+            true
+        });
+        if changed && let Some(mgr) = self.manager.upgrade() {
+            PinManager::schedule_backup(mgr, cx);
+        }
     }
 
     fn delete_selected_pin_annotation(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1752,56 +1810,137 @@ impl PinWindowView {
                 }),
             );
 
+        type Press = Box<dyn Fn(&mut PinWindowView, &mut Context<PinWindowView>)>;
+        let button = |id: (&'static str, usize),
+                      icon: Icon,
+                      label: String,
+                      [bg, hover, fg]: [gpui::Rgba; 3],
+                      press: Press,
+                      cx: &Context<Self>| {
+            div()
+                .id(id)
+                .w(px(btn_sz))
+                .h(px(btn_sz))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(bg)
+                .hover(move |s| s.bg(hover))
+                .tooltip_show_delay(delay)
+                .tooltip(build_tooltip(label, None, palette))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        press(this, cx);
+                    }),
+                )
+                .child(icon.render(icon_sz, fg))
+        };
+        let idle = [
+            rgba(0x00000000),
+            palette.surface_hover,
+            palette.text_primary,
+        ];
         for (idx, (tool, icon, label)) in tools.into_iter().enumerate() {
-            let selected = active_tool == tool;
-            let fg = if selected {
-                palette.accent_text
+            let look = if active_tool == tool {
+                [palette.accent, palette.accent_hover, palette.accent_text]
             } else {
-                palette.text_primary
+                idle
             };
-            bar = bar.child(
-                div()
-                    .id(("pin-tool", idx))
-                    .w(px(btn_sz))
-                    .h(px(btn_sz))
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(if selected {
-                        palette.accent
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .hover(move |s| {
-                        if selected {
-                            s.bg(palette.accent_hover)
-                        } else {
-                            s.bg(palette.surface_hover)
-                        }
-                    })
-                    .tooltip_show_delay(delay)
-                    .tooltip(build_tooltip(label, None, palette))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.select_pin_tool(tool, cx);
-                        }),
-                    )
-                    .child(icon.render(icon_sz, fg)),
-            );
+            bar = bar.child(button(
+                ("pin-tool", idx),
+                icon,
+                label,
+                look,
+                Box::new(move |this, cx| this.select_pin_tool(tool, cx)),
+                cx,
+            ));
         }
 
         if !compact {
             bar = bar.child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(palette.divider));
         }
 
-        let color_slice: &[Rgba8] = if compact {
-            &PIN_MINI_COLORS[..4]
-        } else {
-            &PIN_MINI_COLORS
+        // A redaction has no color of its own, so its choices take the place of the colors.
+        let redaction = self.redaction_style(cx);
+        if let Some(style) = redaction {
+            use MosaicEffect::{Blur, Pixelate};
+            type Change = fn(&mut AnnotationStyle);
+            let (effect, shape) = (style.mosaic_effect, style.mosaic_shape);
+            let effects: [(Icon, &String, bool, Change); 2] = [
+                (Icon::Blur, &tb.mosaic_blur, effect == Blur, |st| {
+                    st.mosaic_effect = Blur;
+                }),
+                (
+                    Icon::Mosaic,
+                    &tb.mosaic_pixelate,
+                    effect == Pixelate,
+                    |st| {
+                        st.mosaic_effect = Pixelate;
+                    },
+                ),
+            ];
+            let shapes: [(Icon, &String, bool, Change); 2] = [
+                (
+                    Icon::Brush,
+                    &tb.mosaic_brush,
+                    shape == MosaicShape::Brush,
+                    |st| {
+                        st.mosaic_shape = MosaicShape::Brush;
+                    },
+                ),
+                (
+                    Icon::Rect,
+                    &tb.mosaic_rect,
+                    shape == MosaicShape::Rect,
+                    |st| {
+                        st.mosaic_shape = MosaicShape::Rect;
+                    },
+                ),
+            ];
+            // What has been drawn keeps its shape.
+            let mut choices = vec![("pin-mosaic-effect", effects)];
+            if active_tool == AnnotationTool::Mosaic {
+                choices.push(("pin-mosaic-shape", shapes));
+            }
+            for (id, options) in choices {
+                let mut group = div()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(palette.divider)
+                    .bg(palette.track_bg)
+                    .flex()
+                    .items_center();
+                for (idx, (icon, label, chosen, change)) in options.into_iter().enumerate() {
+                    let look = if chosen {
+                        [
+                            palette.control_active,
+                            palette.control_active,
+                            palette.control_active_text,
+                        ]
+                    } else {
+                        idle
+                    };
+                    group = group.child(button(
+                        (id, idx),
+                        icon,
+                        label.clone(),
+                        look,
+                        Box::new(move |this, cx| this.change_redaction_style(change, cx)),
+                        cx,
+                    ));
+                }
+                bar = bar.child(group);
+            }
+        }
+
+        let color_slice: &[Rgba8] = match (redaction, compact) {
+            (Some(_), _) => &[],
+            (None, true) => &PIN_MINI_COLORS[..4],
+            (None, false) => &PIN_MINI_COLORS,
         };
         for (c_idx, &color) in color_slice.iter().enumerate() {
             let selected = color_distance(active_color, color) <= 12;
@@ -1877,27 +2016,7 @@ impl PinWindowView {
                                 }
                             };
                             update_swatch_color(&mut this.annotate_style);
-                            if this.pin.read(cx).annotations.selected_id.is_some() {
-                                let changed = this.pin.update(cx, |p, cx| {
-                                    if let Some(id) = p.annotations.selected_id
-                                        && let Some(before) =
-                                            p.annotations.items.iter().find(|i| i.id == id).cloned()
-                                    {
-                                        let mut after = before.clone();
-                                        let mut next_st = after.style;
-                                        update_swatch_color(&mut next_st);
-                                        after.apply_style_sync(next_st);
-                                        p.annotations.commit_modify(id, before, after);
-                                        cx.notify();
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                });
-                                if changed && let Some(mgr) = this.manager.upgrade() {
-                                    PinManager::schedule_backup(mgr, cx);
-                                }
-                            }
+                            this.restyle_selected(update_swatch_color, cx);
                             cx.notify();
                         }),
                     )
