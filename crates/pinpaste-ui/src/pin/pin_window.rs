@@ -61,6 +61,8 @@ pub struct PinWindowView {
     manager: WeakEntity<PinManager>,
     cached_frame: Option<Arc<BgraFrame>>,
     cached_image: Option<Arc<RenderImage>>,
+    /// The picture with these annotations, while a color is picked from it.
+    picker_frame: Option<(Vec<AnnotationItem>, Arc<BgraFrame>)>,
     redaction_preview: LiveRedactionPreview,
     text_fx_cache: LiveTextEffectsCache,
     hover_local: Option<(f32, f32)>,
@@ -124,6 +126,7 @@ impl PinWindowView {
             manager,
             cached_frame,
             cached_image,
+            picker_frame: None,
             redaction_preview: LiveRedactionPreview::default(),
             text_fx_cache: LiveTextEffectsCache::default(),
             hover_local: None,
@@ -184,6 +187,7 @@ impl PinWindowView {
         let (frame, img_opt) = build_transformed_assets(self.pin.read(cx));
         self.cached_frame = frame;
         self.cached_image = img_opt;
+        self.picker_frame = None;
     }
 
     fn show_hud(&mut self, msg: String, cx: &mut Context<Self>) {
@@ -700,21 +704,33 @@ impl PinWindowView {
     }
 
     fn sample_color_under_cursor(
-        &self,
-        vp_w: f32,
-        vp_h: f32,
+        &mut self,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<(Rgba8, u32, u32)> {
-        if let PinContent::ColorSwatch { color, .. } = &self.pin.read(cx).content {
+        let pin = self.pin.read(cx);
+        let picture = picture_in_window(pin, window);
+        if let PinContent::ColorSwatch { color, .. } = &pin.content {
             return Some((*color, 0, 0));
         }
-        let frame = self.cached_frame.as_ref()?;
+        let annotations = &pin.annotations.items;
+        if !matches!(&self.picker_frame, Some((items, _)) if items == annotations) {
+            let frame = if annotations.is_empty() {
+                self.cached_frame.clone()
+            } else {
+                composited_export_frame(pin).map(Arc::new)
+            };
+            self.picker_frame = frame.map(|frame| (annotations.clone(), frame));
+        }
+        let (_, frame) = self.picker_frame.as_ref()?;
         if frame.width == 0 || frame.height == 0 {
             return None;
         }
-        let (lx, ly) = self.hover_local.unwrap_or((vp_w * 0.5, vp_h * 0.5));
-        let norm_x = (lx / vp_w.max(1.0)).clamp(0.0, 0.9999);
-        let norm_y = (ly / vp_h.max(1.0)).clamp(0.0, 0.9999);
+        let (norm_x, norm_y) = self.hover_local.map_or((0.5, 0.5), |(x, y)| {
+            let x = (x - picture.x) / picture.width.max(1.0);
+            let y = (y - picture.y) / picture.height.max(1.0);
+            (x.clamp(0.0, 0.9999), y.clamp(0.0, 0.9999))
+        });
         let px_x = (norm_x * frame.width as f32).floor() as u32;
         let px_y = (norm_y * frame.height as f32).floor() as u32;
         let color = frame.pixel_at(px_x, px_y)?;
@@ -1098,10 +1114,7 @@ impl PinWindowView {
     }
 
     fn copy_color_from_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let vp = window.viewport_size();
-        let vp_w = f32::from(vp.width);
-        let vp_h = f32::from(vp.height);
-        let Some((color, _, _)) = self.sample_color_under_cursor(vp_w, vp_h, cx) else {
+        let Some((color, _, _)) = self.sample_color_under_cursor(window, cx) else {
             return;
         };
         let fmt = self.pin.read(cx).color_format;
@@ -2666,67 +2679,67 @@ impl Render for PinWindowView {
             container = container.child(self.render_mini_annotate_bar(vp_w, palette, cx));
         }
 
+        if !color_picker_active {
+            self.picker_frame = None;
+        }
+
         // Live color picker overlay pill when enabled on image pins.
-        if color_picker_active && !thumbnail_mode && !self.annotating {
-            let vp = window.viewport_size();
-            let vp_w = f32::from(vp.width);
-            let vp_h = f32::from(vp.height);
-            if let Some((c, px_x, px_y)) = self.sample_color_under_cursor(vp_w, vp_h, cx) {
-                let hex = ((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32);
-                let hint = cx
-                    .global::<AppStore>()
-                    .config
-                    .read(cx)
-                    .strings
-                    .hud
-                    .picker_hint
-                    .clone();
-                container = container.child(
-                    div()
-                        .absolute()
-                        .left(px(6.0))
-                        .bottom(px(6.0))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(palette.toolbar_border)
-                        .bg(palette.toolbar_bg)
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .w(px(14.0))
-                                .h(px(14.0))
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(palette.panel_border)
-                                .bg(rgb(hex)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text_primary)
-                                        .child(format!(
-                                            "{} ({px_x},{px_y})",
-                                            c.format(color_format)
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(9.0))
-                                        .text_color(palette.text_muted)
-                                        .child(hint),
-                                ),
-                        ),
-                );
-            }
+        if color_picker_active
+            && !thumbnail_mode
+            && !self.annotating
+            && let Some((c, px_x, px_y)) = self.sample_color_under_cursor(window, cx)
+        {
+            let hex = ((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32);
+            let hint = cx
+                .global::<AppStore>()
+                .config
+                .read(cx)
+                .strings
+                .hud
+                .picker_hint
+                .clone();
+            container = container.child(
+                div()
+                    .absolute()
+                    .left(px(6.0))
+                    .bottom(px(6.0))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(palette.toolbar_border)
+                    .bg(palette.toolbar_bg)
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(palette.panel_border)
+                            .bg(rgb(hex)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_primary)
+                                    .child(format!("{} ({px_x},{px_y})", c.format(color_format))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(9.0))
+                                    .text_color(palette.text_muted)
+                                    .child(hint),
+                            ),
+                    ),
+            );
         }
 
         // Brief auto-fading HUD badge for zoom %, opacity %, rotation, copy, save, color copy.
