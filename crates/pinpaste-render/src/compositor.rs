@@ -13,7 +13,7 @@ use pinpaste_core::annotation::{
     step_badge_font_size, text_annotation_box, text_annotation_box_scaled,
 };
 use pinpaste_core::color::Rgba8;
-use pinpaste_core::geometry::{LogicalRect, PhysicalRect, Vec2};
+use pinpaste_core::geometry::{LogicalPoint, LogicalRect, PhysicalRect, Vec2};
 use pinpaste_core::snip::{BgraFrame, CapturedDisplay};
 use rayon::prelude::*;
 use tiny_skia::{
@@ -1402,6 +1402,19 @@ struct TextDraftRenderOpts {
     selection_range: Option<(usize, usize)>,
 }
 
+/// The pixels of a selection, within the picture they come from.
+#[derive(Debug, Clone)]
+pub struct SelectionPixels {
+    /// All of a display, or the selection put together from several.
+    pub picture: BgraFrame,
+    /// Where the top left corner of `picture` is on the desktop.
+    pub origin: LogicalPoint,
+    /// Pixels of `picture` per point of the desktop.
+    pub scale: f32,
+    /// The selection within `picture`.
+    pub crop: PhysicalRect,
+}
+
 /// Offscreen 1:1 physical-pixel compositor used for clipboard copy, file export, and pin generation.
 pub struct OffscreenCompositor;
 
@@ -1412,103 +1425,121 @@ impl OffscreenCompositor {
         displays: &[&CapturedDisplay],
         selection: LogicalRect,
     ) -> Result<(BgraFrame, f32), RenderError> {
+        let SelectionPixels {
+            picture,
+            crop,
+            scale,
+            ..
+        } = Self::selection_pixels(displays, selection)?;
+        let all = PhysicalRect::new(0, 0, picture.width, picture.height);
+        if crop == all && picture.stride == picture.width * 4 {
+            return Ok((picture, scale));
+        }
+        Ok((Self::crop_frame(&picture, crop)?, scale))
+    }
+
+    /// Where `crop_displays` takes the pixels of `selection` from.
+    pub fn selection_pixels(
+        displays: &[&CapturedDisplay],
+        selection: LogicalRect,
+    ) -> Result<SelectionPixels, RenderError> {
+        const NOTHING: RenderError = RenderError::InvalidDimensions {
+            width: 0,
+            height: 0,
+        };
         let overlapping: Vec<(&CapturedDisplay, LogicalRect)> = displays
             .iter()
             .filter_map(|d| Some((*d, selection.intersect(d.monitor.logical_bounds)?)))
             .collect();
 
         if overlapping.is_empty() {
-            return Err(RenderError::InvalidDimensions {
-                width: 0,
-                height: 0,
-            });
+            return Err(NOTHING);
         }
 
         // Fast exact 1:1 physical crop ONLY when the selection lies completely inside a single display
         // (if partially off-monitor, fall through to the selection-sized canvas so `(0,0)` stays anchored
         // to `(selection.x, selection.y)` and annotations never shift!).
-        if overlapping.len() == 1 {
-            let (disp, inter) = overlapping[0];
-            let eps = 0.5 / disp.monitor.scale_factor.max(0.25);
+        if let &[(disp, inter)] = overlapping.as_slice() {
+            let monitor = &disp.monitor;
+            let eps = 0.5 / monitor.scale_factor.max(0.25);
             let fully_inside = (inter.x - selection.x).abs() <= eps
                 && (inter.y - selection.y).abs() <= eps
                 && (inter.width - selection.width).abs() <= eps
                 && (inter.height - selection.height).abs() <= eps;
             if fully_inside {
-                let phys = disp
-                    .monitor
+                let crop = monitor
                     .logical_rect_to_local_physical(selection)
-                    .ok_or(RenderError::InvalidDimensions {
-                        width: 0,
-                        height: 0,
-                    })?;
-                let cropped = Self::crop_frame(&disp.frame, phys)?;
-                return Ok((cropped, disp.monitor.scale_factor));
+                    .ok_or(NOTHING)?;
+                return Ok(SelectionPixels {
+                    picture: disp.frame.clone(),
+                    origin: LogicalPoint::new(monitor.logical_bounds.x, monitor.logical_bounds.y),
+                    scale: monitor.scale_factor,
+                    crop,
+                });
             }
         }
 
         // Cross-display or partial-off-display selection: assemble slices onto a unified canvas at
         // the highest overlapping scale using telescoping endpoint rounding (zero 1px seams!).
-        let out_scale = overlapping
+        let scale = overlapping
             .iter()
             .map(|(d, _)| d.monitor.scale_factor)
             .fold(1.0_f32, f32::max);
-        let out_w = (selection.width * out_scale).round().max(1.0) as u32;
-        let out_h = (selection.height * out_scale).round().max(1.0) as u32;
-        let mut out = vec![0u8; (out_w * out_h * 4) as usize];
+        let width = (selection.width * scale).round().max(1.0) as u32;
+        let height = (selection.height * scale).round().max(1.0) as u32;
+        let mut pixels = vec![0u8; width as usize * height as usize * 4];
 
         for (disp, inter) in overlapping {
-            let Some(src_rect) = disp.monitor.logical_rect_to_local_physical(inter) else {
+            let CapturedDisplay { monitor, frame, .. } = disp;
+            let edge = |at: f32, start: f32, size: u32| {
+                ((at - start) * scale).round().clamp(0.0, size as f32) as usize
+            };
+            let columns =
+                edge(inter.x, selection.x, width)..edge(inter.right(), selection.x, width);
+            let rows =
+                edge(inter.y, selection.y, height)..edge(inter.bottom(), selection.y, height);
+            // The pixels of the display that lie there. On a display with a lower scale they repeat,
+            // but none is left out or in a different place than `snap_to_pixels` puts it.
+            let ratio = monitor.scale_factor / scale;
+            let pick = |i: usize, from_edge: f32, size: u32| {
+                let first = (from_edge * monitor.scale_factor).round();
+                let at = first + (i as f32 + 0.5) * ratio;
+                at.clamp(0.0, size.saturating_sub(1) as f32) as usize
+            };
+            let bounds = monitor.logical_bounds;
+            let from: Vec<usize> = columns
+                .clone()
+                .map(|x| pick(x, selection.x - bounds.x, frame.width) * 4)
+                .collect();
+            let (Some(&left), Some(&right)) = (from.first(), from.last()) else {
                 continue;
             };
-            let dst_x0 = ((inter.x - selection.x) * out_scale)
-                .round()
-                .clamp(0.0, out_w as f32) as u32;
-            let dst_x1 = ((inter.right() - selection.x) * out_scale)
-                .round()
-                .clamp(dst_x0 as f32, out_w as f32) as u32;
-            let dst_y0 = ((inter.y - selection.y) * out_scale)
-                .round()
-                .clamp(0.0, out_h as f32) as u32;
-            let dst_y1 = ((inter.bottom() - selection.y) * out_scale)
-                .round()
-                .clamp(dst_y0 as f32, out_h as f32) as u32;
-            let dst_w = dst_x1 - dst_x0;
-            let dst_h = dst_y1 - dst_y0;
-            if dst_w == 0 || dst_h == 0 {
-                continue;
-            }
-
-            for dy in 0..dst_h {
-                let sy = src_rect.y as u32
-                    + ((dy as f32 / dst_h as f32) * src_rect.height as f32)
-                        .floor()
-                        .min((src_rect.height.saturating_sub(1)) as f32)
-                        as u32;
-                let src_row = (sy * disp.frame.stride) as usize;
-                let dst_row = ((dst_y0 + dy) * out_w * 4) as usize;
-                for dx in 0..dst_w {
-                    let sx = src_rect.x as u32
-                        + ((dx as f32 / dst_w as f32) * src_rect.width as f32)
-                            .floor()
-                            .min((src_rect.width.saturating_sub(1)) as f32)
-                            as u32;
-                    let s_off = src_row + (sx * 4) as usize;
-                    let d_off = dst_row + ((dst_x0 + dx) * 4) as usize;
-                    out[d_off..d_off + 4].copy_from_slice(&disp.frame.pixels[s_off..s_off + 4]);
+            let in_a_row = right - left == (from.len() - 1) * 4;
+            for y in rows {
+                let line = pick(y, selection.y - bounds.y, frame.height) * frame.stride as usize;
+                let line = &frame.pixels[line..];
+                let out = &mut pixels[y * width as usize * 4..][columns.start * 4..columns.end * 4];
+                if in_a_row {
+                    out.copy_from_slice(&line[left..right + 4]);
+                    continue;
+                }
+                for (out, &from) in out.as_chunks_mut::<4>().0.iter_mut().zip(&from) {
+                    out.copy_from_slice(&line[from..from + 4]);
                 }
             }
         }
 
-        Ok((
-            BgraFrame {
-                width: out_w,
-                height: out_h,
-                stride: out_w * 4,
-                pixels: out.into(),
+        Ok(SelectionPixels {
+            picture: BgraFrame {
+                width,
+                height,
+                stride: width * 4,
+                pixels: pixels.into(),
             },
-            out_scale,
-        ))
+            origin: LogicalPoint::new(selection.x, selection.y),
+            scale,
+            crop: PhysicalRect::new(0, 0, width, height),
+        })
     }
 
     /// Apply 90-degree clockwise rotation steps and horizontal/vertical flips to a `BgraFrame`.
@@ -3750,6 +3781,75 @@ mod tests {
         assert_eq!((out.width, out.height), (20, 20));
         assert_eq!(out.pixel_at(5, 5), Some(Rgba8::rgb(255, 0, 0)));
         assert_eq!(out.pixel_at(5, 15), Some(Rgba8::rgb(0, 0, 255)));
+    }
+
+    #[test]
+    fn a_selection_across_screens_keeps_the_pixels_of_each() {
+        use pinpaste_core::geometry::{DisplayId, MonitorInfo};
+
+        let screen = |id: u8, left: f32, width: u32, scale: f32| {
+            let height = 90;
+            let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+            CapturedDisplay {
+                monitor: MonitorInfo {
+                    id: DisplayId(id as u64),
+                    name: String::new(),
+                    is_primary: id == 1,
+                    logical_bounds: LogicalRect::new(
+                        left,
+                        0.0,
+                        width as f32 / scale,
+                        height as f32 / scale,
+                    ),
+                    physical_bounds: PhysicalRect::new(0, 0, width, height),
+                    scale_factor: scale,
+                },
+                frame: BgraFrame {
+                    width,
+                    height,
+                    stride: width * 4,
+                    pixels: pixels
+                        .flat_map(|(x, y)| [x as u8, (x >> 8) as u8 | id << 6, y as u8, 255])
+                        .collect(),
+                },
+                mosaic_cache: None,
+                blur_cache: None,
+            }
+        };
+        let pixel = |frame: &BgraFrame, x: u32, y: u32| -> [u8; 4] {
+            let start = (y * frame.stride + x * 4) as usize;
+            frame.pixels[start..start + 4].try_into().unwrap()
+        };
+
+        // Of these widths, `x / width * width` is less than `x` for some `x` in single precision.
+        let [a, b] = [screen(1, 0.0, 777, 1.0), screen(2, 777.0, 1511, 1.0)];
+        for start in [0.0, 100.0, 100.3, 100.7] {
+            let selection = LogicalRect::new(start, 3.0, 2000.0, 40.0);
+            let (out, _) = OffscreenCompositor::crop_displays(&[&a, &b], selection).unwrap();
+            assert_eq!((out.width, out.height), (2000, 40));
+            for (x, y) in (0..40).flat_map(|y| (0..2000).map(move |x| (x, y))) {
+                let from = start.round() as u32 + x;
+                let expected = match from.checked_sub(777) {
+                    Some(from) => pixel(&b.frame, from, y + 3),
+                    None => pixel(&a.frame, from, y + 3),
+                };
+                assert_eq!(pixel(&out, x, y), expected, "from {start}: {x}, {y}");
+            }
+        }
+
+        // One pixel of the second screen is as large as four of the first.
+        let [a, b] = [screen(1, 0.0, 778, 2.0), screen(2, 389.0, 300, 1.0)];
+        let selection = LogicalRect::new(100.0, 3.0, 500.0, 40.0);
+        let (out, scale) = OffscreenCompositor::crop_displays(&[&a, &b], selection).unwrap();
+        assert_eq!((out.width, out.height, scale), (1000, 80, 2.0));
+        for (x, y) in (0..80).flat_map(|y| (0..1000).map(move |x| (x, y))) {
+            let expected = if x < 578 {
+                pixel(&a.frame, x + 200, y + 6)
+            } else {
+                pixel(&b.frame, (x - 578) / 2, y / 2 + 3)
+            };
+            assert_eq!(pixel(&out, x, y), expected, "{x}, {y}");
+        }
     }
 
     #[test]
