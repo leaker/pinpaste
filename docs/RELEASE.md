@@ -6,7 +6,8 @@ requires a separate decision after reviewing the candidate builds.
 
 ## Rebuild and verify
 
-- Run `just ci`. Follow [the audit checks](DESIGN.md#4-drawing-and-persistence-regression-checks)
+- Run `just ci`, `just ci-linux` and `just ci-windows`. The last two check from a Mac what only
+  fails on the other systems. Follow [the audit checks](DESIGN.md#4-drawing-and-persistence-regression-checks)
   and [the outstanding checks](release-followup.md) on the target systems.
 - Run **Package Release Artifacts** manually in GitHub Actions. Keep the lockfile
   enabled. Choose all targets, a platform, or a single target. Download the

@@ -182,6 +182,15 @@ fmt-check:
 ci: fmt-check clippy test
     @{{ if os() == "macos" { "bash packaging/macos/test-identity.sh && bash packaging/macos/test-icons.sh" } else { "echo Skipping macOS icon tests" } }}
 
+# Run Clippy and the tests on Linux in a container (needs Docker)
+ci-linux:
+    bash packaging/ci/check-linux.sh
+
+# Run Clippy for Windows on a Mac (needs cargo-xwin and llvm from Homebrew)
+[macos]
+ci-windows:
+    PATH="$(brew --prefix llvm)/bin:$PATH" cargo xwin clippy --workspace --all-targets --locked --target aarch64-pc-windows-msvc -- -D warnings
+
 # Run headed dual-screen E2E regression suite (2 full passes + WindowServer verification)
 e2e:
     cargo run -p pinpaste-ui --example e2e_dual_screen
