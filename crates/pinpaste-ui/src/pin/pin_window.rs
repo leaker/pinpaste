@@ -275,6 +275,12 @@ impl PinWindowView {
         cx.notify();
     }
 
+    fn select_pin_redaction(&mut self, effect: MosaicEffect, cx: &mut Context<Self>) {
+        self.select_pin_tool(AnnotationTool::Mosaic, cx);
+        self.annotate_style.mosaic_effect = effect;
+        cx.notify();
+    }
+
     fn delete_selected_pin_annotation(&mut self, cx: &mut Context<Self>) -> bool {
         let removed = self.pin.update(cx, |p, cx| {
             if let Some(id) = p.annotations.selected_id
@@ -2359,12 +2365,10 @@ impl Render for PinWindowView {
                 this.select_pin_tool(AnnotationTool::StepNumber, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectToolMosaic, _, cx| {
-                this.select_pin_tool(AnnotationTool::Mosaic, cx);
+                this.select_pin_redaction(MosaicEffect::Pixelate, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectToolBlur, _, cx| {
-                this.select_pin_tool(AnnotationTool::Mosaic, cx);
-                this.annotate_style.mosaic_effect = MosaicEffect::Blur;
-                cx.notify();
+                this.select_pin_redaction(MosaicEffect::Blur, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectToolEraser, _, cx| {
                 this.select_pin_tool(AnnotationTool::Eraser, cx);

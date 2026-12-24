@@ -1841,13 +1841,17 @@ impl SnipOverlayView {
     }
 
     pub(crate) fn select_tool(&mut self, tool: AnnotationTool, cx: &mut Context<Self>) {
+        self.switch_tool(cx, |s| s.set_active_tool(Some(tool)));
+    }
+
+    fn switch_tool(&mut self, cx: &mut Context<Self>, switch: impl FnOnce(&mut SnipSession)) {
         self.commit_pending_inputs(cx);
         self.scrubber.cancel_all();
         self.color_picker.close();
         self.session.update(cx, |s, cx| {
             if s.selection.is_some() {
                 s.phase = SnipPhase::Editing;
-                s.set_active_tool(Some(tool));
+                switch(s);
                 cx.notify();
             }
         });
@@ -1865,6 +1869,11 @@ impl SnipOverlayView {
         };
         self.color_target = next_target;
         cx.notify();
+    }
+
+    fn toggle_redaction(&mut self, effect: MosaicEffect, cx: &mut Context<Self>) {
+        self.switch_tool(cx, |s| s.toggle_redaction(effect));
+        SnipCoordinator::persist_tool_styles(&self.session, cx);
     }
 }
 
@@ -2288,15 +2297,10 @@ impl Render for SnipOverlayView {
                 this.select_tool(AnnotationTool::StepNumber, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectToolMosaic, _, cx| {
-                this.select_tool(AnnotationTool::Mosaic, cx);
+                this.toggle_redaction(MosaicEffect::Pixelate, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectToolBlur, _, cx| {
-                if this.session.read(cx).active_tool != Some(AnnotationTool::Mosaic) {
-                    this.select_tool(AnnotationTool::Mosaic, cx);
-                }
-                this.update_style_and_persist(cx, |st| {
-                    st.mosaic_effect = MosaicEffect::Blur;
-                });
+                this.toggle_redaction(MosaicEffect::Blur, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectToolText, _, cx| {
                 this.select_tool(AnnotationTool::Text, cx);

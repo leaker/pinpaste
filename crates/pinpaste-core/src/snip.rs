@@ -946,6 +946,18 @@ impl SnipSession {
         }
     }
 
+    /// Take up the mosaic tool with `effect`, switch it over to `effect`, or put it down if that is
+    /// what it already does.
+    pub fn toggle_redaction(&mut self, effect: MosaicEffect) {
+        let active = self.active_tool == Some(AnnotationTool::Mosaic);
+        if !active || self.current_style.mosaic_effect == effect {
+            self.set_active_tool(Some(AnnotationTool::Mosaic));
+        }
+        if self.active_tool.is_some() {
+            self.update_active_style(|style| style.mosaic_effect = effect);
+        }
+    }
+
     fn register_authored_item(&mut self, id: AnnotationId, tool: AnnotationTool) {
         self.last_authored_id = Some(id);
         if tool.selects_after_draw() {
@@ -2909,6 +2921,30 @@ mod tests {
         session.mosaic_from_original = false;
         session.replay(LogicalRect::new(10.0, 0.0, 400.0, 300.0), earlier);
         assert_eq!(drawn(&session), [false; 3]);
+    }
+
+    #[test]
+    fn each_redaction_key_stands_for_one_effect() {
+        let mut session = SnipSession::new(1, Vec::new(), Vec::new());
+        session.selection = Some(LogicalRect::new(0.0, 0.0, 400.0, 300.0));
+        session.phase = SnipPhase::Editing;
+        let mut press = |effect| {
+            session.toggle_redaction(effect);
+            session
+                .active_tool
+                .map(|tool| (tool, session.current_style.mosaic_effect))
+        };
+        let (mosaic, blur) = (MosaicEffect::Pixelate, MosaicEffect::Blur);
+        let holding = |effect| Some((AnnotationTool::Mosaic, effect));
+
+        // Whatever the tool did last, a key brings its own effect, or takes the other one over.
+        assert_eq!(press(blur), holding(blur));
+        assert_eq!(press(mosaic), holding(mosaic));
+        assert_eq!(press(blur), holding(blur));
+        // The same key again puts the tool down, like the keys of all other tools.
+        assert_eq!(press(blur), None);
+        assert_eq!(press(mosaic), holding(mosaic));
+        assert_eq!(press(mosaic), None);
     }
 
     #[test]
