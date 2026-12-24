@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::annotation::{AnnotationItem, AnnotationLayer};
 use crate::color::{ColorFormat, Rgba8};
-use crate::geometry::LogicalPoint;
+use crate::geometry::{LogicalPoint, LogicalRect};
 use crate::rich_text::RichDocument;
 use crate::snip::BgraFrame;
 
@@ -53,6 +53,7 @@ pub enum PinContent {
 
 impl PinContent {
     /// Base logical size (before user zoom and rotation) taking Retina/HiDPI scale into account.
+    /// A picture has at least one point in each direction, and the proportions of its pixels.
     pub fn logical_base_size(&self) -> (f32, f32) {
         match self {
             Self::Image {
@@ -67,10 +68,10 @@ impl PinContent {
                 source_scale,
                 ..
             } => {
-                let scale = source_scale.max(0.5);
-                let lw = (*width as f32 / scale).max(32.0);
-                let lh = (*height as f32 / scale).max(32.0);
-                (lw, lh)
+                let points = |pixels: u32| pixels.max(1) as f32 / source_scale.max(0.5);
+                let (width, height) = (points(*width), points(*height));
+                let larger = width.min(height).recip().max(1.0);
+                (width * larger, height * larger)
             }
             Self::ColorSwatch { .. } => (220.0, 120.0),
             Self::PlainText { .. } | Self::RichHtml { .. } => (360.0, 220.0),
@@ -102,16 +103,6 @@ impl Default for PinTransform {
 impl PinTransform {
     pub const MIN_SCALE: f32 = 0.1;
     pub const MAX_SCALE: f32 = 10.0;
-
-    /// Zoom while keeping the content pixel directly under `cursor_global` fixed on screen.
-    pub fn zoom_around_cursor(&mut self, cursor_global: LogicalPoint, factor: f32) {
-        let old_scale = self.scale;
-        let new_scale = (old_scale * factor).clamp(Self::MIN_SCALE, Self::MAX_SCALE);
-        let ratio = new_scale / old_scale;
-        self.origin.x = cursor_global.x - (cursor_global.x - self.origin.x) * ratio;
-        self.origin.y = cursor_global.y - (cursor_global.y - self.origin.y) * ratio;
-        self.scale = new_scale;
-    }
 
     pub fn rotate_cw_90(&mut self) {
         self.rotation_deg = (self.rotation_deg + 90).rem_euclid(360);
@@ -165,19 +156,80 @@ impl PinItem {
         self.opacity = opacity.clamp(0.1, 1.0);
     }
 
+    /// Size of the content as it is turned, before zoom. Annotations are placed in this space.
+    pub fn turned_base_size(&self) -> (f32, f32) {
+        let (width, height) = self.content.logical_base_size();
+        if self.transform.rotation_deg.rem_euclid(180) == 90 {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
+
     /// Expected logical window size taking rotation, scale, and thumbnail mode into account.
     pub fn target_logical_size(&self) -> (f32, f32) {
         if self.thumbnail_mode {
             return (Self::THUMBNAIL_SIZE, Self::THUMBNAIL_SIZE);
         }
-        let (base_w, base_h) = self.content.logical_base_size();
-        let swapped = self.transform.rotation_deg.rem_euclid(180) == 90;
-        let (w, h) = if swapped {
-            (base_h * self.transform.scale, base_w * self.transform.scale)
+        let (width, height) = self.turned_base_size();
+        (width * self.transform.scale, height * self.transform.scale)
+    }
+
+    /// Turn the picture by a quarter with everything that is drawn on it.
+    pub fn turn(&mut self, clockwise: bool) {
+        let (width, height) = self.turned_base_size();
+        if clockwise {
+            self.transform.rotate_cw_90();
+            self.annotations.rotate_90_cw_all(width, height);
         } else {
-            (base_w * self.transform.scale, base_h * self.transform.scale)
-        };
-        (w.max(48.0), h.max(48.0))
+            self.transform.rotate_ccw_90();
+            self.annotations.rotate_90_ccw_all(width, height);
+        }
+    }
+
+    pub fn flip_horizontal(&mut self) {
+        self.transform.toggle_flip_x();
+        self.annotations
+            .flip_horizontal_all(self.turned_base_size().0);
+    }
+
+    pub fn flip_vertical(&mut self) {
+        self.transform.toggle_flip_y();
+        self.annotations
+            .flip_vertical_all(self.turned_base_size().1);
+    }
+
+    /// Zoom a pin whose window is at `frame`, and return where the window goes. What is under the
+    /// cursor stays there. The short side gets no smaller than 48 points, or than the content
+    /// itself if that is smaller still.
+    pub fn zoom_at(
+        &mut self,
+        cursor: LogicalPoint,
+        frame: LogicalRect,
+        factor: f32,
+    ) -> LogicalRect {
+        let (width, height) = self.content.logical_base_size();
+        let old = self.transform.scale;
+        let least = 48.0 / width.min(height);
+        let least = least.clamp(PinTransform::MIN_SCALE, 1.0).min(old);
+        self.transform.scale = (old * factor).clamp(least, PinTransform::MAX_SCALE.max(old));
+
+        let (width, height) = self.target_logical_size();
+        let x = cursor.x - (cursor.x - frame.x) * width / frame.width.max(1.0);
+        let y = cursor.y - (cursor.y - frame.y) * height / frame.height.max(1.0);
+        self.transform.origin = LogicalPoint::new(x, y);
+        LogicalRect::new(x, y, width, height)
+    }
+
+    /// Up to version 1.0.5, an image less than 32 points wide counted as 32 points wide. Express
+    /// what was saved then in its real width, so that it looks the same on the screen.
+    pub fn upgrade_from_backup_v1(&mut self) {
+        let (width, _) = self.content.logical_base_size();
+        self.transform.scale *= width.max(32.0) / width;
+        let (width, _) = self.turned_base_size();
+        let factor = width / width.max(32.0);
+        self.annotations
+            .map_all_items(|item| *item = item.scaled(factor));
     }
 }
 
@@ -243,7 +295,7 @@ pub struct PinBackupManifest {
 impl Default for PinBackupManifest {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             active_group: PinGroupId(0),
             groups: vec![
                 PinGroupMeta {
@@ -289,20 +341,146 @@ impl PinBackupManifest {
 mod tests {
     use super::*;
 
+    fn picture(width: u32, height: u32) -> PinItem {
+        PinItem {
+            id: PinId(1),
+            group_id: PinGroupId(0),
+            content: PinContent::Image {
+                source: ImageStorage::DiskBacked {
+                    cache_path: PathBuf::new(),
+                },
+                width,
+                height,
+                source_scale: 1.0,
+                annotations: AnnotationLayer::default(),
+            },
+            transform: PinTransform::default(),
+            opacity: 1.0,
+            click_through: false,
+            visible: true,
+            thumbnail_mode: false,
+            color_picker_active: false,
+            color_format: ColorFormat::Hex,
+            annotations: AnnotationLayer::default(),
+            created_at_ms: 0,
+        }
+    }
+
     #[test]
-    fn zoom_around_cursor_keeps_anchor_fixed() {
-        let mut transform = PinTransform {
-            origin: LogicalPoint::new(100.0, 200.0),
-            scale: 1.0,
-            ..Default::default()
+    fn a_picture_of_any_size_keeps_its_proportions() {
+        // One pixel wide, from a screen with two pixels per point.
+        let mut line = picture(1, 200);
+        let PinContent::Image { source_scale, .. } = &mut line.content else {
+            unreachable!()
         };
-        let cursor = LogicalPoint::new(150.0, 250.0);
-        // Local content offset under cursor before zoom is (50, 50) at scale 1.0.
-        transform.zoom_around_cursor(cursor, 2.0);
-        assert!((transform.scale - 2.0).abs() < 1e-5);
-        // After 2x zoom, local point (50, 50) sits at origin + (100, 100) == cursor (150, 250).
-        assert!((transform.origin.x - 50.0).abs() < 1e-4);
-        assert!((transform.origin.y - 150.0).abs() < 1e-4);
+        *source_scale = 2.0;
+        assert_eq!(line.turned_base_size(), (1.0, 200.0));
+
+        // As of a line of text.
+        let mut pin = picture(230, 21);
+        assert_eq!(pin.target_logical_size(), (230.0, 21.0));
+        pin.transform.scale = 2.0;
+        assert_eq!(pin.target_logical_size(), (460.0, 42.0));
+        pin.transform.rotate_cw_90();
+        assert_eq!(pin.turned_base_size(), (21.0, 230.0));
+        assert_eq!(pin.target_logical_size(), (42.0, 460.0));
+        pin.thumbnail_mode = true;
+        let side = PinItem::THUMBNAIL_SIZE;
+        assert_eq!(pin.target_logical_size(), (side, side));
+    }
+
+    #[test]
+    fn zooming_keeps_what_is_under_the_cursor() {
+        for (width, height) in [(400, 300), (230, 21)] {
+            let mut pin = picture(width, height);
+            let mut frame = LogicalRect::new(100.0, 200.0, width as f32, height as f32);
+            let cursor = LogicalPoint::new(150.0, 210.0);
+            for factor in [1.1, 1.25, 3.0, 0.5] {
+                let under = |frame: LogicalRect, scale: f32| {
+                    let x = (cursor.x - frame.x) / scale;
+                    (x, (cursor.y - frame.y) / scale)
+                };
+                let before = under(frame, pin.transform.scale);
+                let scale = pin.transform.scale * factor;
+                frame = pin.zoom_at(cursor, frame, factor);
+                assert!((pin.transform.scale - scale).abs() < 1e-4);
+                assert_eq!((frame.width, frame.height), pin.target_logical_size());
+                assert_eq!(pin.transform.origin, LogicalPoint::new(frame.x, frame.y));
+                let after = under(frame, pin.transform.scale);
+                assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn pins_stay_large_enough_to_grab_without_ever_jumping() {
+        let smallest = |width, height, scale| {
+            let mut pin = picture(width, height);
+            pin.transform.scale = scale;
+            let (w, h) = pin.target_logical_size();
+            let cursor = LogicalPoint::default();
+            let frame = LogicalRect::new(0.0, 0.0, w, h);
+            pin.zoom_at(cursor, frame, 0.01);
+            pin.transform.scale
+        };
+        assert_eq!(smallest(400, 300, 1.0), 48.0 / 300.0);
+        assert_eq!(smallest(4000, 3000, 1.0), PinTransform::MIN_SCALE);
+        assert_eq!(smallest(230, 21, 3.0), 1.0);
+        // One that already is smaller, such as a long picture made to fit the screen.
+        assert_eq!(smallest(20_000, 300, 0.06), 0.06);
+
+        let mut pin = picture(8, 8);
+        let frame = LogicalRect::new(0.0, 0.0, 8.0, 8.0);
+        pin.zoom_at(LogicalPoint::default(), frame, 100.0);
+        assert_eq!(pin.transform.scale, PinTransform::MAX_SCALE);
+    }
+
+    #[test]
+    fn narrow_pins_of_older_versions_look_the_same() {
+        use crate::annotation::{
+            AnnotationGeometry, AnnotationId, AnnotationStyle, AnnotationTool, MosaicEffect,
+        };
+        use crate::geometry::Vec2;
+
+        let cover = |max: Vec2| AnnotationItem {
+            id: AnnotationId(0),
+            style: AnnotationStyle::default_for_tool(AnnotationTool::Mosaic),
+            geometry: AnnotationGeometry::RedactRect {
+                min: Vec2::new(0.0, 0.0),
+                max,
+                effect: MosaicEffect::Pixelate,
+                block_size: 6,
+                sigma: 4.0,
+            },
+            z_index: 0,
+            rotation_rad: 0.0,
+        };
+        let corner = |pin: &PinItem| match pin.annotations.items[0].geometry {
+            AnnotationGeometry::RedactRect { max, .. } => max,
+            _ => unreachable!(),
+        };
+
+        // Its window was 16 points wide, but the picture counted as 32.
+        let mut narrow = picture(16, 300);
+        narrow.transform.scale = 0.5;
+        narrow.annotations.push_item(cover(Vec2::new(32.0, 100.0)));
+        narrow.upgrade_from_backup_v1();
+        assert_eq!(narrow.target_logical_size(), (16.0, 300.0));
+        assert_eq!(corner(&narrow), Vec2::new(16.0, 50.0));
+
+        let mut turned = picture(300, 16);
+        turned.transform.rotate_cw_90();
+        turned.annotations.push_item(cover(Vec2::new(32.0, 100.0)));
+        turned.upgrade_from_backup_v1();
+        assert_eq!(turned.target_logical_size(), (16.0, 300.0));
+        assert_eq!(corner(&turned), Vec2::new(16.0, 50.0));
+
+        let mut usual = picture(400, 300);
+        usual.transform.scale = 1.5;
+        usual.annotations.push_item(cover(Vec2::new(32.0, 100.0)));
+        usual.upgrade_from_backup_v1();
+        assert_eq!(usual.target_logical_size(), (600.0, 450.0));
+        assert_eq!(corner(&usual), Vec2::new(32.0, 100.0));
     }
 
     #[test]

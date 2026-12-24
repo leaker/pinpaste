@@ -100,7 +100,7 @@ pub fn pin_window_options(bounds: LogicalRect, monitor: Option<&MonitorInfo>) ->
     };
     let local_bounds = Bounds::new(
         local_origin,
-        size(px(bounds.width.max(32.0)), px(bounds.height.max(32.0))),
+        size(px(bounds.width.max(1.0)), px(bounds.height.max(1.0))),
     );
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(local_bounds)),

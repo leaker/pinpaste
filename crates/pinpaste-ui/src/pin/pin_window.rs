@@ -164,15 +164,6 @@ impl PinWindowView {
         )
     }
 
-    fn effective_base_size(pin: &PinItem) -> (f32, f32) {
-        let (bw, bh) = pin.content.logical_base_size();
-        if pin.transform.rotation_deg.rem_euclid(180) == 90 {
-            (bh, bw)
-        } else {
-            (bw, bh)
-        }
-    }
-
     fn viewport_to_base(
         &self,
         pos: gpui::Point<gpui::Pixels>,
@@ -182,7 +173,7 @@ impl PinWindowView {
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width).max(1.0);
         let vp_h = f32::from(vp.height).max(1.0);
-        let (base_w, base_h) = Self::effective_base_size(self.pin.read(cx));
+        let (base_w, base_h) = self.pin.read(cx).turned_base_size();
         Vec2::new(
             (f32::from(pos.x) / vp_w) * base_w,
             (f32::from(pos.y) / vp_h) * base_h,
@@ -299,7 +290,7 @@ impl PinWindowView {
 
     fn hit_tolerance(&self, window: &Window, cx: &Context<Self>) -> f32 {
         let vp_w = f32::from(window.viewport_size().width).max(1.0);
-        let (base_w, _) = Self::effective_base_size(self.pin.read(cx));
+        let (base_w, _) = self.pin.read(cx).turned_base_size();
         let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
         (10.0 / display_scale).clamp(4.0, 24.0)
     }
@@ -747,7 +738,7 @@ impl PinWindowView {
             return None;
         }
         let vp_w = f32::from(window.viewport_size().width).max(1.0);
-        let (eff_base_w, _) = Self::effective_base_size(pin);
+        let (eff_base_w, _) = pin.turned_base_size();
         let display_scale = (vp_w / eff_base_w.max(1.0)).max(0.05);
         tool_reticle_spec(self.active_tool, self.annotate_style, display_scale)
     }
@@ -841,7 +832,7 @@ impl PinWindowView {
                 && let Some((hx, hy)) = self.hover_local
             {
                 let vp_w = f32::from(window.viewport_size().width).max(1.0);
-                let (base_w, _) = Self::effective_base_size(pin);
+                let (base_w, _) = pin.turned_base_size();
                 let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
                 let local = Vec2::new(hx / display_scale, hy / display_scale);
                 let tol = (10.0 / display_scale).clamp(4.0, 24.0);
@@ -1056,7 +1047,7 @@ impl PinWindowView {
     fn nudge_pin(&mut self, dx: f32, dy: f32, window: &mut Window, cx: &mut Context<Self>) {
         if self.annotating {
             let vp_w = f32::from(window.viewport_size().width).max(1.0);
-            let (base_w, _) = Self::effective_base_size(self.pin.read(cx));
+            let (base_w, _) = self.pin.read(cx).turned_base_size();
             let display_scale = (vp_w / base_w.max(1.0)).max(0.05);
             let bdx = dx / display_scale;
             let bdy = dy / display_scale;
@@ -1287,24 +1278,10 @@ impl PinWindowView {
 
                 let (bounds, pct) = cx.update(|cx| {
                     pin_entity.update(cx, |pin, cx| {
-                        let (base_w, base_h) = pin.content.logical_base_size();
-                        let min_dim_scale = (48.0 / base_w.min(base_h).max(1.0)).max(0.1);
-                        let old_scale = pin.transform.scale;
-                        let new_scale = (old_scale * factor).clamp(min_dim_scale, 10.0);
-                        let actual_ratio = new_scale / old_scale;
-
-                        let new_x =
-                            cursor_global.x - (cursor_global.x - current_frame.x) * actual_ratio;
-                        let new_y =
-                            cursor_global.y - (cursor_global.y - current_frame.y) * actual_ratio;
-                        let next_w = (current_frame.width * actual_ratio).max(48.0);
-                        let next_h = (current_frame.height * actual_ratio).max(48.0);
-
-                        pin.transform.origin = LogicalPoint::new(new_x, new_y);
-                        pin.transform.scale = new_scale;
-                        let pct = (new_scale * 100.0).round() as u32;
+                        let bounds = pin.zoom_at(cursor_global, current_frame, factor);
+                        let pct = (pin.transform.scale * 100.0).round() as u32;
                         cx.notify();
-                        (LogicalRect::new(new_x, new_y, next_w, next_h), pct)
+                        (bounds, pct)
                     })
                 });
                 last_pct = Some(pct);
@@ -2119,7 +2096,7 @@ pub(crate) fn composited_export_frame(pin: &PinItem) -> Option<BgraFrame> {
     if pin.annotations.items.is_empty() {
         return Some(base);
     }
-    let (eff_base_w, _) = PinWindowView::effective_base_size(pin);
+    let (eff_base_w, _) = pin.turned_base_size();
     let export_scale = (base.width as f32 / eff_base_w.max(1.0)).max(0.25);
     let scaled: Vec<AnnotationItem> = pin
         .annotations
@@ -2257,7 +2234,7 @@ impl Render for PinWindowView {
             pin_ann_selected,
         ) = {
             let pin = self.pin.read(cx);
-            let (bw, _) = Self::effective_base_size(pin);
+            let (bw, _) = pin.turned_base_size();
             (
                 pin.click_through,
                 pin.thumbnail_mode,
@@ -2468,9 +2445,7 @@ impl Render for PinWindowView {
                     return;
                 }
                 this.pin.update(cx, |p, cx| {
-                    let (old_w, old_h) = Self::effective_base_size(p);
-                    p.transform.rotate_cw_90();
-                    p.annotations.rotate_90_cw_all(old_w, old_h);
+                    p.turn(true);
                     cx.notify();
                 });
                 this.apply_rotation_swap(window, cx);
@@ -2480,9 +2455,7 @@ impl Render for PinWindowView {
                     return;
                 }
                 this.pin.update(cx, |p, cx| {
-                    let (old_w, old_h) = Self::effective_base_size(p);
-                    p.transform.rotate_ccw_90();
-                    p.annotations.rotate_90_ccw_all(old_w, old_h);
+                    p.turn(false);
                     cx.notify();
                 });
                 this.apply_rotation_swap(window, cx);
@@ -2492,9 +2465,7 @@ impl Render for PinWindowView {
                     return;
                 }
                 this.pin.update(cx, |p, cx| {
-                    let (cur_w, _) = Self::effective_base_size(p);
-                    p.transform.toggle_flip_x();
-                    p.annotations.flip_horizontal_all(cur_w);
+                    p.flip_horizontal();
                     cx.notify();
                 });
                 this.rebuild_transformed_image(cx);
@@ -2507,9 +2478,7 @@ impl Render for PinWindowView {
                     return;
                 }
                 this.pin.update(cx, |p, cx| {
-                    let (_, cur_h) = Self::effective_base_size(p);
-                    p.transform.toggle_flip_y();
-                    p.annotations.flip_vertical_all(cur_h);
+                    p.flip_vertical();
                     cx.notify();
                 });
                 this.rebuild_transformed_image(cx);
@@ -2771,5 +2740,82 @@ impl Render for PinWindowView {
             frame = frame.rounded_md();
         }
         container.child(frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pinpaste_core::annotation::AnnotationLayer;
+    use pinpaste_core::pin::{PinGroupId, PinId, PinTransform};
+
+    use super::*;
+
+    /// A line of text on a gray pin, with a redaction over a part of it that is red.
+    fn line_of_text() -> PinItem {
+        let (width, height) = (230, 21);
+        let secret = |x: u32, y: u32| (60..150).contains(&x) && (3..12).contains(&y);
+        let pixels = (0..width * height).flat_map(|at| match secret(at % width, at / width) {
+            true => [255, 0, 0, 255],
+            false => [128, 128, 128, 255],
+        });
+        let frame = BgraFrame::from_rgba(width, height, &pixels.collect::<Vec<u8>>());
+        let mut pin = PinItem {
+            id: PinId(1),
+            group_id: PinGroupId(0),
+            content: PinContent::Image {
+                source: ImageStorage::InMemory(Arc::new(frame)),
+                width,
+                height,
+                source_scale: 1.0,
+                annotations: AnnotationLayer::default(),
+            },
+            transform: PinTransform::default(),
+            opacity: 1.0,
+            click_through: false,
+            visible: true,
+            thumbnail_mode: false,
+            color_picker_active: false,
+            color_format: ColorFormat::Hex,
+            annotations: AnnotationLayer::default(),
+            created_at_ms: 0,
+        };
+        pin.annotations.push_item(AnnotationItem {
+            id: AnnotationId(0),
+            style: AnnotationStyle::default_for_tool(AnnotationTool::Mosaic),
+            geometry: AnnotationGeometry::RedactRect {
+                min: Vec2::new(60.0, 3.0),
+                max: Vec2::new(150.0, 12.0),
+                effect: MosaicEffect::Pixelate,
+                block_size: 6,
+                sigma: 4.0,
+            },
+            z_index: 0,
+            rotation_rad: 0.0,
+        });
+        pin
+    }
+
+    #[test]
+    fn redactions_stay_on_what_they_cover_when_a_small_pin_is_turned_and_flipped() {
+        let is_hidden = |pin: &PinItem| {
+            let frame = composited_export_frame(pin).unwrap();
+            let (width, height) = pin.target_logical_size();
+            assert_eq!((frame.width as f32, frame.height as f32), (width, height));
+            let mut pixels = frame.pixels.as_chunks::<4>().0.iter();
+            pixels.all(|[b, g, r, _]| b == g && g == r)
+        };
+        let mut pin = line_of_text();
+        assert!(is_hidden(&pin));
+        for clockwise in [true, true, true, true, false, false, false] {
+            pin.turn(clockwise);
+            assert!(is_hidden(&pin));
+            pin.flip_horizontal();
+            assert!(is_hidden(&pin));
+            pin.flip_vertical();
+            assert!(is_hidden(&pin));
+        }
+        // The test would notice.
+        pin.annotations.items.clear();
+        assert!(!is_hidden(&pin));
     }
 }

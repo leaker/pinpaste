@@ -1934,6 +1934,7 @@ impl PinManager {
                 .background_executor()
                 .spawn(async move {
                     let manifest = PinBackupManifest::load_or_default(&backup_file);
+                    let is_v1 = manifest.schema_version < 2;
                     let mut items = Vec::with_capacity(manifest.pins.len());
                     for rec in manifest.pins {
                         let content_opt = match rec.payload {
@@ -1975,7 +1976,7 @@ impl PinManager {
                             for item in rec.annotations {
                                 layer.push_item(item);
                             }
-                            items.push(PinItem {
+                            let mut item = PinItem {
                                 id: rec.id,
                                 group_id: rec.group_id,
                                 content,
@@ -1988,7 +1989,11 @@ impl PinManager {
                                 color_format: ColorFormat::Hex,
                                 annotations: layer,
                                 created_at_ms: rec.created_at_ms,
-                            });
+                            };
+                            if is_v1 {
+                                item.upgrade_from_backup_v1();
+                            }
+                            items.push(item);
                         }
                     }
                     (manifest.active_group, items)
@@ -2248,14 +2253,9 @@ impl PinManager {
             .pin
             .default_opacity;
         let (base_w, _) = content.logical_base_size();
-        let initial_scale = if base_w > 0.0 {
-            (bounds.width / base_w).clamp(PinTransform::MIN_SCALE, PinTransform::MAX_SCALE)
-        } else {
-            1.0
-        };
         let transform = PinTransform {
             origin: LogicalPoint::new(bounds.x, bounds.y),
-            scale: initial_scale,
+            scale: bounds.width / base_w,
             ..Default::default()
         };
         let active_group = entity.read(cx).active_group;
@@ -2932,14 +2932,18 @@ fn pick_monitor_for_point(
         .cloned()
 }
 
+/// Make a new pin small enough for its monitor, and one that would hardly be seen larger.
 fn fit_within_monitor(w: f32, h: f32, monitor: Option<&MonitorInfo>) -> (f32, f32) {
-    let Some(mon) = monitor else {
-        return (w.clamp(80.0, 960.0), h.clamp(80.0, 720.0));
-    };
-    let max_w = (mon.logical_bounds.width * 0.8).max(160.0);
-    let max_h = (mon.logical_bounds.height * 0.8).max(120.0);
-    let ratio = (max_w / w.max(1.0)).min(max_h / h.max(1.0)).min(1.0);
-    ((w * ratio).max(48.0), (h * ratio).max(48.0))
+    let (max_w, max_h) = monitor.map_or((960.0, 720.0), |monitor| {
+        let bounds = monitor.logical_bounds;
+        (
+            (bounds.width * 0.8).max(160.0),
+            (bounds.height * 0.8).max(120.0),
+        )
+    });
+    let larger = (48.0 / w.max(h)).clamp(1.0, PinTransform::MAX_SCALE);
+    let ratio = (max_w / w).min(max_h / h).min(larger);
+    (w * ratio, h * ratio)
 }
 
 fn place_near_cursor(
@@ -3010,5 +3014,30 @@ mod sandbox_save_tests {
             ));
             assert!(!dir.join(&name).exists());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_pins_fit_the_screen_and_keep_their_proportions() {
+        let monitor = MonitorInfo {
+            id: pinpaste_core::geometry::DisplayId(1),
+            name: String::new(),
+            is_primary: true,
+            logical_bounds: LogicalRect::new(0.0, 0.0, 1500.0, 1000.0),
+            physical_bounds: pinpaste_core::geometry::PhysicalRect::new(0, 0, 1500, 1000),
+            scale_factor: 1.0,
+        };
+        let fit = |w, h| fit_within_monitor(w, h, Some(&monitor));
+        assert_eq!(fit(640.0, 480.0), (640.0, 480.0));
+        assert_eq!(fit(230.0, 21.0), (230.0, 21.0));
+        assert_eq!(fit(2400.0, 300.0), (1200.0, 150.0));
+        assert_eq!(fit(600.0, 8000.0), (60.0, 800.0));
+        assert_eq!(fit(16.0, 8.0), (48.0, 24.0));
+        assert_eq!(fit(1.0, 1.0), (10.0, 10.0));
+        assert_eq!(fit_within_monitor(1920.0, 480.0, None), (960.0, 240.0));
     }
 }
