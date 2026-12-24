@@ -12,6 +12,7 @@ __pycache__/
 
 /.cloudflare/
 /node_modules/
+/tools/play/Cargo.lock
 
 /fastlane/.env
 /fastlane/report.xml

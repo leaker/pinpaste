@@ -2,6 +2,7 @@
 
 What using PinPaste showed beyond the code: how it compares, whether its limits make sense, what
 the owner decided, and what is still open. Problems that were fixed are in the commit messages.
+`just play` uses the app from a script without opening a window, which is handy for a review.
 
 **Last review:** 2026-12-25, commits `a3077fc` to `b6feaac`, mosaic and blur only. That is
 drawing them on a snip and on a pin, the setting for the former look, the keys `7` and `9`, and

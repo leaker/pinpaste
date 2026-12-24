@@ -199,6 +199,11 @@ e2e:
 visual-audit:
     cargo run -p pinpaste-ui --example visual_audit
 
+# Use PinPaste from a script without a window on the screen (see tools/play/src/main.rs)
+play picture scale script out:
+    test -f tools/play/Cargo.lock || cp Cargo.lock tools/play/
+    cargo run --manifest-path tools/play/Cargo.toml --target-dir target/play -- "{{ picture }}" "{{ scale }}" "{{ script }}" "{{ out }}"
+
 # === Maintenance ===
 
 # Open local configuration directory

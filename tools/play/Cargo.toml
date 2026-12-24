@@ -1,0 +1,25 @@
+# Not part of the workspace, because it needs the test support of gpui and the app does not.
+[workspace]
+
+[package]
+name = "play"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "test-support"] }
+image = "0.25"
+pinpaste-core = { path = "../../crates/pinpaste-core" }
+pinpaste-platform = { path = "../../crates/pinpaste-platform" }
+pinpaste-ui = { path = "../../crates/pinpaste-ui" }
+raw-window-handle = "0.6"
+
+[patch.crates-io]
+zed-xim = { path = "../../compat/zed-xim" }
+
+[profile.dev]
+opt-level = 2
+debug = false
