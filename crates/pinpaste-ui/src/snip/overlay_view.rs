@@ -18,7 +18,6 @@ use pinpaste_core::color::Rgba8;
 use pinpaste_core::geometry::{LogicalPoint, LogicalRect, MonitorInfo, Vec2};
 use pinpaste_core::snip::{
     BgraFrame, ResizeHandle, SnipDragMode, SnipPhase, SnipSession, TextDraft,
-    hit_test_resize_handle,
 };
 
 use crate::actions::{
@@ -409,7 +408,7 @@ impl SnipOverlayView {
                 }
                 match s.active_tool {
                     None => {
-                        if let Some(h) = hit_test_resize_handle(sel, cursor, 8.0) {
+                        if let Some(h) = s.resize_handle_at(cursor) {
                             resize_handle_cursor(h, 0.0)
                         } else if sel.contains(cursor) {
                             CursorStyle::OpenHand
@@ -439,7 +438,7 @@ impl SnipOverlayView {
                             }
                         }
                         // Always-active 8 selection border/corner resize handles (Photoshop Crop!).
-                        if let Some(h) = hit_test_resize_handle(sel, cursor, 8.0) {
+                        if let Some(h) = s.resize_handle_at(cursor) {
                             return resize_handle_cursor(h, 0.0);
                         }
                         if !s.is_editing_text() && tool == AnnotationTool::Select {
@@ -2497,6 +2496,7 @@ impl Render for SnipOverlayView {
                         .border_color(palette.toolbar_border)
                         .bg(palette.toolbar_bg)
                         .text_xs()
+                        .whitespace_nowrap()
                         .text_color(palette.text_primary)
                         .child(label),
                 );

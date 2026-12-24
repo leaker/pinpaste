@@ -180,17 +180,26 @@ pub enum SnipPhase {
 }
 
 /// Hit test the 8 resize handles (4 corners first, then 4 edges) of an active selection rect.
+///
+/// They reach `outside` points outwards and `inside` points inwards, though never more than a
+/// quarter of the way across. Even a selection around one line of text has room to work in.
 pub fn hit_test_resize_handle(
     rect: LogicalRect,
     pos: LogicalPoint,
-    tol: f32,
+    outside: f32,
+    inside: f32,
 ) -> Option<ResizeHandle> {
-    let near_left = (pos.x - rect.x).abs() <= tol;
-    let near_right = (pos.x - rect.right()).abs() <= tol;
-    let near_top = (pos.y - rect.y).abs() <= tol;
-    let near_bottom = (pos.y - rect.bottom()).abs() <= tol;
-    let within_x = pos.x >= rect.x - tol && pos.x <= rect.right() + tol;
-    let within_y = pos.y >= rect.y - tol && pos.y <= rect.bottom() + tol;
+    let within_x = pos.x >= rect.x - outside && pos.x <= rect.right() + outside;
+    let within_y = pos.y >= rect.y - outside && pos.y <= rect.bottom() + outside;
+    if !within_x || !within_y {
+        return None;
+    }
+    let inside_x = inside.min(rect.width * 0.25);
+    let inside_y = inside.min(rect.height * 0.25);
+    let near_left = pos.x <= rect.x + inside_x;
+    let near_right = pos.x >= rect.right() - inside_x;
+    let near_top = pos.y <= rect.y + inside_y;
+    let near_bottom = pos.y >= rect.bottom() - inside_y;
 
     if near_left && near_top {
         return Some(ResizeHandle::NorthWest);
@@ -204,16 +213,16 @@ pub fn hit_test_resize_handle(
     if near_right && near_bottom {
         return Some(ResizeHandle::SouthEast);
     }
-    if near_top && within_x {
+    if near_top {
         return Some(ResizeHandle::North);
     }
-    if near_bottom && within_x {
+    if near_bottom {
         return Some(ResizeHandle::South);
     }
-    if near_left && within_y {
+    if near_left {
         return Some(ResizeHandle::West);
     }
-    if near_right && within_y {
+    if near_right {
         return Some(ResizeHandle::East);
     }
     None
@@ -1329,6 +1338,16 @@ impl SnipSession {
             })
     }
 
+    /// The handle of the selection at `pos`. While a drawing tool is active, they give way to it
+    /// everywhere but on the frame and the dots themselves, so that strokes can begin near an edge.
+    pub fn resize_handle_at(&self, pos: LogicalPoint) -> Option<ResizeHandle> {
+        let drawing = self
+            .active_tool
+            .is_some_and(|tool| tool != AnnotationTool::Select);
+        let inside = if drawing { 4.0 } else { 8.0 };
+        hit_test_resize_handle(self.selection?, pos, 8.0, inside)
+    }
+
     /// Hit-test annotations in true 3-pass visual compositing z-order:
     /// Foreground vector/text/badge items (top) -> Spotlights (middle) -> Redactions (bottom).
     pub fn hit_test_visual_topmost(&self, local: Vec2, tol: f32) -> Option<AnnotationItem> {
@@ -1568,7 +1587,7 @@ impl SnipSession {
             }
 
             // Priority 2: Always-available 8 selection border/corner resize handles (Photoshop Crop!).
-            if let Some(handle) = hit_test_resize_handle(sel, start, 8.0) {
+            if let Some(handle) = self.resize_handle_at(start) {
                 if self.text_draft.is_some() {
                     self.commit_text_draft();
                 }
@@ -2611,11 +2630,11 @@ mod tests {
     fn resizes_selection_from_corner_and_edge_handles() {
         let sel = LogicalRect::new(100.0, 100.0, 200.0, 150.0);
         assert_eq!(
-            hit_test_resize_handle(sel, LogicalPoint::new(100.0, 100.0), 8.0),
+            hit_test_resize_handle(sel, LogicalPoint::new(100.0, 100.0), 8.0, 8.0),
             Some(ResizeHandle::NorthWest)
         );
         assert_eq!(
-            hit_test_resize_handle(sel, LogicalPoint::new(300.0, 175.0), 8.0),
+            hit_test_resize_handle(sel, LogicalPoint::new(300.0, 175.0), 8.0, 8.0),
             Some(ResizeHandle::East)
         );
         let resized = apply_resize_handle(
@@ -2624,6 +2643,34 @@ mod tests {
             LogicalPoint::new(350.0, 300.0),
         );
         assert_eq!(resized, LogicalRect::new(100.0, 100.0, 250.0, 200.0));
+    }
+
+    #[test]
+    fn strokes_can_begin_near_the_edges_of_a_selection_around_one_line() {
+        let line = LogicalRect::new(200.0, 140.0, 160.0, 18.0);
+        let mut session = SnipSession::new(1, Vec::new(), Vec::new());
+        session.selection = Some(line);
+        session.phase = SnipPhase::Editing;
+        let handle = |session: &SnipSession, x: f32, y: f32| {
+            session.resize_handle_at(LogicalPoint::new(x, y))
+        };
+
+        // Its middle belongs to what is inside, with or without a tool.
+        assert_eq!(handle(&session, 280.0, 145.0), None);
+        assert_eq!(handle(&session, 206.0, 149.0), Some(ResizeHandle::West));
+
+        session.set_active_tool(Some(AnnotationTool::Mosaic));
+        session.begin_drag(LogicalPoint::new(206.0, 149.0));
+        session.update_drag(LogicalPoint::new(352.0, 149.0));
+        session.finish_drag();
+        assert_eq!(session.selection, Some(line));
+        assert_eq!(session.annotations.items.len(), 1);
+
+        // The frame can still be dragged, on its line and from just outside.
+        for x in [193.0, 200.0, 203.0] {
+            assert_eq!(handle(&session, x, 149.0), Some(ResizeHandle::West));
+        }
+        assert_eq!(handle(&session, 190.0, 149.0), None);
     }
 
     #[test]
