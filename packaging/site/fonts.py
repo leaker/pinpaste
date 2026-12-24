@@ -62,7 +62,7 @@ def download(name):
 
 
 def write(source, characters, name):
-    font = TTFont(source)
+    font = TTFont(source, recalcTimestamp=False)  # The same characters give the same file.
     has = {chr(c) for c in font.getBestCmap()}
     if lacking := {c for c in characters - has if c.isprintable()} - LATIN - CYRILLIC:
         raise SystemExit(f"{name} has no {' '.join(sorted(lacking))}")
