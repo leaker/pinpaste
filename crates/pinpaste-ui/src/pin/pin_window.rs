@@ -95,14 +95,11 @@ impl PinWindowView {
         // as soon as the window becomes key without requiring a separate inner click.
         window.focus(&focus_handle, cx);
         let cfg = cx.global::<AppStore>().config.clone();
-        let initial_style = {
-            let snip_cfg = &cfg.read(cx).config.snip;
-            if snip_cfg.remember_last_tool {
-                snip_cfg.style_for_tool(AnnotationTool::Arrow)
-            } else {
-                AnnotationStyle::default_for_tool(AnnotationTool::Arrow)
-            }
-        };
+        let initial_style = cfg
+            .read(cx)
+            .config
+            .snip
+            .style_for_tool(AnnotationTool::Arrow);
         let native_reticle_supported = cx
             .global::<AppServices>()
             .platform
@@ -275,11 +272,7 @@ impl PinWindowView {
         self.active_tool = tool;
         if tool.has_persistent_style() {
             let snip_cfg = &cx.global::<AppStore>().config.read(cx).config.snip;
-            self.annotate_style = if snip_cfg.remember_last_tool {
-                snip_cfg.style_for_tool(tool)
-            } else {
-                AnnotationStyle::default_for_tool(tool)
-            };
+            self.annotate_style = snip_cfg.style_for_tool(tool);
         }
         self.pin.update(cx, |p, cx| {
             p.annotations.selected_id = None;

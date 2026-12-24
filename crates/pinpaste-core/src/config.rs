@@ -421,10 +421,11 @@ impl Default for SnipConfig {
 }
 
 impl SnipConfig {
-    /// Load the user's persisted style for `tool`, falling back to that tool's curated default.
+    /// The style `tool` starts with: the last one used if the user wants that remembered,
+    /// otherwise the default of the tool.
     pub fn style_for_tool(&self, tool: AnnotationTool) -> AnnotationStyle {
-        self.tool_styles
-            .get(tool.config_key())
+        let last = self.tool_styles.get(tool.config_key());
+        last.filter(|_| self.remember_last_tool)
             .copied()
             .unwrap_or_else(|| AnnotationStyle::default_for_tool(tool))
     }
@@ -793,6 +794,22 @@ mod tests {
         // Unsaved tool still returns its tailored default (e.g. translucent yellow highlighter)
         let hi = decoded.snip.style_for_tool(AnnotationTool::Highlighter);
         assert_eq!(hi.color, Rgba8::rgb(234, 179, 8));
+    }
+
+    #[test]
+    fn tools_start_with_their_last_style_only_if_it_is_to_be_remembered() {
+        let mut snip = SnipConfig::default();
+        let mut style = snip.style_for_tool(AnnotationTool::Mosaic);
+        assert_eq!(style.mosaic_block_size, 6);
+        style.mosaic_block_size = 11;
+        snip.set_style_for_tool(AnnotationTool::Mosaic, style);
+        let block = |snip: &SnipConfig| {
+            let style = snip.style_for_tool(AnnotationTool::Mosaic);
+            style.mosaic_block_size
+        };
+        assert_eq!(block(&snip), 11);
+        snip.remember_last_tool = false;
+        assert_eq!(block(&snip), 6);
     }
 
     #[test]
