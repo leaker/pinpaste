@@ -98,8 +98,6 @@ impl BgraFrame {
 pub struct CapturedDisplay {
     pub monitor: MonitorInfo,
     pub frame: BgraFrame,
-    pub mosaic_cache: Option<Arc<BgraFrame>>,
-    pub blur_cache: Option<Arc<BgraFrame>>,
 }
 
 /// Win32 supplies one physical desktop. Preserve a common logical unit on
@@ -3486,8 +3484,6 @@ mod tests {
                 scale_factor: 2.0,
             },
             frame: BgraFrame::from_rgba(16, 16, &vec![20u8; 16 * 16 * 4]),
-            mosaic_cache: None,
-            blur_cache: None,
         };
         let d_right = CapturedDisplay {
             monitor: MonitorInfo {
@@ -3499,8 +3495,6 @@ mod tests {
                 scale_factor: 1.0,
             },
             frame: BgraFrame::from_rgba(16, 16, &vec![40u8; 16 * 16 * 4]),
-            mosaic_cache: None,
-            blur_cache: None,
         };
         let mut s = SnipSession::new(99, vec![d_left, d_right], Vec::new());
 

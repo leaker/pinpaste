@@ -2100,8 +2100,6 @@ mod tests {
                     scale_factor: scale,
                 },
                 frame: BgraFrame::from_rgba(1920, 60, &color.repeat(1920 * 60)),
-                mosaic_cache: None,
-                blur_cache: None,
             };
             let mut displays = vec![
                 display(1, origin, left_scale, [255, 0, 0, 255]),
@@ -2171,14 +2169,10 @@ mod tests {
         let top_disp = CapturedDisplay {
             monitor: top_mon,
             frame: BgraFrame::from_rgba(100, 60, &[255, 0, 0, 255].repeat(100 * 60)),
-            mosaic_cache: None,
-            blur_cache: None,
         };
         let bottom_disp = CapturedDisplay {
             monitor: bottom_mon,
             frame: BgraFrame::from_rgba(60, 40, &[0, 0, 255, 255].repeat(60 * 40)),
-            mosaic_cache: None,
-            blur_cache: None,
         };
 
         let sel = LogicalRect::new(30.0, 50.0, 20.0, 20.0);
@@ -2219,8 +2213,6 @@ mod tests {
                         .flat_map(|(x, y)| [x as u8, (x >> 8) as u8 | id << 6, y as u8, 255])
                         .collect(),
                 },
-                mosaic_cache: None,
-                blur_cache: None,
             }
         };
         let pixel = |frame: &BgraFrame, x: u32, y: u32| -> [u8; 4] {
@@ -2700,8 +2692,6 @@ mod tests {
                 vec![CapturedDisplay {
                     monitor: mon.clone(),
                     frame: base.clone(),
-                    mosaic_cache: None,
-                    blur_cache: None,
                 }],
                 vec![],
             );
@@ -3438,8 +3428,6 @@ mod tests {
                 scale_factor: 2.0,
             },
             frame: mon_frame,
-            mosaic_cache: None,
-            blur_cache: None,
         };
         // Selection (-20, -10, 120, 90) extends 20pt left and 10pt above the monitor!
         // Output canvas MUST still be 240x180 physical pixels so local annotation coords stay 1:1!

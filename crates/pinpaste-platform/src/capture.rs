@@ -107,8 +107,6 @@ fn capture_one_monitor(monitor: &xcap::Monitor) -> PlatformResult<CapturedDispla
     Ok(CapturedDisplay {
         monitor: info,
         frame,
-        mosaic_cache: None,
-        blur_cache: None,
     })
 }
 

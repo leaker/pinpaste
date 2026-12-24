@@ -480,8 +480,6 @@ mod tests {
                 stride: width as u32 * 4,
                 pixels: colors.collect(),
             },
-            mosaic_cache: None,
-            blur_cache: None,
         }
     }
 

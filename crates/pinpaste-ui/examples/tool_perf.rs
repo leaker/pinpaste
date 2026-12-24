@@ -401,8 +401,6 @@ async fn run(cx: &mut AsyncApp, filter: &str) {
         vec![CapturedDisplay {
             monitor: monitor.clone(),
             frame: frame.clone(),
-            mosaic_cache: None,
-            blur_cache: None,
         }],
         windows,
     );
@@ -840,8 +838,6 @@ async fn run(cx: &mut AsyncApp, filter: &str) {
                     vec![CapturedDisplay {
                         monitor: open_monitor.clone(),
                         frame: open_frame.clone(),
-                        mosaic_cache: None,
-                        blur_cache: None,
                     }],
                     vec![],
                 )

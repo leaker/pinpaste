@@ -74,8 +74,6 @@ fn capture_region_png(
     let captured = pinpaste_core::snip::CapturedDisplay {
         monitor: mon.clone(),
         frame,
-        mosaic_cache: None,
-        blur_cache: None,
     };
     let (cropped, _) =
         OffscreenCompositor::crop_displays(&[&captured], rect).map_err(|e| format!("crop: {e}"))?;
@@ -190,8 +188,6 @@ async fn capture_site_toolbar(cx: &mut AsyncApp, out_dir: &std::path::Path) -> R
         vec![CapturedDisplay {
             monitor: monitor.clone(),
             frame: frame.clone(),
-            mosaic_cache: None,
-            blur_cache: None,
         }],
         vec![],
     );
@@ -295,8 +291,6 @@ async fn check_frame_edges(
         vec![CapturedDisplay {
             monitor: monitor.clone(),
             frame: frame.clone(),
-            mosaic_cache: None,
-            blur_cache: None,
         }],
         vec![],
     );
