@@ -237,7 +237,9 @@ Until a release is public, leave `PINPASTE_SITE_MANIFEST` unset.
 For every deployment with public binaries, export `PINPASTE_SITE_MANIFEST`
 pointing to the signed build-manifest.json beside its detached signature
 and the 14 approved files. The build verifies them locally. Only links
-and hashes go into the pages.
+and hashes go into the pages. The build stops when those files are older than
+the version the texts describe (`DESCRIBED` in `packaging/site/render.py`), so
+publish the release before the site.
 
 ## Permanent website download links
 

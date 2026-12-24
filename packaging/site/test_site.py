@@ -145,6 +145,29 @@ class LocaleParityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Ed25519 signature verification failed"):
                     render.load_packages()
 
+    def test_pages_wait_for_the_version_they_describe(self):
+        import os
+        from unittest.mock import patch
+        import render
+
+        described = [int(part) for part in render.DESCRIBED.split(".")]
+        for version, published in [
+            ("1.0.5", False),
+            (render.DESCRIBED, True),
+            (".".join(map(str, [*described[:2], described[2] + 10])), True),
+            (f"{described[0] + 1}.0.0", True),
+        ]:
+            with (
+                self.subTest(version=version),
+                patch.dict(os.environ, {"PINPASTE_SITE_MANIFEST": "build-manifest.json"}),
+                patch.object(render.release, "load_and_validate_manifest", return_value=(version, [])),
+            ):
+                if published:
+                    self.assertEqual(render.load_packages(), [])
+                else:
+                    with self.assertRaisesRegex(ValueError, f"but the downloads are {re.escape(version)}"):
+                        render.load_packages()
+
     def test_app_and_packages_match_site_languages(self):
         root = SCRIPT_DIR.parents[1]
         languages = json.loads((SCRIPT_DIR / "languages.json").read_text(encoding="utf-8"))

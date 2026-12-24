@@ -293,6 +293,8 @@ open target/bundle.noindex/PinPaste.app</pre></details></section>"""
 
 
 VERSION = release.read_workspace_version(ROOT)
+# The first version that does what the texts say. Raise it with a text that older ones do not live up to.
+DESCRIBED = "1.0.6"
 
 
 def load_packages():
@@ -300,14 +302,23 @@ def load_packages():
     published = HERE / "published" / "build-manifest.json"
     if not (manifest or published.is_file()):
         return []
-    _, packages = release.load_and_validate_manifest(
+    version, packages = release.load_and_validate_manifest(
         Path(manifest) if manifest else published,
         expected_workspace_version=VERSION if manifest else None,
         verify_files=bool(manifest),
         require_signature=True,
         public_key_hex_path=ROOT / "crates/pinpaste-platform/src/update-public.hex",
     )
+    if manifest and numbers(version) < numbers(DESCRIBED):
+        raise ValueError(
+            f"The pages describe PinPaste {DESCRIBED}, but the downloads are {version}. "
+            f"Publish {DESCRIBED} before the site"
+        )
     return packages
+
+
+def numbers(version):
+    return [int(part) for part in version.split(".")]
 
 
 def main():
@@ -407,6 +418,8 @@ def main():
     )
     release.clean_os_junk(OUT)
     print(f"Built {len(urls)} pages in {len(LANGS)} languages")
+    if not os.environ.get("PINPASTE_SITE_MANIFEST"):
+        print("For a look only. Export PINPASTE_SITE_MANIFEST to deploy, see docs/RELEASE.md")
 
 
 if __name__ == "__main__":
