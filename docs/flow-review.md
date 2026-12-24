@@ -3,10 +3,10 @@
 What using PinPaste showed beyond the code: how it compares, whether its limits make sense, what
 the owner decided, and what is still open. Problems that were fixed are in the commit messages.
 
-**Last review:** 2026-12-25, mosaic and blur only. That is drawing them on a snip and on a pin,
-the setting for the former look, the keys `7` and `9`, and what the README, the website and the
-store texts say about them. In the end, someone new to it used it for ten minutes, once. That
-added points 3 and 5 to the open ones.
+**Last review:** 2026-12-25, commits `a3077fc` to `b6feaac`, mosaic and blur only. That is
+drawing them on a snip and on a pin, the setting for the former look, the keys `7` and `9`, and
+what the README, the website and the store texts say about them. In the end, someone new to it
+used it for ten minutes, once. That added points 3 and 5 to the open ones.
 
 **Not reviewed yet:** everything else.
 
