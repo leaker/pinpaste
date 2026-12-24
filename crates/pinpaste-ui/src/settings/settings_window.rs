@@ -636,7 +636,7 @@ impl SettingsWindowView {
     /// Standard constrained settings row: flexible wrapping left label (`min_w_0`) + non-shrinking
     /// right control cluster so nothing EVER pushes off the right edge of the window.
     fn setting_row(
-        label: String,
+        label: impl IntoElement,
         right: impl IntoElement,
         palette: ThemePalette,
         with_border: bool,
@@ -663,10 +663,20 @@ impl SettingsWindowView {
         .child(div().flex_shrink_0().flex().items_center().child(right))
     }
 
+    /// A label with a few more words on what the setting does.
+    fn explained(label: String, hint: String, palette: ThemePalette) -> gpui::Div {
+        div().flex().flex_col().gap_0p5().child(label).child(
+            div()
+                .text_xs()
+                .text_color(palette.text_secondary)
+                .child(hint),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_toggle_row(
         &self,
-        label: String,
+        label: impl IntoElement,
         checked: bool,
         on_label: String,
         off_label: String,
@@ -1481,6 +1491,24 @@ impl SettingsWindowView {
                             this.update_config(cx, |s| {
                                 s.config.snip.remember_last_tool =
                                     !s.config.snip.remember_last_tool;
+                            });
+                        },
+                        cx,
+                    ))
+                    .child(self.render_toggle_row(
+                        Self::explained(
+                            st.mosaic_from_original.clone(),
+                            st.mosaic_from_original_hint.clone(),
+                            palette,
+                        ),
+                        cfg.snip.mosaic_from_original,
+                        st.on.clone(),
+                        st.off.clone(),
+                        palette,
+                        |this, cx| {
+                            this.update_config(cx, |s| {
+                                s.config.snip.mosaic_from_original =
+                                    !s.config.snip.mosaic_from_original;
                             });
                         },
                         cx,

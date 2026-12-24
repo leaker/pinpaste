@@ -407,6 +407,8 @@ pub struct SettingsStrings {
     pub auto_detect_ui_elements: String,
     pub show_magnifier: String,
     pub remember_last_tool: String,
+    pub mosaic_from_original: String,
+    pub mosaic_from_original_hint: String,
     pub mask_opacity: String,
     pub border_color: String,
     pub max_history: String,
