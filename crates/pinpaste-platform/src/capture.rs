@@ -110,6 +110,54 @@ fn capture_one_monitor(monitor: &xcap::Monitor) -> PlatformResult<CapturedDispla
     })
 }
 
+/// Captures all displays at once so F1 with two or three of them stays under the latency budget.
+fn capture_concurrently(monitors: &[xcap::Monitor]) -> Vec<CapturedDisplay> {
+    let mut results = Vec::with_capacity(monitors.len());
+    std::thread::scope(|scope| {
+        // HMONITOR is not Sync. Only move stable IDs between threads and
+        // resolve each native handle in the worker that uses it.
+        #[cfg(target_os = "windows")]
+        let handles: Vec<_> = monitors
+            .iter()
+            .map(|monitor| {
+                let id = monitor
+                    .id()
+                    .map_err(|e| PlatformError::Capture(e.to_string()));
+                scope.spawn(move || {
+                    let id = id?;
+                    let local =
+                        xcap::Monitor::all().map_err(|e| PlatformError::Capture(e.to_string()))?;
+                    let monitor =
+                        local
+                            .iter()
+                            .find(|m| m.id().ok() == Some(id))
+                            .ok_or_else(|| {
+                                PlatformError::Capture(format!("display {id} disconnected"))
+                            })?;
+                    capture_one_monitor(monitor)
+                })
+            })
+            .collect();
+        #[cfg(not(target_os = "windows"))]
+        let handles: Vec<_> = monitors
+            .iter()
+            .map(|m| scope.spawn(move || capture_one_monitor(m)))
+            .collect();
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(captured)) => results.push(captured),
+                Ok(Err(err)) => {
+                    tracing::warn!(%err, "failed to capture one display");
+                }
+                Err(_) => {
+                    tracing::warn!("display capture worker panicked");
+                }
+            }
+        }
+    });
+    results
+}
+
 #[async_trait]
 impl ScreenCapturer for XcapScreenCapturer {
     async fn warmup(&self) -> PlatformResult<()> {
@@ -134,49 +182,7 @@ impl ScreenCapturer for XcapScreenCapturer {
             return monitors.iter().map(capture_one_monitor).collect();
         }
 
-        // Capture all displays concurrently so dual/triple-monitor F1 stays under latency budget.
-        let mut results = Vec::with_capacity(monitors.len());
-        std::thread::scope(|scope| {
-            // HMONITOR is not Sync. Only move stable IDs between threads and
-            // resolve each native handle in the worker that uses it.
-            #[cfg(target_os = "windows")]
-            let handles: Vec<_> =
-                monitors
-                    .iter()
-                    .map(|monitor| {
-                        let id = monitor
-                            .id()
-                            .map_err(|e| PlatformError::Capture(e.to_string()));
-                        scope.spawn(move || {
-                            let id = id?;
-                            let local = xcap::Monitor::all()
-                                .map_err(|e| PlatformError::Capture(e.to_string()))?;
-                            let monitor =
-                                local.iter().find(|m| m.id().ok() == Some(id)).ok_or_else(
-                                    || PlatformError::Capture(format!("display {id} disconnected")),
-                                )?;
-                            capture_one_monitor(monitor)
-                        })
-                    })
-                    .collect();
-            #[cfg(not(target_os = "windows"))]
-            let handles: Vec<_> = monitors
-                .iter()
-                .map(|m| scope.spawn(move || capture_one_monitor(m)))
-                .collect();
-            for handle in handles {
-                match handle.join() {
-                    Ok(Ok(captured)) => results.push(captured),
-                    Ok(Err(err)) => {
-                        tracing::warn!(%err, "failed to capture one display");
-                    }
-                    Err(_) => {
-                        tracing::warn!("display capture worker panicked");
-                    }
-                }
-            }
-        });
-
+        let results = capture_concurrently(&monitors);
         if results.is_empty() {
             return Err(PlatformError::Capture(
                 "failed to capture any display".into(),
@@ -199,17 +205,9 @@ mod tests {
         for m in &monitors {
             println!("  {m:?}");
         }
+        let monitors = xcap::Monitor::all().unwrap();
         let start = std::time::Instant::now();
-        let captured = std::thread::scope(|_| monitors.iter().map(|m| m.id).collect::<Vec<_>>());
-        let _ = captured;
-        let xcap_monitors = xcap::Monitor::all().unwrap();
-        let frames: Vec<_> = std::thread::scope(|s| {
-            let hs: Vec<_> = xcap_monitors
-                .iter()
-                .map(|m| s.spawn(move || capture_one_monitor(m)))
-                .collect();
-            hs.into_iter().map(|h| h.join().unwrap().unwrap()).collect()
-        });
+        let frames = capture_concurrently(&monitors);
         println!(
             "=== Captured {} displays in {:?} ===",
             frames.len(),

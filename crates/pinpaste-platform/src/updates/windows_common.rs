@@ -1331,12 +1331,11 @@ pub mod win32 {
                 && entry
                     .file_type()
                     .is_ok_and(|t| t.is_dir() && !t.is_symlink())
+                && !is_reparse_point(&entry.path()).unwrap_or(true)
             {
-                if !is_reparse_point(&entry.path()).unwrap_or(true) {
-                    let _ = fs::remove_file(entry.path().join("pinpaste-update-helper.exe"));
-                    let _ = fs::remove_file(entry.path().join("init.ack"));
-                    let _ = fs::remove_dir(entry.path());
-                }
+                let _ = fs::remove_file(entry.path().join("pinpaste-update-helper.exe"));
+                let _ = fs::remove_file(entry.path().join("init.ack"));
+                let _ = fs::remove_dir(entry.path());
             }
         }
     }
