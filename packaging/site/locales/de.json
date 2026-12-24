@@ -21,7 +21,7 @@
   "mark": "Nummerierte Schritte",
   "markText": "Beim Bearbeiten eines Screenshots N drücken und die Stellen der Reihe nach anklicken. Die Nummern zählen automatisch hoch.",
   "blur": "Mosaik und Weichzeichner",
-  "blurText": "Details mit dem Pinsel übermalen oder ein Rechteck aufziehen. Sensible Daten wie Namen oder Kontonummern vollständig mit einer deckenden, vollflächigen Form abdecken.",
+  "blurText": "Details mit dem Pinsel übermalen oder ein Rechteck aufziehen. Standardmäßig verwenden Mosaik und Weichzeichner nur Farben aus der Umgebung der verdeckten Stelle. Der verdeckte Text ist im geteilten Bild also nicht enthalten.",
   "ocr": "Text aus Bildern kopieren",
   "ocrText": "Auf dem Mac auf einer Auswahl oder einem Pin O drücken, um den Text zu kopieren. Apple Vision erkennt Englisch, Japanisch sowie vereinfachtes und traditionelles Chinesisch lokal auf dem Gerät.",
   "platform": "Für macOS, Windows und Linux auf x64 und ARM64.",

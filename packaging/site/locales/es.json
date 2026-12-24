@@ -21,7 +21,7 @@
   "mark": "Pasos numerados",
   "markText": "Pulsa N al editar una captura y haz clic en cada punto en orden. PinPaste numera los pasos automáticamente.",
   "blur": "Mosaico y desenfoque",
-  "blurText": "Pinta con el pincel sobre los detalles o selecciona un rectángulo. Para datos sensibles como nombres o números de cuenta, cúbrelos por completo con una forma sólida y opaca.",
+  "blurText": "Pinta con el pincel sobre los detalles o selecciona un rectángulo. Por defecto, el mosaico y el desenfoque solo usan colores de alrededor de la zona tapada. Así, el texto tapado no queda en la imagen que compartes.",
   "ocr": "Copia texto de una imagen",
   "ocrText": "En Mac, pulsa O sobre una selección o un elemento fijado para copiar el texto. Apple Vision lee inglés, japonés y chino simplificado y tradicional en tu dispositivo.",
   "platform": "Para macOS, Windows y Linux en x64 y ARM64.",

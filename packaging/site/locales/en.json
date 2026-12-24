@@ -21,7 +21,7 @@
   "mark": "Numbered steps",
   "markText": "Press N while editing a screenshot, then click each spot in order. PinPaste numbers the steps for you.",
   "blur": "Mosaic and blur",
-  "blurText": "Brush over details or select a whole area. For sensitive information such as names or account numbers, cover it completely with a solid, opaque shape.",
+  "blurText": "Brush over details or select a whole area. By default, mosaic and blur use only the colors around the covered area, so the text you cover is not in the picture you share.",
   "ocr": "Copy text from a picture",
   "ocrText": "On a Mac, press O on a selection or a pin to copy the text. Apple Vision reads English, Japanese, and Simplified and Traditional Chinese on your device.",
   "platform": "For macOS, Windows and Linux on x64 and ARM64.",

@@ -21,7 +21,7 @@
   "mark": "Étapes numérotées",
   "markText": "Appuyez sur N pendant l’édition d’une capture, puis cliquez sur chaque point dans l’ordre. Les numéros s’incrémentent automatiquement.",
   "blur": "Mosaïque et flou",
-  "blurText": "Passez le pinceau sur les détails ou sélectionnez un rectangle. Couvrez entièrement les données sensibles (nom ou numéro de compte) avec une forme pleine et opaque.",
+  "blurText": "Passez le pinceau sur les détails ou sélectionnez un rectangle. Par défaut, la mosaïque et le flou utilisent uniquement les couleurs autour de la zone recouverte. Le texte masqué ne figure donc pas dans l’image que vous partagez.",
   "ocr": "Copiez le texte d’une image",
   "ocrText": "Sur Mac, appuyez sur O sur une sélection ou une épingle pour copier le texte. Apple Vision lit localement l’anglais, le japonais, ainsi que le chinois simplifié et traditionnel.",
   "platform": "Pour macOS, Windows et Linux sur x64 et ARM64.",

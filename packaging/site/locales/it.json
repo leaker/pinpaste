@@ -21,7 +21,7 @@
   "mark": "Passaggi numerati",
   "markText": "Premi N mentre modifichi uno screenshot e fai clic su ogni punto in ordine. PinPaste numera i passaggi automaticamente.",
   "blur": "Mosaico e sfocatura",
-  "blurText": "Passa il pennello sui dettagli o seleziona un'area rettangolare. Per dati sensibili come nomi o numeri di conto, coprili del tutto con una forma piena e opaca.",
+  "blurText": "Passa il pennello sui dettagli o seleziona un'area rettangolare. Per impostazione predefinita, il mosaico e la sfocatura usano solo i colori intorno alla zona coperta. Il testo coperto non resta quindi nell'immagine che condividi.",
   "ocr": "Copia testo da un'immagine",
   "ocrText": "Su Mac, premi O su una selezione o un elemento fissato per copiare il testo. Apple Vision riconosce inglese, giapponese e cinese semplificato e tradizionale sul dispositivo.",
   "platform": "Per macOS, Windows e Linux su x64 e ARM64.",

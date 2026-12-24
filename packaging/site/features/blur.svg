@@ -7,23 +7,29 @@
   </defs>
   <rect width="600" height="300" fill="url(#bg)"/>
   <rect width="600" height="300" fill="url(#grid)"/>
-  <pattern id="pixel" width="60" height="36" patternUnits="userSpaceOnUse">
-    <rect width="60" height="36" fill="#94afcd"/><path fill="#c3d5e8" d="M0 0h12v12H0ZM24 12h12v12H24Zm24 12h12v12H48Z"/>
-    <path fill="#6386b2" d="M12 12h12v12H12ZM36 0h12v12H36ZM0 24h12v12H0Z"/>
-    <path fill="#466a9a" d="M12 0h12v12H12Zm24 12h12v12H36ZM24 24h12v12H24Z"/>
-  </pattern>
-  <filter id="soft" filterUnits="userSpaceOnUse" x="210" y="199" width="295" height="42"><feGaussianBlur stdDeviation="5"/></filter>
+  <filter id="soft" x="-20%" y="-90%" width="140%" height="280%"><feGaussianBlur stdDeviation="6"/></filter>
+  <clipPath id="stroke"><rect x="222" y="206" width="270" height="26" rx="13"/></clipPath>
   <rect x="52" y="30" width="496" height="240" rx="18" fill="white" style="fill:var(--paper,white)" filter="url(#shadow)"/>
   <circle cx="104" cy="84" r="25" fill="#ffe1b6"/>
   <path fill="#dd8740" d="M86 101a18 14 0 0 1 36 0q-18 16-36 0"/><circle fill="#dd8740" cx="104" cy="78" r="10"/>
   <rect x="143" y="56" width="277" height="91" rx="15" fill="#edf2fa"/>
   <path d="M166 79h139m18 0h66" stroke="#7190b8" stroke-width="9" stroke-linecap="round"/>
-  <rect x="164" y="96" width="168" height="35" fill="url(#pixel)"/>
-  <rect x="206" y="167" width="302" height="77" rx="15" fill="#1869e3"/>
-  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-width="9">
-    <path d="M231 190h85m19 0h105"/>
-    <path filter="url(#soft)" d="M233 219h32m22 0h68m26 0h28m22 0h41"/>
+  <g shape-rendering="crispEdges">
+    <rect x="164" y="96" width="168" height="36" fill="#e6ebf4"/>
+    <path fill="#d6dce6" d="M200 96h12v12h-12ZM260 96h12v12h-12ZM164 108h12v12h-12ZM176 108h12v12h-12ZM188 108h12v12h-12ZM296 108h12v12h-12ZM320 108h12v12h-12ZM164 120h12v12h-12ZM212 120h12v12h-12ZM224 120h12v12h-12ZM236 120h12v12h-12Z"/>
+    <path fill="#c4cbd7" d="M224 96h12v12h-12ZM296 96h12v12h-12ZM308 96h12v12h-12ZM320 96h12v12h-12ZM224 108h12v12h-12ZM200 120h12v12h-12ZM272 120h12v12h-12ZM320 120h12v12h-12Z"/>
+    <path fill="#afb6c3" d="M164 96h12v12h-12ZM188 96h12v12h-12ZM212 96h12v12h-12ZM272 96h12v12h-12ZM284 96h12v12h-12ZM200 108h12v12h-12ZM212 108h12v12h-12ZM272 108h12v12h-12ZM284 108h12v12h-12Z"/>
+    <path fill="#979eab" d="M260 108h12v12h-12ZM188 120h12v12h-12Z"/>
   </g>
-  <rect x="160" y="92" width="176" height="43" rx="3" fill="none" stroke="#1674ed" stroke-width="2.5" stroke-dasharray="6 4"/>
+  <rect x="206" y="167" width="302" height="77" rx="15" fill="#1869e3"/>
+  <path d="M231 190h85m19 0h105" stroke="#fff" stroke-width="9" stroke-linecap="round"/>
+  <g clip-path="url(#stroke)">
+    <rect x="222" y="206" width="270" height="26" fill="#3b7ee4"/>
+    <g filter="url(#soft)" fill="none" stroke-width="20">
+      <path stroke="#7aabf5" d="M216 219h10m46 6h14m34-14h38m50 12h10m66-10h12"/>
+      <path stroke="#1254bf" d="M242 215h14m46 8h8m58-2h24m52-6h22m-88 14h6"/>
+    </g>
+  </g>
+  <rect x="160" y="92" width="176" height="44" rx="3" fill="none" stroke="#1674ed" stroke-width="2.5" stroke-dasharray="6 4"/>
   <use href="#cursor" x="328" y="127"/>
 </svg>
