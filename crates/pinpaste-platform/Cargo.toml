@@ -13,7 +13,6 @@ mas = ["pinpaste-core/mas"]
 [dependencies]
 sys-locale = "0.3.2"
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
-libc = "0.2"
 semver = "1"
 tempfile = "3"
 anyhow.workspace = true
@@ -34,6 +33,9 @@ thiserror.workspace = true
 tracing.workspace = true
 tray-icon.workspace = true
 xcap.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
